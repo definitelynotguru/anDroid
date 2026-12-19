@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.RequestState
 import dev.parthd.android.chat.changes.availabilityOf
@@ -39,7 +41,7 @@ class PullRequestReasonsTest {
 
     private suspend fun ready(daemon: ScriptedDaemon, status: String): ChatController {
         daemon.gitDiff = diff(status)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
         return chat
@@ -92,7 +94,7 @@ class PullRequestReasonsTest {
             answers = mapOf("daemon.resolve_pull_request_statuses" to resolved),
         )
         daemon.gitDiff = diff("""{"state":"none"}""")
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.working }
 

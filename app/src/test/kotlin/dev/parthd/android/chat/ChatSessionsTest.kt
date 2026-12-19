@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
-import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.ReadyStretch
@@ -34,7 +35,7 @@ class ChatSessionsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private var turns = 0
     private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, onTurnStarted = { turns++ })
 
@@ -53,19 +54,19 @@ class ChatSessionsTest {
     @Test
     fun theFolderIsTrimmedAndTheNewSessionIsCreated() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "  /home/me/project \n", firstMessage = PROMPT)
         val created = created()
         val params = daemon.initializeCalls().single()
         assertEquals("/home/me/project", params.getValue("cwd").jsonPrimitive.content)
-        assertEquals(SessionKey("box", params.getValue("sessionId").jsonPrimitive.content), created)
+        assertEquals(SessionKey(MachineId("box"), params.getValue("sessionId").jsonPrimitive.content), created)
     }
 
     @Test
     fun aBlankFolderFailsAtOnceWithoutACall() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "   ", firstMessage = PROMPT)
         assertEquals(FirstTurnPhase.Failed("Choose a folder for the session."), sessions.turns.value.single().phase)
@@ -76,7 +77,7 @@ class ChatSessionsTest {
     @Test
     fun eachCreateIsItsOwnTryUnderItsOwnSessionId() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = "First")
         sessions.create("box", "/b", firstMessage = "Second")
@@ -90,7 +91,7 @@ class ChatSessionsTest {
         val answer = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")
         daemon.beforeAnswer = { method -> if (method == "daemon.initialize_session") answer.await(5, TimeUnit.SECONDS) }
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         sessions.create("box", "/a", firstMessage = PROMPT)
         delay(200)
         sessions.close(purge = true)
@@ -104,7 +105,7 @@ class ChatSessionsTest {
     @Test
     fun aDaemonFailureKeepsTheMessageAsFailedUntilRetried() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         assertEquals("daemon.initialize_session refused", failure())
@@ -121,7 +122,7 @@ class ChatSessionsTest {
     @Test
     fun aFolderThatIsNotOnTheMachineSaysSo() = runBlocking {
         val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.initialize_session" to """{"code":-32602,"message":"Directory not found"}"""))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", " /home/me/gone ", firstMessage = PROMPT)
         assertEquals("/home/me/gone is not on this machine. Choose another folder.", failure())
@@ -130,10 +131,10 @@ class ChatSessionsTest {
     @Test
     fun thePickedSettingsGoToInitializeSession() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.loadDefaults("box")
-        val defaults = sessions.defaults.await { "box" in it }.getValue("box")
+        val defaults = sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box"))
         assertEquals("m1", defaults.settings.modelId)
         assertEquals(listOf("m1", "m3"), defaults.models.map { it.id })
 
@@ -149,7 +150,7 @@ class ChatSessionsTest {
     @Test
     fun anEmptyEffortIsLeftOutOfInitializeSession() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", SessionSettings("m1", "", interactionMode = MODE_NORMAL, autonomyLevel = "high"), PROMPT)
         created()
@@ -165,7 +166,7 @@ class ChatSessionsTest {
     @Test
     fun theFirstMessageGoesToTheNewSessionOnceItLoadsUnderItsTrysId() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         val attempt = sessions.turns.value.single().attempt
@@ -183,7 +184,7 @@ class ChatSessionsTest {
         val load = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")
         daemon.beforeAnswer = { method -> if (method == "daemon.load_session") load.await(5, TimeUnit.SECONDS) }
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         val created = created()
@@ -203,7 +204,7 @@ class ChatSessionsTest {
     @Test
     fun aFailedStartSendsNoFirstMessage() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         failure()
@@ -214,38 +215,38 @@ class ChatSessionsTest {
     @Test
     fun aFailedModelListIsNotCachedSoTheNextOpenRetries() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.list_models"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.loadDefaults("box")
         daemon.awaitCalls("daemon.list_models", 1)
         delay(200)
-        assertFalse("box" in sessions.defaults.value)
+        assertFalse(MachineId("box") in sessions.defaults.value)
 
         daemon.failing = emptySet()
         sessions.loadDefaults("box")
-        assertEquals(listOf("m1", "m3"), sessions.defaults.await { "box" in it }.getValue("box").models.map { it.id })
+        assertEquals(listOf("m1", "m3"), sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box")).models.map { it.id })
     }
 
     @Test
     fun eachOpenRefetchesTheDefaultsAndKeepsTheCachedOnesUntilTheyAnswer() = runBlocking<Unit> {
         val answer = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         sessions.loadDefaults("box")
-        assertEquals("high", sessions.defaults.await { "box" in it }.getValue("box").settings.autonomyLevel)
+        assertEquals("high", sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box")).settings.autonomyLevel)
 
         daemon.defaultSettings = """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"off"}"""
         daemon.beforeAnswer = { method -> if (method == "daemon.get_default_settings") answer.await(5, TimeUnit.SECONDS) }
         sessions.loadDefaults("box")
         daemon.awaitCalls("daemon.get_default_settings", 2)
-        assertEquals("high", sessions.defaults.value.getValue("box").settings.autonomyLevel)
+        assertEquals("high", sessions.defaults.value.getValue(MachineId("box")).settings.autonomyLevel)
         answer.countDown()
-        sessions.defaults.await { it["box"]?.settings?.autonomyLevel == "off" }
+        sessions.defaults.await { it[MachineId("box")]?.settings?.autonomyLevel == "off" }
     }
 
     @Test
     fun aSendCountsAsATurnStartedBeforeItGoesOut() = runBlocking {
-        connections.value = mapOf("box" to daemons.connect(ScriptedDaemon("[]")))
+        connections.value = mapOf(MachineId("box") to daemons.connect(ScriptedDaemon("[]")))
         val chat = sessions.open("box", SESSION)
         chat.status.await { it == ChatStatus.Ready }
 
@@ -275,9 +276,9 @@ class ChatSessionsTest {
     @Test
     fun signingOutForgetsEveryMachinesDefaults() = runBlocking<Unit> {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         sessions.loadDefaults("box")
-        sessions.defaults.await { "box" in it }
+        sessions.defaults.await { MachineId("box") in it }
 
         connections.value = emptyMap()
         sessions.defaults.await { it.isEmpty() }
@@ -285,15 +286,15 @@ class ChatSessionsTest {
 
     @Test
     fun aRenameOrArchiveThatSucceedsIsReportedWithItsMachineAndSession() = runBlocking {
-        val renamed = ConcurrentLinkedQueue<Triple<String, String, String>>()
-        val archived = ConcurrentLinkedQueue<Triple<String, String, String>>()
+        val renamed = ConcurrentLinkedQueue<Pair<SessionKey, String>>()
+        val archived = ConcurrentLinkedQueue<Pair<SessionKey, String>>()
         val reporting = ChatSessions(
             scope,
             connections,
             syntheticCredentials,
             broker,
-            onRenamed = { machineId, sessionId, title -> renamed += Triple(machineId, sessionId, title) },
-            onArchived = { machineId, sessionId, archivedAt -> archived += Triple(machineId, sessionId, archivedAt) },
+            onRenamed = { key, title -> renamed += key to title },
+            onArchived = { key, archivedAt -> archived += key to archivedAt },
         )
         val daemon = ScriptedDaemon(
             "[]",
@@ -302,15 +303,15 @@ class ChatSessionsTest {
                 "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         val chat = reporting.open("box", SESSION)
         chat.status.await { it == ChatStatus.Ready }
 
         chat.rename("New title")
         chat.archive()
         withTimeout(5_000) { while (renamed.isEmpty() || archived.isEmpty()) delay(10) }
-        assertEquals(listOf(Triple("box", SESSION, "New title")), renamed.toList())
-        assertEquals(listOf(Triple("box", SESSION, "2026-10-21T06:00:00Z")), archived.toList())
+        assertEquals(listOf(SessionKey(MachineId("box"), SESSION) to "New title"), renamed.toList())
+        assertEquals(listOf(SessionKey(MachineId("box"), SESSION) to "2026-10-21T06:00:00Z"), archived.toList())
     }
 
     @Test
@@ -321,11 +322,11 @@ class ChatSessionsTest {
             connections,
             syntheticCredentials,
             broker,
-            onRenamed = { _, _, title -> reports += title },
-            onArchived = { _, _, archivedAt -> reports += archivedAt },
+            onRenamed = { _, title -> reports += title },
+            onArchived = { _, archivedAt -> reports += archivedAt },
         )
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.rename_session", "daemon.archive_session"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         val chat = reporting.open("box", SESSION)
         chat.status.await { it == ChatStatus.Ready }
 
@@ -338,37 +339,37 @@ class ChatSessionsTest {
 
     @Test
     fun closingAChatReportsLeavingOnlyWhileItsTurnRuns() = runBlocking {
-        val left = ConcurrentLinkedQueue<Pair<String, String>>()
-        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { machineId, sessionId -> left += machineId to sessionId })
+        val left = ConcurrentLinkedQueue<SessionKey>()
+        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { key -> left += key })
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         val idle = reporting.open("box", SESSION)
         idle.status.await { it == ChatStatus.Ready }
         reporting.close("box", SESSION)
-        assertEquals(emptyList<Pair<String, String>>(), left.toList())
+        assertEquals(emptyList<SessionKey>(), left.toList())
 
         val running = reporting.open("box", SESSION)
         running.status.await { it == ChatStatus.Ready }
         daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
         running.state.await { it.working }
         reporting.close("box", SESSION)
-        assertEquals(listOf("box" to SESSION), left.toList())
+        assertEquals(listOf(SessionKey(MachineId("box"), SESSION)), left.toList())
     }
 
     @Test
     fun releasingABackgroundChatWhileItsTurnRunsReportsNoLeaving() = runBlocking {
-        val left = ConcurrentLinkedQueue<Pair<String, String>>()
-        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { machineId, sessionId -> left += machineId to sessionId })
+        val left = ConcurrentLinkedQueue<SessionKey>()
+        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { key -> left += key })
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         val background = reporting.openInBackground("box", SESSION)
         background.status.await { it == ChatStatus.Ready }
         daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
         background.state.await { it.working }
         reporting.release("box", SESSION)
-        assertEquals(emptyList<Pair<String, String>>(), left.toList())
+        assertEquals(emptyList<SessionKey>(), left.toList())
         assertNotSame(background, reporting.open("box", SESSION))
     }
 
@@ -389,18 +390,18 @@ class ChatSessionsTest {
         }
         val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
         try {
-            val list = SessionsRepository(listScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 1.hours, availableInterval = 1.hours)
+            val list = SessionsRepository(listScope, connections, MutableStateFlow(mapOf(MachineId("box") to "Box")), openedInterval = 1.hours, availableInterval = 1.hours)
             val forking = ChatSessions(
                 scope,
                 connections,
                 syntheticCredentials,
                 broker,
-                onForked = { machineId, sessionId, title, cwd ->
-                    list.markForked(machineId, sessionId, title, cwd)
+                onForked = { key, title, cwd ->
+                    list.markForked(key, title, cwd)
                     list.refresh()
                 },
             )
-            connections.value = mapOf("box" to daemons.connect(daemon))
+            connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
             list.state.await { it is SessionsState.Loaded && it.groups.isNotEmpty() }
             val chat = forking.open("box", SESSION)
             chat.status.await { it == ChatStatus.Ready }
@@ -416,7 +417,7 @@ class ChatSessionsTest {
     @Test
     fun partialSettingsOmitUnpickedModelIdOnInitialize() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         sessions.create("box", "/a", SessionSettings("", "", interactionMode = MODE_SPEC), firstMessage = PROMPT)
         created()

@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -128,25 +130,25 @@ class MissionsRepositoryTest {
     @Test
     fun eachOrchestratorKeepsOneSetOfControls() {
         val repo = MissionsRepository(repoScope, MutableStateFlow(emptyMap()), flowOf(emptyMap()))
-        val first = repo.controls("box", "o1")
+        val first = repo.controls(SessionKey(MachineId("box"), "o1"))
 
-        assertSame(first, repo.controls("box", "o1"))
-        assertNotSame(first, repo.controls("box", "o2"))
-        assertNotSame(first, repo.controls("laptop", "o1"))
+        assertSame(first, repo.controls(SessionKey(MachineId("box"), "o1")))
+        assertNotSame(first, repo.controls(SessionKey(MachineId("box"), "o2")))
+        assertNotSame(first, repo.controls(SessionKey(MachineId("laptop"), "o1")))
 
-        repeat(8) { repo.controls("box", "x$it") }
-        assertNotSame(first, repo.controls("box", "o1"))
+        repeat(8) { repo.controls(SessionKey(MachineId("box"), "x$it")) }
+        assertNotSame(first, repo.controls(SessionKey(MachineId("box"), "o1")))
     }
 
     @Test
     fun aReopenedMissionOutlastsTheCapAndTheNextOldestGoes() {
         val repo = MissionsRepository(repoScope, MutableStateFlow(emptyMap()), flowOf(emptyMap()))
-        val opened = (1..8).map { repo.controls("box", "o$it") }
+        val opened = (1..8).map { repo.controls(SessionKey(MachineId("box"), "o$it")) }
 
-        assertSame(opened[0], repo.controls("box", "o1"))
-        repo.controls("box", "o9")
-        assertSame(opened[0], repo.controls("box", "o1"))
-        assertNotSame(opened[1], repo.controls("box", "o2"))
+        assertSame(opened[0], repo.controls(SessionKey(MachineId("box"), "o1")))
+        repo.controls(SessionKey(MachineId("box"), "o9"))
+        assertSame(opened[0], repo.controls(SessionKey(MachineId("box"), "o1")))
+        assertNotSame(opened[1], repo.controls(SessionKey(MachineId("box"), "o2")))
         assertEquals(8, repo.keptControls)
     }
 
@@ -164,15 +166,15 @@ class MissionsRepositoryTest {
                     }
                 }
             }
-            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
-            val first = repo.controls("box", SESSION)
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf(MachineId("box") to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls(SessionKey(MachineId("box"), SESSION))
             val follower = repoScope.launch { first.followSettings() }
             first.settings.await { it.fromSession }
             assertTrue(first.change(MissionSettings(skipScrutiny = true)))
             withTimeout(5_000) { while (daemon.calls.count { it.first == UPDATE } < 2) delay(10) }
 
-            repeat(8) { repo.controls("box", "x$it") }
-            assertSame(first, repo.controls("box", SESSION))
+            repeat(8) { repo.controls(SessionKey(MachineId("box"), "x$it")) }
+            assertSame(first, repo.controls(SessionKey(MachineId("box"), SESSION)))
             assertEquals(true, first.settings.value.settings?.skipScrutiny)
             follower.cancel()
         } finally {
@@ -195,18 +197,18 @@ class MissionsRepositoryTest {
                     }
                 }
             }
-            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
-            val first = repo.controls("box", SESSION)
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf(MachineId("box") to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls(SessionKey(MachineId("box"), SESSION))
             val follower = repoScope.launch { first.followSettings() }
             first.settings.await { it.fromSession }
             assertTrue(first.change(MissionSettings(skipScrutiny = true)))
             withTimeout(5_000) { while (daemon.calls.count { it.first == UPDATE } < 2) delay(10) }
 
-            repeat(9) { repo.controls("box", "x$it") }
+            repeat(9) { repo.controls(SessionKey(MachineId("box"), "x$it")) }
             assertEquals(8, repo.keptControls)
             release.countDown()
             withTimeout(5_000) { while (first.busy) delay(10) }
-            repo.controls("box", "y")
+            repo.controls(SessionKey(MachineId("box"), "y"))
             assertEquals(8, repo.keptControls)
             follower.cancel()
         } finally {
@@ -222,14 +224,14 @@ class MissionsRepositoryTest {
         try {
             val daemon = ScriptedDaemon("[]")
             daemon.beforeAnswer = { method -> if (method == KILL) release.await(10, TimeUnit.SECONDS) }
-            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
-            val first = repo.controls("box", SESSION)
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf(MachineId("box") to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls(SessionKey(MachineId("box"), SESSION))
             first.stopWorker("w1")
             withTimeout(5_000) { while (daemon.calls.none { it.first == KILL }) delay(10) }
 
-            repeat(8) { repo.controls("box", "x$it") }
-            assertSame(first, repo.controls("box", SESSION))
-            assertEquals(setOf("w1"), first.stopping.value)
+            repeat(8) { repo.controls(SessionKey(MachineId("box"), "x$it")) }
+            assertSame(first, repo.controls(SessionKey(MachineId("box"), SESSION)))
+            assertEquals(setOf(SessionKey(MachineId("box"), "w1")), first.stopping.value)
         } finally {
             release.countDown()
             harness.close()
@@ -246,8 +248,8 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
-        val repo = MissionsRepository(repoScope, connections, flowOf(mapOf("box" to "Workstation")), clock = { 42 })
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(mapOf(MachineId("box") to "Workstation")), clock = { 42 })
         repo.show()
 
         val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
@@ -263,7 +265,7 @@ class MissionsRepositoryTest {
         assertEquals(listOf("o2"), rows.filter { MissionFilter.Paused.matches(it.state) }.map { it.sessionId })
         assertEquals(listOf("o3"), rows.filter { MissionFilter.Completed.matches(it.state) }.map { it.sessionId })
         assertEquals(MissionState.Running, rows.first().state)
-        assertEquals(mapOf(("box" to "w1") to WorkerWait.Approval), repo.waits.await { it.isNotEmpty() })
+        assertEquals(mapOf(SessionKey(MachineId("box"), "w1") to WorkerWait.Approval), repo.waits.await { it.isNotEmpty() })
     }
 
     @Test
@@ -281,7 +283,7 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()))
         repo.show()
 
@@ -304,7 +306,7 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
@@ -324,7 +326,7 @@ class MissionsRepositoryTest {
                 else -> """{"sessions":[]}"""
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
@@ -346,7 +348,7 @@ class MissionsRepositoryTest {
                 else -> """{"sessions":[]}"""
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
@@ -370,7 +372,7 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
@@ -391,7 +393,7 @@ class MissionsRepositoryTest {
                 else -> """{"sessions":[]}"""
             }
         }
-        val connections = MutableStateFlow(mapOf("a" to connect(empty), "b" to connect(slow)))
+        val connections = MutableStateFlow(mapOf(MachineId("a") to connect(empty), MachineId("b") to connect(slow)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
@@ -408,7 +410,7 @@ class MissionsRepositoryTest {
     fun aMachineThatFailsBesideOneThatAnswersLeavesTheAnsweredRowsShowing() = runBlocking {
         val ok = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") missions else """{"sessions":[]}""" }
         val failing = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") null else """{"sessions":[]}""" }
-        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("a" to connect(ok), "b" to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
+        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf(MachineId("a") to connect(ok), MachineId("b") to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
         withTimeout(5_000) { while (listOf(ok, failing).any { daemon -> daemon.calls.none { it.first == "daemon.list_opened_sessions" } }) delay(10) }
@@ -420,7 +422,7 @@ class MissionsRepositoryTest {
     fun anEmptyMachineBesideOneThatFailsShowsTheFailureInsteadOfNoMissions() = runBlocking {
         val empty = FakeDaemon { _, _ -> """{"sessions":[]}""" }
         val failing = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") null else """{"sessions":[]}""" }
-        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("a" to connect(empty), "b" to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
+        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf(MachineId("a") to connect(empty), MachineId("b") to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
         withTimeout(5_000) { while (listOf(empty, failing).any { daemon -> daemon.calls.none { it.first == "daemon.list_opened_sessions" } }) delay(10) }
@@ -441,11 +443,11 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
-        assertEquals(mapOf(("box" to "w1") to WorkerWait.Approval, ("box" to "w2") to WorkerWait.Question), repo.waits.await { it.isNotEmpty() })
+        assertEquals(mapOf(SessionKey(MachineId("box"), "w1") to WorkerWait.Approval, SessionKey(MachineId("box"), "w2") to WorkerWait.Question), repo.waits.await { it.isNotEmpty() })
     }
 
     @Test
@@ -457,7 +459,7 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 100.milliseconds)
         delay(400)
         assertEquals(emptyList<String>(), daemon.calls.map { it.first })
@@ -482,7 +484,7 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
         repo.state.await { it is MissionsState.Loaded }
@@ -516,7 +518,7 @@ class MissionsRepositoryTest {
         }
         val immediateScope = CoroutineScope(SupervisorJob() + inline)
         try {
-            val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+            val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
             val repo = MissionsRepository(immediateScope, connections, flowOf(emptyMap()), interval = 60.seconds)
             // Arm owing while hidden so refreshing turns false once the open poll has settled.
             repo.refresh()
@@ -565,7 +567,7 @@ class MissionsRepositoryTest {
         }
         val immediateScope = CoroutineScope(SupervisorJob() + inline)
         try {
-            val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+            val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
             val repo = MissionsRepository(immediateScope, connections, flowOf(emptyMap()), interval = 60.seconds)
 
             repo.show()

@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
@@ -30,7 +31,7 @@ import java.util.concurrent.CountDownLatch
 class MissionCreatorTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val daemons = DaemonHarness(ApprovalsBroker())
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" })
     private val draft = MissionDraft("box", " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
 
@@ -53,7 +54,7 @@ class MissionCreatorTest {
                     """{"isGitRepo":true,"hasRemote":true,"remoteUrl":"git@x:y.git","isEmpty":false,"warning":{"state":"low_score","level":2}}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         val warned = creator.state.await { it is NewMissionState.NotReady } as NewMissionState.NotReady
@@ -97,14 +98,14 @@ class MissionCreatorTest {
     @Test
     fun anOkRepositoryStartsWithoutAskingAndAFailedCheckCountsAsOk() = runBlocking {
         val ok = ScriptedDaemon("[]", answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"ok"}}"""))
-        connections.value = mapOf("box" to daemons.connect(ok))
+        connections.value = mapOf(MachineId("box") to daemons.connect(ok))
         creator.start(draft)
         creator.state.await { it is NewMissionState.Created }
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), ok.methods())
 
         creator.acknowledge()
         val broken = ScriptedDaemon("[]", failing = setOf("daemon.inspect_mission_readiness"))
-        connections.value = mapOf("box" to daemons.connect(broken))
+        connections.value = mapOf(MachineId("box") to daemons.connect(broken))
         creator.start(draft)
         creator.state.await { it is NewMissionState.Created }
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), broken.methods())
@@ -120,7 +121,7 @@ class MissionCreatorTest {
         val next = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-2" })
         val release = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]").apply { deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } } }
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         next.start(draft)
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }
         next.close()
@@ -133,7 +134,7 @@ class MissionCreatorTest {
     @Test
     fun aFolderThatIsNotOnTheMachineFailsBeforeInitializing() = runBlocking {
         val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.inspect_mission_readiness" to """{"code":-32602,"message":"Directory not found"}"""))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         assertEquals(
@@ -150,7 +151,7 @@ class MissionCreatorTest {
             "[]",
             answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":false,"hasRemote":false,"isEmpty":false,"warning":{"state":"no_git"}}"""),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         creator.start(draft)
         creator.state.await { it is NewMissionState.NotReady }
 
@@ -172,7 +173,7 @@ class MissionCreatorTest {
             failing = setOf("daemon.initialize_session"),
             answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         assertEquals(NewMissionState.Failed("daemon.initialize_session refused"), creator.state.await { it is NewMissionState.Failed })
@@ -188,7 +189,7 @@ class MissionCreatorTest {
                 "daemon.initialize_session" to """{"sessionId":"mission-1","settings":{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto"}}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         val failed = creator.state.await { it !is NewMissionState.Starting && it !is NewMissionState.Idle }
@@ -205,7 +206,7 @@ class MissionCreatorTest {
                 "daemon.initialize_session" to """{"sessionId":"mission-1","settings":{"modelId":"m1","reasoningEffort":"high"}}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         assertTrue(creator.state.await { it !is NewMissionState.Starting && it !is NewMissionState.Idle } is NewMissionState.Failed)
@@ -219,7 +220,7 @@ class MissionCreatorTest {
             failing = setOf("daemon.add_user_message"),
             answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         val failed = creator.state.await { it is NewMissionState.Failed } as NewMissionState.Failed
@@ -243,7 +244,7 @@ class MissionCreatorTest {
                 "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"low_score","level":2}}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         // The daemon calls already made when each hold was taken.
         val holds = mutableListOf<List<String>>()
         val held = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" }, onTurnStarted = { holds += daemon.methods() })
@@ -273,7 +274,7 @@ class MissionCreatorTest {
                 "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"low_score","level":2}}""",
             ),
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         // The hold is taken after a tap is admitted and before its job starts, so a sign-out here lands in between.
         var signOutAtHold = false
         lateinit var raced: MissionCreator
@@ -310,7 +311,7 @@ class MissionCreatorTest {
     fun retriesThatFailAgainKeepTheUnsentMissionSoTheGoalStillGoesToIt() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val box = daemons.connect(daemon)
-        connections.value = mapOf("box" to box)
+        connections.value = mapOf(MachineId("box") to box)
 
         creator.start(draft)
         creator.state.await { it is NewMissionState.Failed }
@@ -327,7 +328,7 @@ class MissionCreatorTest {
         creator.start(draft.copy(goal = " "))
         assertEquals("mission-1", (creator.state.value as NewMissionState.Failed).unsent?.sessionId)
 
-        connections.value = mapOf("box" to box)
+        connections.value = mapOf(MachineId("box") to box)
         daemon.failing = emptySet()
         creator.start(draft)
         assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
@@ -339,7 +340,7 @@ class MissionCreatorTest {
         var ids = 0
         val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         creator.state.await { it is NewMissionState.Failed }
@@ -354,7 +355,7 @@ class MissionCreatorTest {
         val release = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")
         daemon.beforeAnswer = { method -> if (method == "daemon.inspect_mission_readiness") release.await() }
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         assertEquals(NewMissionState.Starting, creator.state.value)
@@ -368,7 +369,7 @@ class MissionCreatorTest {
     @Test
     fun signedOutOrDisconnectedFailsPlainlyAndSendsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         val signedOut = MissionCreator(scope, connections, { null }, newId = { "mission-1" })
 
         signedOut.start(draft)
@@ -385,7 +386,7 @@ class MissionCreatorTest {
         var ids = 0
         val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         creator.state.await { it is NewMissionState.Failed }
@@ -427,7 +428,7 @@ class MissionCreatorTest {
         val daemon = ScriptedDaemon("[]").apply {
             deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } }
         }
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         creator.start(draft)
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }

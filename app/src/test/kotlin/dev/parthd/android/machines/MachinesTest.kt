@@ -1,5 +1,7 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.MachineId
+
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -31,11 +33,11 @@ fun capturedComputers(): List<Computer> {
 }
 
 class MachinesTest {
-    private val cachyosDirect = mapOf(CACHYOS to MachinePrefs(ConnectionMode.DIRECT, "ws://192.168.29.113:47125"))
+    private val byomDirect = mapOf(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c") to MachinePrefs(ConnectionMode.DIRECT, "ws://192.168.29.113:47125"))
 
     @Test
     fun mergeBuildsBothMachinesFromTheCapturedList() {
-        val machines = mergeMachines(capturedComputers(), cachyosDirect)
+        val machines = mergeMachines(capturedComputers(), byomDirect)
 
         assertEquals(
             listOf(
@@ -87,7 +89,7 @@ class MachinesTest {
 
     @Test
     fun aSavedAddressIsIgnoredInRelayMode() {
-        val prefs = mapOf(CACHYOS to MachinePrefs(ConnectionMode.RELAY, "ws://192.168.29.113:47125"))
+        val prefs = mapOf(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c") to MachinePrefs(ConnectionMode.RELAY, "ws://192.168.29.113:47125"))
         val cachyos = mergeMachines(capturedComputers(), prefs).single { it.id == CACHYOS }
         assertNull(cachyos.direct)
         assertEquals(ConnectionMode.RELAY, cachyos.mode)
@@ -95,14 +97,15 @@ class MachinesTest {
 
     @Test
     fun endpointsFollowTheMode() {
-        val cachyos = mergeMachines(capturedComputers(), cachyosDirect).single { it.id == CACHYOS }
-        val relay = Endpoint.Relay("wss://relay.factory.ai/v0/computer/$CACHYOS/client", "tok")
+        val machineId = "88546a50-5e70-468a-99db-dfd901f2ff2c"
+        val machine = mergeMachines(capturedComputers(), byomDirect).single { it.id == machineId }
+        val relay = Endpoint.Relay("wss://relay.factory.ai/v0/computer/$machineId/client", "tok")
         val direct = Endpoint.Direct("ws://192.168.29.113:47125")
 
-        assertEquals(listOf(direct), endpointsFor(cachyos, "tok"))
-        assertEquals(listOf(direct, relay), endpointsFor(cachyos.copy(mode = ConnectionMode.AUTO), "tok"))
-        assertEquals(listOf(relay), endpointsFor(cachyos.copy(mode = ConnectionMode.RELAY), "tok"))
-        assertEquals(listOf(relay), endpointsFor(cachyos.copy(mode = ConnectionMode.AUTO, direct = null), "tok"))
+        assertEquals(listOf(direct), endpointsFor(machine, "tok"))
+        assertEquals(listOf(direct, relay), endpointsFor(machine.copy(mode = ConnectionMode.AUTO), "tok"))
+        assertEquals(listOf(relay), endpointsFor(machine.copy(mode = ConnectionMode.RELAY), "tok"))
+        assertEquals(listOf(relay), endpointsFor(machine.copy(mode = ConnectionMode.AUTO, direct = null), "tok"))
     }
 
     @Test

@@ -9,6 +9,8 @@ import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionState
 import dev.parthd.android.chat.await
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.owedMissionSettings
 import dev.parthd.android.chat.reduce
@@ -110,7 +112,7 @@ class MissionDetailTest {
     @Test
     fun theSnapshotLoadsThenFollowsEventsAndAReconnectReloadsIt() = runBlocking {
         val first = ScriptedDaemon("[]", loadExtra = snapshot("planning"))
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
 
         val loaded = chat.state.await { it.mission != null }.mission!!
@@ -130,7 +132,7 @@ class MissionDetailTest {
             "[]",
             loadExtra = snapshot("paused", features = """[{"id":"cart-api","status":"completed"},{"id":"ui","status":"pending"}]""", workers = """["w1","w2"]"""),
         )
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         val reloaded = chat.state.await { it.mission?.state == MissionState.Paused }.mission!!
         assertEquals(listOf("w1", "w2"), reloaded.workerSessionIds)
         assertEquals(listOf("completed", "pending"), reloaded.features.map { it.status })
@@ -145,7 +147,7 @@ class MissionDetailTest {
             loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
             answers = gone,
         )
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
         chat.status.await { it == ChatStatus.Ready }
         val refusals = java.util.concurrent.LinkedBlockingQueue<String>()
@@ -178,7 +180,7 @@ class MissionDetailTest {
         )
         // The folder checks already made when each hold was taken.
         val holds = java.util.Collections.synchronizedList(mutableListOf<Int>())
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, onTurnStarted = { holds += daemon.validated().size })
         chat.status.await { it == ChatStatus.Ready }
         withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
@@ -200,7 +202,7 @@ class MissionDetailTest {
             loadExtra = ""","cwd":"/home/p/f1"""" + snapshot("paused"),
             answers = mapOf(VALIDATE to """{"isValid":false,"error":"Permission denied"}"""),
         )
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
         delay(80)
@@ -217,7 +219,7 @@ class MissionDetailTest {
             loadExtra = ""","cwd":"/home/p/f1","mission":{"state":"paused"}""",
             answers = mapOf(VALIDATE to """{"isValid":false,"error":"Directory not found"}"""),
         )
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
 
         assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
         chat.close()
@@ -230,7 +232,7 @@ class MissionDetailTest {
         val broken = ScriptedDaemon("[]", loadExtra = mission, errors = mapOf(VALIDATE to """{"code":-32601,"message":"Method not found"}"""))
         val plain = ScriptedDaemon("[]", loadExtra = ""","cwd":"/home/p/f1"""")
         val chats = listOf(present, broken, plain).map { daemon ->
-            ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+            ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         }
         chats.forEach { it.status.await { status -> status == ChatStatus.Ready } }
         withTimeout(5_000) { while (present.validated().isEmpty() || broken.validated().isEmpty()) delay(10) }
@@ -250,7 +252,7 @@ class MissionDetailTest {
     @Test
     fun pauseInterruptsTheOrchestratorAndResumeSendsDesktopsText() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = snapshot("running"))
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         chat.status.await { it == ChatStatus.Ready }
 
@@ -270,7 +272,7 @@ class MissionDetailTest {
     @Test
     fun stopSendsKillWorkerSessionForTheOrchestratorAndTheRowsWorker() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
 
         controls.stopWorker("w1")
         controls.stopWorker("w1")
@@ -281,37 +283,37 @@ class MissionDetailTest {
         assertEquals(1, kills.size)
         assertEquals(SESSION, kills.single().string("sessionId"))
         assertEquals("w1", kills.single().string("workerSessionId"))
-        assertEquals(setOf("w1"), controls.stopping.value)
-        assertEquals(emptyMap<String, String>(), controls.stopFailures.value)
+        assertEquals(setOf(SessionKey(MachineId("box"), "w1")), controls.stopping.value)
+        assertEquals(emptyMap<SessionKey, String>(), controls.stopFailures.value)
     }
 
     @Test
     fun anAcceptedStopWhoseWorkerKeepsRunningCanBeTriedAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, stopSettle = 50.milliseconds, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, stopSettle = 50.milliseconds, readRetry = TEST_READ_RETRY)
 
         controls.stopWorker("w1")
-        assertEquals(setOf("w1"), controls.stopping.value)
+        assertEquals(setOf(SessionKey(MachineId("box"), "w1")), controls.stopping.value)
         controls.stopping.await { it.isEmpty() }
         controls.stopWorker("w1")
         withTimeout(5_000) { while (daemon.calls.count { it.first == KILL } < 2) delay(10) }
 
-        assertEquals(emptyMap<String, String>(), controls.stopFailures.value)
+        assertEquals(emptyMap<SessionKey, String>(), controls.stopFailures.value)
     }
 
     @Test
     fun aRefusedOrUnsentStopSaysWhyAndCanBeTriedAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]", errors = mapOf(KILL to """{"code":-32603,"message":"Kill worker session request failed"}"""))
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
 
         controls.stopWorker("w1")
-        assertEquals(mapOf("w1" to "Kill worker session request failed"), controls.stopFailures.await { it.isNotEmpty() })
-        assertEquals(emptySet<String>(), controls.stopping.value)
+        assertEquals(mapOf(SessionKey(MachineId("box"), "w1") to "Kill worker session request failed"), controls.stopFailures.await { it.isNotEmpty() })
+        assertEquals(emptySet<SessionKey>(), controls.stopping.value)
 
         connections.value = emptyMap()
         controls.stopWorker("w1")
-        assertEquals("The machine is not connected.", controls.stopFailures.await { it["w1"] == "The machine is not connected." }["w1"])
+        assertEquals("The machine is not connected.", controls.stopFailures.await { it[SessionKey(MachineId("box"), "w1")] == "The machine is not connected." }[SessionKey(MachineId("box"), "w1")])
         assertEquals(1, daemon.calls.count { it.first == KILL })
     }
 
@@ -320,7 +322,7 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         val echoed = CompletableDeferred<Unit>()
         daemon.beforeAnswer = { method -> if (method == UPDATE) scope.launch { echoed.await(); daemon.notify(echo(SESSION_VALUES)) } }
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
 
         assertEquals(MissionSettings(workerModel = "m1", workerReasoningEffort = "high", skipScrutiny = true), controls.settings.await { it.settings != null }.settings)
@@ -337,7 +339,7 @@ class MissionDetailTest {
     fun aChangeShowsAtOnceSendsOnlyItsFieldAndARefusalRestoresTheOldValue() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead(SESSION_VALUES)
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
 
@@ -364,7 +366,7 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         val echoed = CompletableDeferred<Unit>()
         daemon.beforeAnswer = { method -> if (method == UPDATE) scope.launch { echoed.await(); daemon.notify(echo(SESSION_VALUES)) } }
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
         daemon.awaitCalls(UPDATE, 1)
@@ -388,7 +390,7 @@ class MissionDetailTest {
                 daemon.notify(echo(SESSION_VALUES))
             }
         }
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
 
@@ -406,7 +408,7 @@ class MissionDetailTest {
             if (method == UPDATE && updates == 1) daemon.notify(echo(SESSION_VALUES))
             if (method == UPDATE && updates == 3) daemon.errors = mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""")
         }
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
 
@@ -429,7 +431,7 @@ class MissionDetailTest {
             if (method == UPDATE && updates == 2) daemon.errors = mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""")
             if (method == UPDATE && updates == 3) daemon.errors = emptyMap()
         }
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
 
@@ -455,14 +457,14 @@ class MissionDetailTest {
         }
         val second = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         second.echoOnRead(SESSION_VALUES)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
 
         controls.change(MissionSettings(workerReasoningEffort = "low"))
         first.awaitCalls(UPDATE, 2)
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         second.awaitCalls(UPDATE, 1)
         delay(80)
         assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), controls.settings.value.settings)
@@ -477,8 +479,8 @@ class MissionDetailTest {
         val first = ScriptedDaemon("[]", mission = memory)
         val picked = CountDownLatch(1)
         first.holdLoadAfterItsEcho(memory, picked)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         // The sheet follows before the load goes out, so the load's echo reaches it.
         first.awaitCalls(UPDATE, 1)
@@ -491,7 +493,7 @@ class MissionDetailTest {
         chat.status.await { it == ChatStatus.Ready }
         memory.await { it.string("workerModel") == "m3" }
         val second = ScriptedDaemon("[]", mission = memory)
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         memory.awaitLoads(2)
 
         assertEquals("m3", memory.await { it.string("workerModel") == "m3" }.string("workerModel"))
@@ -505,9 +507,9 @@ class MissionDetailTest {
     fun aPickDuringAReconnectsLoadWinsOverItsPutBack() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val first = ScriptedDaemon("[]", mission = memory)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         chat.status.await { it == ChatStatus.Ready }
         controls.settings.await { it.fromSession }
@@ -516,7 +518,7 @@ class MissionDetailTest {
         val second = ScriptedDaemon("[]", mission = memory)
         val picked = CountDownLatch(1)
         second.holdLoadAfterItsEcho(memory, picked)
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         second.awaitCalls(LOAD, 1)
         assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
         delay(80)
@@ -540,7 +542,7 @@ class MissionDetailTest {
         val connections = daemons.follow(scope, "box", stretch.connection)
         val firstLoad = CountDownLatch(1)
         daemon.holdLoadAfterItsEcho(memory, firstLoad)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -573,8 +575,8 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
         val release = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> release.takeIf { method == LOAD } }
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         daemon.awaitCalls(UPDATE, 2)
@@ -594,10 +596,10 @@ class MissionDetailTest {
     @Test
     fun aRetriedLoadThatFindsTheSessionStartsReadingAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         assertEquals(true, (chat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed).gone)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.gone != null }
         assertEquals(0, daemon.calls.count { it.first == UPDATE })
@@ -615,17 +617,17 @@ class MissionDetailTest {
     @Test
     fun aGoneSessionLeavesOtherSessionsAndConnectionsAlone() = runBlocking {
         val connection = daemons.connect(ScriptedDaemon("[]")).connection
-        sessionGone(connection, SESSION).value = "Session not found: $SESSION"
-        assertEquals(null, sessionGone(connection, "other").value)
-        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")).connection, SESSION).value)
+        sessionGone(connection, SessionKey(MachineId("box"), SESSION)).value = "Session not found: $SESSION"
+        assertEquals(null, sessionGone(connection, SessionKey(MachineId("box"), "other")).value)
+        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")).connection, SessionKey(MachineId("box"), SESSION)).value)
     }
 
     @Test
     fun aRetriedLoadThatFailsAnotherWayNoLongerCallsTheSessionGone() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.gone != null }
 
@@ -643,8 +645,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", failLoads = 1, mission = memory)
         daemon.echoOnRead(SESSION_VALUES)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -665,8 +667,8 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", mission = memory)
         val loaded = CountDownLatch(1)
         daemon.holdLoadAfterItsEcho(memory, loaded)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -701,8 +703,8 @@ class MissionDetailTest {
             val refuse = method == UPDATE && daemon.calls.last().second["missionSettings"] == refusedPick
             daemon.errors = if (refuse) mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""") else emptyMap()
         }
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -725,11 +727,11 @@ class MissionDetailTest {
     fun anotherSessionsTurnDoesNotHoldAChange() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead(SESSION_VALUES)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
-        val other = missionSettingsTurn(connections, "box", "s2").apply { lock() }
+        val other = missionSettingsTurn(connections, SessionKey(MachineId("box"), "s2")).apply { lock() }
 
         assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
         withTimeout(5_000) { while (controls.busy) delay(10) }
@@ -744,8 +746,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(1)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -766,8 +768,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(Int.MAX_VALUE)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -801,7 +803,7 @@ class MissionDetailTest {
                 daemon.errors = emptyMap()
             }
         }
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -821,8 +823,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(ChatController.PUT_BACK_TRIES)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -844,8 +846,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(2)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -872,8 +874,8 @@ class MissionDetailTest {
         daemon.refusePutBacks(Int.MAX_VALUE)
         val defaults = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> defaults.takeIf { method == DEFAULTS_METHOD } }
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -897,8 +899,8 @@ class MissionDetailTest {
         daemon.refusePutBacks(ChatController.PUT_BACK_TRIES)
         val defaults = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> defaults.takeIf { method == DEFAULTS_METHOD } }
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -924,8 +926,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(ChatController.PUT_BACK_TRIES + 1)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -980,7 +982,7 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = whileReady(connection)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         var cut = false
         var queued = false
         daemon.beforeAnswer = { method ->
@@ -1031,7 +1033,7 @@ class MissionDetailTest {
                 daemon.errors = emptyMap()
             }
         }
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1051,7 +1053,7 @@ class MissionDetailTest {
         daemon.refusePutBacks(ChatController.PUT_BACK_TRIES)
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = whileReady(connection)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1073,8 +1075,8 @@ class MissionDetailTest {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(1)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val first = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = 200.milliseconds)
@@ -1118,7 +1120,7 @@ class MissionDetailTest {
                 daemon.errors = emptyMap()
             }
         }
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1140,8 +1142,8 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(1)
         val first = daemons.connect(daemon)
-        val connections = MutableStateFlow(mapOf("box" to first))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val firstChat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1157,7 +1159,7 @@ class MissionDetailTest {
 
         // As backgrounding does, the old connection goes away and a new object takes its place.
         first.connection.close()
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         withTimeout(10_000) { while (memory.loads < 2) delay(10) }
         val wanted = JsonObject(json(SESSION_VALUES) + patch)
@@ -1177,8 +1179,8 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         val released = CountDownLatch(1)
         daemon.holdLoadAfterItsEcho(memory, released)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         val first = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         daemon.awaitCalls(LOAD, 1)
@@ -1199,7 +1201,7 @@ class MissionDetailTest {
         delay(80)
 
         assertEquals(wanted, memory.values)
-        assertEquals(null, owedMissionSettings(connections, "box", SESSION))
+        assertEquals(null, owedMissionSettings(connections, SessionKey(MachineId("box"), SESSION)))
         assertEquals(settingsOf(memory.values), controls.settings.value.settings)
         following.cancel()
         chat.close()
@@ -1210,8 +1212,8 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(1)
         val first = daemons.connect(daemon)
-        val connections = MutableStateFlow(mapOf("box" to first))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val firstChat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1219,7 +1221,7 @@ class MissionDetailTest {
         withTimeout(5_000) { while (daemon.sentSettings().none { it.isNotEmpty() }) delay(10) }
         firstChat.close()
         delay(TEST_PUT_BACK_RETRY + 100.milliseconds)
-        assertEquals(json(SESSION_VALUES), owedMissionSettings(connections, "box", SESSION)?.let { FrameCodec.json.encodeToJsonElement(MissionSettings.serializer(), it) })
+        assertEquals(json(SESSION_VALUES), owedMissionSettings(connections, SessionKey(MachineId("box"), SESSION))?.let { FrameCodec.json.encodeToJsonElement(MissionSettings.serializer(), it) })
 
         // The daemon applies the change at once, but its answer reaches the old connection only once released.
         val patch = json("""{"skipUserTesting":true}""")
@@ -1232,7 +1234,7 @@ class MissionDetailTest {
         assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
         withTimeout(5_000) { while (memory.values != JsonObject(json(DEFAULTS) + patch)) delay(10) }
 
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         // Long enough for the new connection's load and put back to go out, unless they wait for the change.
         withTimeoutOrNull(3_000) { while (daemon.sentSettings().count { it == json(SESSION_VALUES) } < 2) delay(10) }
@@ -1245,7 +1247,7 @@ class MissionDetailTest {
 
         assertEquals(false, expired)
         assertEquals(wanted, memory.values)
-        assertEquals(null, owedMissionSettings(connections, "box", SESSION))
+        assertEquals(null, owedMissionSettings(connections, SessionKey(MachineId("box"), SESSION)))
         assertEquals(settingsOf(memory.values), controls.settings.value.settings)
         following.cancel()
         chat.close()
@@ -1257,7 +1259,7 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = whileReady(connection)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.settings == settingsOf(json(DEFAULTS)) }
 
@@ -1294,7 +1296,7 @@ class MissionDetailTest {
         }
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = whileReady(connection)
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
@@ -1320,7 +1322,7 @@ class MissionDetailTest {
     @Test
     fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         memory.awaitLoads(1)
 
@@ -1333,7 +1335,7 @@ class MissionDetailTest {
     fun anAcceptedMissionsLoadSendsNothingBack() = runBlocking {
         val memory = MissionMemory(DEFAULTS, accepted = true).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         memory.awaitLoads(1)
         delay(80)
@@ -1347,8 +1349,8 @@ class MissionDetailTest {
     fun aSheetOpenedBeforeThisConnectionsLoadTurnsEditableWithTheSessionsValues() = runBlocking {
         val memory = MissionMemory(DEFAULTS, accepted = true).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
         daemon.awaitCalls(UPDATE, 1)
         assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
@@ -1367,7 +1369,7 @@ class MissionDetailTest {
     fun aPlainChatsLoadSendsNoMissionSettingsBack() = runBlocking {
         val memory = MissionMemory(DEFAULTS, orchestrator = false).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         memory.awaitLoads(1)
         delay(80)

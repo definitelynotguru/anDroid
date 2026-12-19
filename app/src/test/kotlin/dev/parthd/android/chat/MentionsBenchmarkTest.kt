@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +53,7 @@ class MentionsBenchmarkTest {
         val daemons = DaemonHarness(broker)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.list_files" to FILES, "daemon.search_files" to FILES))
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         compose.setContent { FactoryTheme { ChatScreen(chat, "Bench", onBack = {}) } }
         compose.waitUntil(TIMEOUT_MS) { chat.status.value == ChatStatus.Ready }

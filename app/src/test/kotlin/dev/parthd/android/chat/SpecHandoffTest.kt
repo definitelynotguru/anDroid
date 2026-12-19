@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
@@ -44,7 +46,7 @@ class SpecHandoffTest {
     }
 
     private fun ready(daemon: ScriptedDaemon): ChatController = runBlocking {
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat
     }
@@ -115,10 +117,10 @@ class SpecHandoffTest {
     @Test
     fun theFirstMessageWaitsForTheLoad() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.sendWhenReady("Implement the approved spec")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
@@ -128,7 +130,7 @@ class SpecHandoffTest {
     @Test
     fun aHandoffWhileItsChatIsOpenOpensTheNewSessionAndStartsItOnce() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
         val source = chats.open("box", SESSION)
         source.status.await { it == ChatStatus.Ready }
         askSpec(daemon, source)
@@ -148,7 +150,7 @@ class SpecHandoffTest {
     @Test
     fun aNewSessionThatFailsToLoadKeepsTheFirstMessageInItsComposer() = runBlocking {
         val daemon = ScriptedDaemon("[]", failLoads = 1)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.sendWhenReady("Implement the approved spec")
 
         assertEquals("Implement the approved spec", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }.first().text })
@@ -162,7 +164,7 @@ class SpecHandoffTest {
     fun aHandoffAnnouncedWhileAReconnectLoadsStillOpensTheNewSession() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connection = daemons.connect(daemon)
-        val connections = MutableStateFlow(mapOf("box" to connection))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connection))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         askSpec(daemon, chat)
@@ -173,7 +175,7 @@ class SpecHandoffTest {
         daemon.beforeAnswer = { method -> if (method == "daemon.load_session") daemon.notify(created("s-new", handoffId)) }
         connections.value = emptyMap()
         chat.status.await { it != ChatStatus.Ready }
-        connections.value = mapOf("box" to connection)
+        connections.value = mapOf(MachineId("box") to connection)
 
         assertEquals(SpecHandoff("s-new", "Implement the approved spec"), handoff.await())
         assertFalse(chat.startingNewChat.await { !it })
@@ -197,7 +199,7 @@ class SpecHandoffTest {
     fun aHandoffLostWithItsSocketStopsStartingANewChatOnceTheReloadFindsTheTurnOver() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connection = daemons.connect(daemon)
-        val connections = MutableStateFlow(mapOf("box" to connection))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connection))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         askSpec(daemon, chat)
@@ -208,7 +210,7 @@ class SpecHandoffTest {
         // The handoff and the end of the turn went out while the socket was down, so neither arrives.
         connections.value = emptyMap()
         chat.status.await { it != ChatStatus.Ready }
-        connections.value = mapOf("box" to connection)
+        connections.value = mapOf(MachineId("box") to connection)
         chat.status.await { it == ChatStatus.Ready }
 
         assertFalse(chat.startingNewChat.await { !it })
@@ -225,7 +227,7 @@ class SpecHandoffTest {
     @Test
     fun signingOutClosesAHandoffChatNoScreenShowsSoTheNextSignInLoadsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
         val handoffId = handoffAsked(daemon, chats)
         chats.close("box", SESSION)
@@ -236,7 +238,7 @@ class SpecHandoffTest {
         connections.value = emptyMap()
         delay(300)
         val next = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(next))
+        connections.value = mapOf(MachineId("box") to daemons.connect(next))
         delay(500)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
@@ -246,8 +248,8 @@ class SpecHandoffTest {
         val handoffs = ChatSessions::class.java.getDeclaredField("handoffs").apply { isAccessible = true }.get(chats)
         val field = SpecHandoffs::class.java.getDeclaredField("start").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        val start = field.get(handoffs) as (String, SpecHandoff) -> Unit
-        field.set(handoffs, { machineId: String, handoff: SpecHandoff ->
+        val start = field.get(handoffs) as (MachineId, SpecHandoff) -> Unit
+        field.set(handoffs, { machineId: MachineId, handoff: SpecHandoff ->
             taken.countDown()
             release.await(5, TimeUnit.SECONDS)
             start(machineId, handoff)
@@ -257,7 +259,7 @@ class SpecHandoffTest {
     @Test
     fun aHandoffTakenAsSignOutClosesTheChatsStartsNoChatTheNextSignInLoads() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
         val handoffId = handoffAsked(daemon, chats)
         chats.close("box", SESSION)
@@ -297,7 +299,7 @@ class SpecHandoffTest {
         delay(100)
 
         val next = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(next))
+        connections.value = mapOf(MachineId("box") to daemons.connect(next))
         delay(150)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
@@ -305,7 +307,7 @@ class SpecHandoffTest {
     @Test
     fun aHandoffNamedAfterSignOutStartsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
         val handoffId = handoffAsked(daemon, chats)
 
         chats.close(purge = true)
@@ -318,7 +320,7 @@ class SpecHandoffTest {
     @Test
     fun aHandoffFinishesAfterItsChatIsLeft() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
         val source = chats.open("box", SESSION)
         source.status.await { it == ChatStatus.Ready }
         askSpec(daemon, source)
@@ -340,7 +342,7 @@ class SpecHandoffTest {
         val daemon = ScriptedDaemon("[]")
         daemon.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
         val connection = daemons.connect(daemon)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, chatScope)
         try {
             withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.load_session" }) delay(10) }
             askSpec(daemon, chat)
@@ -373,7 +375,7 @@ class SpecHandoffTest {
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) holdSecondLoad else null
         }
         val connection = daemons.connect(daemon)
-        val connections = MutableStateFlow(mapOf("box" to connection))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connection))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         try {
             chat.status.await { it == ChatStatus.Ready }
@@ -384,7 +386,7 @@ class SpecHandoffTest {
 
             connections.value = emptyMap()
             chat.status.await { it != ChatStatus.Ready }
-            connections.value = mapOf("box" to connection)
+            connections.value = mapOf(MachineId("box") to connection)
             withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
 
             daemon.request(

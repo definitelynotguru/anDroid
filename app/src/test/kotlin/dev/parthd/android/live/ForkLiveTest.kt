@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -58,14 +60,14 @@ class ForkLiveTest {
         try {
             val id = live.newSession("anDroid fork home").sessionId
             runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Kept so the session is listed", skipAgentLoop = true)) }
-            val sessions = SessionsRepository(repoScope, live.connections, MutableStateFlow(mapOf(LIVE_MACHINE to "Live daemon")))
+            val sessions = SessionsRepository(repoScope, live.connections, MutableStateFlow(mapOf(MachineId(LIVE_MACHINE) to "Live daemon")))
             val chats = ChatSessions(
                 chatScope,
                 live.connections,
                 live.credentials,
                 live.broker,
-                onForked = { machineId, sessionId, title, cwd ->
-                    sessions.markForked(machineId, sessionId, title, cwd)
+                onForked = { key, title, cwd ->
+                    sessions.markForked(key, title, cwd)
                     sessions.refresh()
                 },
             )

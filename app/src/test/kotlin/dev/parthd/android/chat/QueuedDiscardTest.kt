@@ -1,5 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
+
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
@@ -145,7 +148,7 @@ class QueuedDiscardTest {
     @Test
     fun aSendQueuedBeforeAReconnectStillBringsItsPhotoBack() = runBlocking {
         val first = ScriptedDaemon("[]", loadExtra = WORKING)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(first, chat, "Queued from the phone")
@@ -155,7 +158,7 @@ class QueuedDiscardTest {
             "[]",
             loadExtra = WORKING + ""","queuedMessages":[{"messageId":"$messageId","requestId":"$phone","text":"Queued from the phone"}]""",
         )
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
         second.beforeAnswer = { method ->
@@ -205,7 +208,7 @@ class QueuedDiscardTest {
     @Test
     fun aHandBackDuringAReloadGivesBackThisPhonesSendBeforeTheLoadAnswered() = runBlocking {
         val first = ScriptedDaemon("[]", loadExtra = WORKING)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(first, chat, "Queued from the phone")
@@ -214,7 +217,7 @@ class QueuedDiscardTest {
             if (method == "daemon.load_session") second.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Queued from the phone"}""")
         }
 
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
 
         assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
@@ -258,14 +261,14 @@ class QueuedDiscardTest {
         val first = ScriptedDaemon("[]", loadExtra = WORKING)
         val held = CountDownLatch(1)
         first.deferUntil = { method, _ -> held.takeIf { method == "daemon.interrupt_session" } }
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.stop()
         withTimeout(5_000) { while (first.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
 
         val second = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.queued.size == 2 }
@@ -294,7 +297,7 @@ class QueuedDiscardTest {
         val phone = queue(daemon, chat, "Queued from the phone")
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
         chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.connection.events.collect { seen.send(it) } }
-        val handoffId = handoffs.ask("box", SESSION)
+        val handoffId = handoffs.ask(SessionKey(MachineId("box"), SESSION))
         chat.stop()
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
 
@@ -348,7 +351,7 @@ class QueuedDiscardTest {
     @Test
     fun aStopThatFindsNoConnectionLeavesALaterDrainFromAnotherClientAlone() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
-        val connections = Vanishing(MutableStateFlow(mapOf("box" to daemons.connect(daemon))))
+        val connections = Vanishing(MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(daemon, chat, "Queued from the phone")
@@ -480,7 +483,7 @@ class QueuedDiscardTest {
         }
 
     private suspend fun ready(daemon: ScriptedDaemon): ChatController {
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         return chat
     }
@@ -504,7 +507,7 @@ class QueuedDiscardTest {
 
     /** Collectors still see the machine while [value] already lacks it once [gone] is set. */
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
-    private class Vanishing(private val shown: StateFlow<Map<String, ReadyStretch>>) : StateFlow<Map<String, ReadyStretch>> by shown {
+    private class Vanishing(private val shown: StateFlow<Map<MachineId, ReadyStretch>>) : StateFlow<Map<MachineId, ReadyStretch>> by shown {
         @Volatile var gone = false
         override val value get() = if (gone) emptyMap() else shown.value
     }
@@ -566,7 +569,7 @@ class QueuedDiscardTest {
 
         // Wait for reconnect on the same DaemonConnection and reload.
         val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        connections.await { it["box"] === second }
+        connections.await { it[MachineId("box")] === second }
         chat.status.await { it == ChatStatus.Ready }
         withTimeout(5_000) { while (interruptsSet.isNotEmpty()) delay(10) }
 

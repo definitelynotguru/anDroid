@@ -30,6 +30,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
@@ -238,7 +240,7 @@ class BackgroundDiffsLiveTest {
         val idle = orchestrator(live, "anDroid live no runs")
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(idle, "Recorded without a turn, so this mission never runs.", skipAgentLoop = true)) }
         val idleChat = live.chat(idle)
-        val idleControls = MissionControls(LIVE_MACHINE, idle, live.connections, scope)
+        val idleControls = MissionControls(LIVE_MACHINE_ID, idle, live.connections, scope)
         var screen by mutableStateOf<@Composable () -> Unit>({ MissionScreen(idleChat, null, "Live mission", { null }, {}, {}, idleControls) })
         show { screen() }
         compose.waitUntil(LOAD_MS) { idleChat.status.value == ChatStatus.Ready && idleChat.state.value.settings != null }
@@ -252,7 +254,7 @@ class BackgroundDiffsLiveTest {
 
         val running = orchestrator(live, "anDroid live active time", autonomy = "high")
         val runningChat = live.chat(running)
-        val runningControls = MissionControls(LIVE_MACHINE, running, live.connections, scope)
+        val runningControls = MissionControls(LIVE_MACHINE_ID, running, live.connections, scope)
         screen = { MissionScreen(runningChat, null, "Live mission", { null }, {}, {}, runningControls) }
         compose.waitUntil(LOAD_MS) { runningChat.status.value == ChatStatus.Ready }
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(running, GOAL)) }
@@ -288,7 +290,7 @@ class BackgroundDiffsLiveTest {
         }
 
         lane(9) {
-            val repository = MissionsRepository(singleThread(), live.connections, flowOf(mapOf(LIVE_MACHINE to "Live")))
+            val repository = MissionsRepository(singleThread(), live.connections, flowOf(mapOf(LIVE_MACHINE_ID to "Live")))
             val hide = repository.show()
             cleanups += hide
             compose.waitUntil(STATE_MS) {
@@ -329,7 +331,7 @@ class BackgroundDiffsLiveTest {
         val diffs = Diffs()
         val scope = scope()
         val connection = traced(live, scope, diffs)
-        val chat = ChatController(LIVE_MACHINE, id, MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(connection.readyStretch.value))), live.credentials, live.broker, scope)
+        val chat = ChatController(LIVE_MACHINE, id, MutableStateFlow(mapOf(LIVE_MACHINE_ID to checkNotNull(connection.readyStretch.value))), live.credentials, live.broker, scope)
         cleanups += { chat.close() }
         return chat to diffs
     }
@@ -384,7 +386,7 @@ class BackgroundDiffsLiveTest {
             Endpoint.Direct(url),
             DaemonCredential.ApiKey(apiKey),
             client,
-            live.broker.handlersFor(LIVE_MACHINE),
+            live.broker.handlersFor(LIVE_MACHINE_ID),
             scope,
             trace = { trace ->
                 if (trace is ConnectionTrace.Frame) {
@@ -534,11 +536,11 @@ class BackgroundDiffsLiveTest {
                             val values = request.request.options.map { it.value }
                             val pick = values.firstOrNull { it == "proceed_once" } ?: values.firstOrNull { it.startsWith("proceed") } ?: values.first()
                             println("LIVE permission ${request.sessionId} ${request.request.toolUses.map { it.toolUse.name }} -> $pick")
-                            live.broker.answer(LIVE_MACHINE, request.requestId, PermissionAnswer(pick))
+                            live.broker.answer(RequestKey(LIVE_MACHINE_ID, request.requestId), PermissionAnswer(pick))
                         }
                         is PendingRequest.Question -> {
                             val answers = request.request.questions.map { AskUserAnswer.Answer(it.index, it.question, NO_PREFERENCE) }
-                            live.broker.answer(LIVE_MACHINE, request.requestId, AskUserAnswer(answers))
+                            live.broker.answer(RequestKey(LIVE_MACHINE_ID, request.requestId), AskUserAnswer(answers))
                         }
                     }
                 }

@@ -1,5 +1,9 @@
 package dev.parthd.android.home
 
+import dev.parthd.android.SessionKey
+
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -40,7 +44,6 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.SearchState
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
@@ -120,7 +123,7 @@ class UnreadScreenTest {
                 onSearch = { _, _ -> },
                 onRetry = {},
                 onBack = {},
-                onOpen = { machineId, sessionId, _ -> unread.view(SessionKey(machineId, sessionId)) },
+                onOpen = { machineId, sessionId, _ -> unread.view(SessionKey(MachineId(machineId), sessionId)) },
             )
         }
     }

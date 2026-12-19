@@ -1,5 +1,6 @@
 package dev.parthd.android.settings
 
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialVault
 import dev.parthd.protocol.DefaultSettings
@@ -9,7 +10,7 @@ import dev.parthd.protocol.ModelInfo
 internal fun shownDefaults(machineId: String, settings: DefaultSettings, models: List<ModelInfo>, live: Boolean = true) = MachineDefaults.Loaded(
     settings,
     models,
-    Source.preview(machineId),
+    Source.preview(MachineId(machineId)),
     live,
 )
 

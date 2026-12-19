@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,7 +107,7 @@ class QaPolishLiveTest {
         println("LIVE load_session title=$loadTitle listed title=${listed.title} session title=${raw.title} mission title=${raw.mission?.title}")
         val chat = live.chat(id)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope -> cleanups += { scope.cancel() } }
-        val controls = MissionControls(LIVE_MACHINE, id, live.connections, scope)
+        val controls = MissionControls(MachineId(LIVE_MACHINE), id, live.connections, scope)
         live.screenshot(compose, "qa-c-live-mission-header", prepare = {
             waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready && chat.state.value.title != null }
             waitForIdle()

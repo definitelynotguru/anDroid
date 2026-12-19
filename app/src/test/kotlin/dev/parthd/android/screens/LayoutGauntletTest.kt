@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -420,7 +422,7 @@ class LayoutGauntletTest {
         val controller = ChatController(
             "box-1",
             SESSION,
-            MutableStateFlow(mapOf("box-1" to connection)),
+            MutableStateFlow(mapOf(MachineId("box-1") to connection)),
             syntheticCredentials,
             broker,
             scope,
@@ -886,7 +888,7 @@ class LayoutGauntletTest {
     @Test
     fun generalSettingsScreenPassesGauntlet() {
         val loadedDefaults = mapOf(
-            "box-1" to shownDefaults(
+            MachineId("box-1") to shownDefaults(
                 "box-1",
                 DefaultSettings(
                     modelId = longModel.id,
@@ -903,7 +905,7 @@ class LayoutGauntletTest {
                 GeneralScreen(
                     account = account,
                     machines = machines,
-                    online = setOf("box-1", "box-2"),
+                    online = setOf(MachineId("box-1"), MachineId("box-2")),
                     defaults = loadedDefaults,
                     onLoad = {},
                     onWrite = { _, _ -> },

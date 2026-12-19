@@ -13,7 +13,10 @@ import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
+import dev.parthd.android.MachineId
 import dev.parthd.android.MainActivity
+import dev.parthd.android.RequestKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.R
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.PendingRequest
@@ -21,6 +24,7 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.key
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
@@ -145,12 +149,12 @@ class Notifier(
 
     private var closed = false
 
-    /** Each posted request's tag, with what it showed and whether it went out with sound. */
-    private val posted = mutableMapOf<String, Posted>()
+    /** Each posted request, with what it showed and whether it went out with sound. */
+    private val posted = mutableMapOf<RequestKey, Posted>()
 
     private data class Posted(val alert: InputAlert, val loud: Boolean)
-    private val finishedPosted = mutableSetOf<String>()
-    private val loading = mutableSetOf<Pair<String, String>>()
+    private val finishedPosted = mutableSetOf<SessionKey>()
+    private val loading = mutableSetOf<SessionKey>()
     private val turns = TurnWatch()
 
     /** Turns sent from this phone within [localTurnMillis], which the polled session list may not show yet. */
@@ -211,7 +215,7 @@ class Notifier(
             loading.toList().also { loading.clear() }
         }
         ownScope.cancel()
-        for ((machineId, sessionId) in toRelease) releaseSession(machineId, sessionId)
+        for ((machineId, sessionId) in toRelease) releaseSession(machineId.value, sessionId)
         synchronized(this) { tracker.stop() }
     }
 
@@ -230,19 +234,19 @@ class Notifier(
             waiting = now.sessions.count { it.status == SessionStatus.WaitingForYou },
         )
         val finished = turns.update(now.sessions, clock())
-        val titles = now.sessions.associate { (it.machineId to it.id) to it.title }
-        val current = now.pending.map { inputAlert(it, titles[it.machineId to it.sessionId] ?: UNTITLED) }
-        val tags = current.map { it.tag }.toSet()
-        for (tag in posted.keys - tags) manager.cancel(tag, INPUT_ID)
-        posted.keys.retainAll(tags)
+        val titles = now.sessions.associate { it.key to it.title }
+        val current = now.pending.map { inputAlert(it, titles[it.sessionKey] ?: UNTITLED) }
+        val keys = current.map { it.key }.toSet()
+        for (key in posted.keys - keys) manager.cancel(requestTag(key), INPUT_ID)
+        posted.keys.retainAll(keys)
         // In front a request still shows in the shade, which can cover the app, but without sound or a heads-up.
         val loud = !now.foreground
         for (alert in current) {
             val shown = Posted(alert, loud)
-            val before = posted[alert.tag]
+            val before = posted[alert.key]
             if (before == shown) continue
             // A request can arrive before the list names its session, so a later title updates it, without sound unless it just went loud.
-            if (post(alert.tag, INPUT_ID, inputNotification(alert, loud, onlyAlertOnce = before?.loud == loud))) posted[alert.tag] = shown
+            if (post(alert.tag, INPUT_ID, inputNotification(alert, loud, onlyAlertOnce = before?.loud == loud))) posted[alert.key] = shown
         }
         if (now.foreground) {
             cancelFinished()
@@ -250,17 +254,17 @@ class Notifier(
             return
         }
         for (session in finished) {
-            val tag = "${session.machineId}/${session.id}"
-            if (post(tag, FINISHED_ID, finishedNotification(session))) finishedPosted += tag
+            val key = session.key
+            if (post(sessionTag(key), FINISHED_ID, finishedNotification(session))) finishedPosted += key
         }
         // A session waiting with no request here was not loaded on this connection; loading it brings the request.
-        val waiting = now.sessions.filter { it.status == SessionStatus.WaitingForYou }.map { it.machineId to it.id }.toSet()
+        val waiting = now.sessions.filter { it.status == SessionStatus.WaitingForYou }.map { it.key }.toSet()
         unload(keep = waiting)
-        val answered = now.pending.map { it.machineId to it.sessionId }.toSet()
+        val answered = now.pending.map { it.sessionKey }.toSet()
         for (key in waiting - answered - loading) {
             loading += key
             debug.record(Category.Sessions, "loading a waiting session in the background")
-            loadSession(key.first, key.second)
+            loadSession(key.machineId.value, key.sessionId)
         }
     }
 
@@ -269,32 +273,33 @@ class Notifier(
      * can only answer the request it was shown for; if that one is gone, nothing is sent.
      */
     fun handle(intent: Intent) {
-        val machineId = intent.getStringExtra(EXTRA_MACHINE) ?: return
+        val machineId = intent.getStringExtra(EXTRA_MACHINE)?.takeIf { it.isNotEmpty() } ?: return
         val requestId = intent.getStringExtra(EXTRA_REQUEST) ?: return
         val option = intent.getStringExtra(EXTRA_OPTION) ?: return
-        val sent = if (synchronized(this) { closed }) false else broker.answer(machineId, requestId, PermissionAnswer(option))
+        val key = RequestKey(MachineId(machineId), requestId)
+        val sent = if (synchronized(this) { closed }) false else broker.answer(key, PermissionAnswer(option))
         debug.record(Category.Sessions, "notification answer", data = buildJsonObject {
             put("option", option)
             put("sent", sent)
         })
-        synchronized(this) { posted -= "$machineId/$requestId" }
-        manager.cancel("$machineId/$requestId", INPUT_ID)
+        synchronized(this) { posted -= key }
+        manager.cancel(requestTag(key), INPUT_ID)
     }
 
-    private fun unload(keep: Set<Pair<String, String>>) {
+    private fun unload(keep: Set<SessionKey>) {
         val done = loading - keep
         loading.retainAll(keep)
-        for ((machineId, sessionId) in done) releaseSession(machineId, sessionId)
+        for ((machineId, sessionId) in done) releaseSession(machineId.value, sessionId)
     }
 
     private fun cancelAll() {
-        for (tag in posted.keys) manager.cancel(tag, INPUT_ID)
+        for (key in posted.keys) manager.cancel(requestTag(key), INPUT_ID)
         posted.clear()
         cancelFinished()
     }
 
     private fun cancelFinished() {
-        for (tag in finishedPosted) manager.cancel(tag, FINISHED_ID)
+        for (key in finishedPosted) manager.cancel(sessionTag(key), FINISHED_ID)
         finishedPosted.clear()
     }
 

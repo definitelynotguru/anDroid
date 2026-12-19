@@ -3,6 +3,8 @@ package dev.parthd.android.sessions
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,13 +97,13 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
     private fun readFromPrefs(): Snapshot {
         val sessions = prefs.getStringSet(SESSIONS, null).orEmpty().mapNotNull { entry ->
             val parts = entry.split(SEPARATOR, limit = 2)
-            if (parts.size == 2) SessionKey(parts[0], parts[1]) else null
+            if (parts.size == 2 && parts[0].isNotEmpty()) SessionKey(MachineId(parts[0]), parts[1]) else null
         }.toSet()
         return Snapshot(sessions, if (sessions.isEmpty()) null else prefs.getString(ACCOUNT, null))
     }
 
     private fun encode(sessions: Set<SessionKey>): Set<String> =
-        sessions.mapTo(linkedSetOf()) { it.machineId + SEPARATOR + it.sessionId }
+        sessions.mapTo(linkedSetOf()) { it.machineId.value + SEPARATOR + it.sessionId }
 
     internal companion object {
         const val SESSIONS = "sessions"

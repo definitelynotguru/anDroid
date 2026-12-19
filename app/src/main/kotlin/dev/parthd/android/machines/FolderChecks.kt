@@ -1,5 +1,7 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.FolderKey
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -23,15 +25,15 @@ import kotlinx.serialization.json.put
  */
 class FolderChecks(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
-    private val _known = MutableStateFlow<Map<Pair<String, String>, Boolean>>(emptyMap())
+    private val _known = MutableStateFlow<Map<FolderKey, Boolean>>(emptyMap())
 
-    /** By machine id and path: true when it is there, false when the machine reports it missing. */
-    val known: StateFlow<Map<Pair<String, String>, Boolean>> = _known.asStateFlow()
+    /** True when the folder exists, false when the machine reports it missing. */
+    val known: StateFlow<Map<FolderKey, Boolean>> = _known.asStateFlow()
 
-    private val inFlight = mutableSetOf<Pair<String, String>>()
+    private val inFlight = mutableSetOf<FolderKey>()
     private var closed = false
 
     fun close() {
@@ -46,18 +48,18 @@ class FolderChecks(
      * Asks about each of [paths] not in flight already. Every opening asks again, as folders come
      * and go, and the last answer stands until the new one arrives.
      */
-    fun check(machineId: String, paths: List<String>) {
+    fun check(machineId: MachineId, paths: List<String>) {
         val stretch = connections.value[machineId] ?: return
         val fresh = synchronized(inFlight) {
             if (closed) return
-            paths.map { machineId to it }.filter(inFlight::add)
+            paths.map { FolderKey(machineId, it) }.filter(inFlight::add)
         }
         if (fresh.isEmpty()) return
         scope.launch {
             try {
                 for (key in fresh) {
                     // A daemon without the call fails every path the same way, so the rest wait for the next opening.
-                    val exists = folderExists(stretch, key.second, debug) ?: break
+                    val exists = folderExists(stretch, key.path, debug) ?: break
                     // Released before the answer is published, so an opening that reacts to it can ask again.
                     synchronized(inFlight) {
                         inFlight.remove(key)

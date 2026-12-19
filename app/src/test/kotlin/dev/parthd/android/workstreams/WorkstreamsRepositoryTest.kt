@@ -1,5 +1,7 @@
 package dev.parthd.android.workstreams
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.auth.AuthController
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
@@ -611,8 +613,8 @@ class WorkstreamsRepositoryTest {
         val serviceHeld = MutableStateFlow(false)
         val tracker = Notifier.ServiceTracker(serviceControl, debug)
         val prefsStorage = object : MachinePrefsStorage {
-            override fun load(): Map<String, MachinePrefs> = emptyMap()
-            override fun save(machineId: String, prefs: MachinePrefs) = Unit
+            override fun load(): Map<MachineId, MachinePrefs> = emptyMap()
+            override fun save(machineId: MachineId, prefs: MachinePrefs) = Unit
         }
         val sessions = AccountSessions(
             storage = storage,
@@ -755,7 +757,7 @@ class WorkstreamsRepositoryTest {
                 now = { now },
             )
             val expiredSession = checkNotNull(expirySessions.current.value)
-            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { "box" in it } }
+            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { MachineId("box") in it } }
             assertTrue(expiredSession.chats.create("box", "/repo", firstMessage = "Draft"))
             expiredSession.workstreams.show()
             assertTrue("expiring account never reached page 2", expiryPage2Reached.await(5, TimeUnit.SECONDS))
@@ -887,7 +889,7 @@ class WorkstreamsRepositoryTest {
         val expirySeen = CopyOnWriteArrayList<CloudState<List<Workstream>>>()
         val expiryCollector = inline.launch { expiredSession.workstreams.state.collect { expirySeen.add(it) } }
         try {
-            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { "box" in it } }
+            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { MachineId("box") in it } }
             assertTrue(expiredSession.chats.create("box", "/repo", firstMessage = "Draft"))
             expiredSession.workstreams.show()
             assertTrue("expiring account answer never arrived", expiryAnswered.await(5, TimeUnit.SECONDS))

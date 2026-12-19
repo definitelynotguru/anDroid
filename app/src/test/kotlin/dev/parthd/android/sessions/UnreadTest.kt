@@ -1,5 +1,9 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.SessionKey
+
+import dev.parthd.android.MachineId
+
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.sessions.SessionStatus.Idle
 import dev.parthd.android.sessions.SessionStatus.Unread
@@ -36,7 +40,7 @@ class UnreadTest {
     private fun session(id: String = "s1", status: SessionStatus, machine: String = "box", updatedAt: Long = 100, title: String = "Fix the login bug") =
         SessionSummary(id, machine, title, status, "/work/app", updatedAt)
 
-    private val s1 = SessionKey("box", "s1")
+    private val s1 = SessionKey(MachineId("box"), "s1")
 
     private fun ReadMarks.after(vararg lists: List<SessionSummary>, viewing: SessionKey? = null) = lists.fold(this) { marks, list -> marks.next(list, viewing) }
 
@@ -77,11 +81,11 @@ class UnreadTest {
 
     @Test
     fun theSameIdOnTwoMachinesIsReadSeparately() {
-        val aevum = SessionKey("aevum", "s1")
-        val working = listOf(session(status = Working), session(status = Working, machine = "aevum"))
-        val idle = listOf(session(status = Idle), session(status = Idle, machine = "aevum"))
+        val other = SessionKey(MachineId("other"), "s1")
+        val working = listOf(session(status = Working), session(status = Working, machine = "other"))
+        val idle = listOf(session(status = Idle), session(status = Idle, machine = "other"))
         val marks = ReadMarks().after(working, idle, viewing = s1)
-        assertEquals(setOf(aevum), marks.unread)
+        assertEquals(setOf(other), marks.unread)
     }
 
     @Test

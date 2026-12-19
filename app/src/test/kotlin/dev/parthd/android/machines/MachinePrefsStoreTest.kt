@@ -1,5 +1,7 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.MachineId
+
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
@@ -42,7 +44,7 @@ class MachinePrefsStoreTest {
             }
         }
         val store = MachinePrefsStore(recordingContext)
-        store.save("machine-1", MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125"))
+        store.save(MachineId("machine-1"), MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125"))
 
         assertEquals(listOf("commit"), writes)
         val dir = File(context.dataDir, "shared_prefs")
@@ -51,6 +53,6 @@ class MachinePrefsStoreTest {
         val fromDisk = context.getSharedPreferences(name, Context.MODE_PRIVATE)
         assertEquals("DIRECT", fromDisk.getString("machine-1.mode", null))
         assertEquals("ws://box.local:47125", fromDisk.getString("machine-1.direct", null))
-        assertEquals(mapOf("machine-1" to MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125")), store.load())
+        assertEquals(mapOf(MachineId("machine-1") to MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125")), store.load())
     }
 }

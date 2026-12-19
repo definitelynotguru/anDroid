@@ -29,7 +29,8 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.SearchState
-import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
@@ -97,14 +98,14 @@ class UnreadLiveTest {
         }
     }
 
-    private class Lane(val connections: MutableStateFlow<Map<String, ReadyStretch>>, val sessions: SessionsRepository, val unread: UnreadSessions)
+    private class Lane(val connections: MutableStateFlow<Map<MachineId, ReadyStretch>>, val sessions: SessionsRepository, val unread: UnreadSessions)
 
     private fun lane(live: LiveDaemon, interval: Duration = 1.seconds): Lane {
-        val connections = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(live.connection.readyStretch.value)))
+        val connections = MutableStateFlow(mapOf(LIVE_MACHINE_ID to checkNotNull(live.connection.readyStretch.value)))
         val sessions = SessionsRepository(
             CoroutineScope(scope.coroutineContext + Dispatchers.IO.limitedParallelism(1)),
             connections,
-            flowOf(mapOf(LIVE_MACHINE to MACHINE_NAME)),
+            flowOf(mapOf(LIVE_MACHINE_ID to MACHINE_NAME)),
             openedInterval = interval,
             availableInterval = interval * 2,
         )
@@ -116,7 +117,7 @@ class UnreadLiveTest {
         val live = live()
         val lane = lane(live)
         val title = title()
-        val key = SessionKey(LIVE_MACHINE, live.newSession(title).sessionId)
+        val key = SessionKey(LIVE_MACHINE_ID, live.newSession(title).sessionId)
         val seen = mutableListOf<SessionStatus?>()
         live.screenshot(compose, "home-unread", prepare = {
             runTurn(live, lane, key, seen)
@@ -133,7 +134,7 @@ class UnreadLiveTest {
         val second = connect(live)
         lane.connections.value = emptyMap()
         compose.waitUntil(LOAD_MS) { statusOf(lane, key) == SessionStatus.Offline }
-        lane.connections.value = mapOf(LIVE_MACHINE to checkNotNull(second.readyStretch.value))
+        lane.connections.value = mapOf(LIVE_MACHINE_ID to checkNotNull(second.readyStretch.value))
         compose.waitUntil(LOAD_MS) { statusOf(lane, key).let { it != null && it != SessionStatus.Offline } }
         Thread.sleep(POLLS_MS)
         compose.waitForIdle()
@@ -147,7 +148,7 @@ class UnreadLiveTest {
     fun lane02ATurnSentFromThePhoneThatEndsWhileItsSessionIsOnScreenStaysRead() {
         val live = live()
         val lane = lane(live)
-        val key = SessionKey(LIVE_MACHINE, live.newSession(title()).sessionId)
+        val key = SessionKey(LIVE_MACHINE_ID, live.newSession(title()).sessionId)
         val chat = live.chat(key.sessionId)
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         lane.unread.view(key)
@@ -168,7 +169,7 @@ class UnreadLiveTest {
         val live = live()
         val lane = lane(live)
         val title = title()
-        val key = SessionKey(LIVE_MACHINE, live.newSession(title).sessionId)
+        val key = SessionKey(LIVE_MACHINE_ID, live.newSession(title).sessionId)
         val seen = mutableListOf<SessionStatus?>()
         live.screenshot(compose, "all-sessions-unread", prepare = {
             runTurn(live, lane, key, seen)
@@ -184,7 +185,7 @@ class UnreadLiveTest {
         lane.unread.view(null)
         val renamed = "$title renamed"
         runBlocking { live.connection.call(DaemonMethods.RenameSession, RenameSessionParams(key.sessionId, renamed)) }
-        lane.sessions.markRenamed(key.machineId, key.sessionId, renamed)
+        lane.sessions.markRenamed(key, renamed)
         compose.onAllNodesWithText("All")[1].performScrollTo().performClick()
         compose.waitUntil(LOAD_MS) { count(renamed) > 0 }
         Thread.sleep(POLLS_MS)
@@ -199,18 +200,18 @@ class UnreadLiveTest {
         val live = live()
         val title = title()
         // Made before the list starts, so its first poll lists the session.
-        val key = SessionKey(LIVE_MACHINE, live.newSession(title).sessionId)
+        val key = SessionKey(LIVE_MACHINE_ID, live.newSession(title).sessionId)
         // Slower than the turn, so only the chat can have seen it working.
         val lane = lane(live, interval = 60.seconds)
-        val chats = ChatSessions(scope, lane.connections, live.credentials, live.broker, onLeftWorking = { machineId, sessionId -> lane.unread.closedWhileWorking(SessionKey(machineId, sessionId)) })
-        cleanups += { chats.close(key.machineId, key.sessionId) }
+        val chats = ChatSessions(scope, lane.connections, live.credentials, live.broker, onLeftWorking = { key -> lane.unread.closedWhileWorking(key) })
+        cleanups += { chats.close(key.machineId.value, key.sessionId) }
         compose.waitUntil(LOAD_MS) { statusOf(lane, key) == SessionStatus.Idle }
-        val chat = chats.open(key.machineId, key.sessionId)
+        val chat = chats.open(key.machineId.value, key.sessionId)
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         lane.unread.view(key)
         assertTrue("the phone could not send", chat.send(PROMPT))
         compose.waitUntil(LOAD_MS) { chat.state.value.working }
-        chats.close(key.machineId, key.sessionId)
+        chats.close(key.machineId.value, key.sessionId)
         lane.unread.view(null)
         live.screenshot(compose, "home-unread-after-leaving-a-running-chat", prepare = {
             awaitDaemonIdle(live, key)
@@ -236,7 +237,7 @@ class UnreadLiveTest {
      */
     private fun showUnreadRow(lane: Lane, key: SessionKey, title: String, timeout: Long) {
         compose.waitUntil(timeout) { statusOf(lane, key) == SessionStatus.Unread }
-        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId, key.sessionId))
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId.value, key.sessionId))
         compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText(title) and isUnread).fetchSemanticsNodes().isNotEmpty() }
     }
 
@@ -257,7 +258,7 @@ class UnreadLiveTest {
 
     private fun connect(live: LiveDaemon): DaemonConnection {
         val client = OkHttpClient()
-        val connection = DaemonConnection(Endpoint.Direct(checkNotNull(live.url)), DaemonCredential.ApiKey(System.getenv("FACTORY_API_KEY")), client, live.broker.handlersFor(LIVE_MACHINE), scope)
+        val connection = DaemonConnection(Endpoint.Direct(checkNotNull(live.url)), DaemonCredential.ApiKey(System.getenv("FACTORY_API_KEY")), client, live.broker.handlersFor(LIVE_MACHINE_ID), scope)
         cleanups += {
             connection.close()
             client.dispatcher.executorService.shutdown()
@@ -300,7 +301,7 @@ class UnreadLiveTest {
             onSearch = { _, _ -> },
             onRetry = {},
             onBack = {},
-            onOpen = { machineId, sessionId, _ -> lane.unread.view(SessionKey(machineId, sessionId)) },
+            onOpen = { machineId, sessionId, _ -> lane.unread.view(SessionKey(MachineId(machineId), sessionId)) },
         )
     }
 

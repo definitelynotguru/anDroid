@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,7 +78,7 @@ class HostedSearchLiveTest {
         mergeMachines(FactoryRest(live.credentials.freshCredential(false)!!.bearer, client).listComputers(), emptyMap())
     }
 
-    private fun search(live: LiveDaemon, ready: MutableStateFlow<Map<String, ReadyStretch>>, machines: List<Machine>) =
+    private fun search(live: LiveDaemon, ready: MutableStateFlow<Map<MachineId, ReadyStretch>>, machines: List<Machine>) =
         SessionSearch(scope, ready, printing, machines = MutableStateFlow(machines), hosted = RestHostedSearch(live.credentials, client))
 
     private val printing = object : DebugLog {
@@ -121,14 +123,14 @@ class HostedSearchLiveTest {
         val byom = machines.single { it.name == BYOM_NAME }
         val token = token()
         val id = mention(live, token)
-        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val ready = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val search = search(live, ready, machines)
         live.screenshot(compose, "hosted-search-machine-ready", prepare = {
             onNode(hasSetTextAction()).performTextInput(token)
             awaitMatch(search, id)
-            ready.value = mapOf(byom.id to checkNotNull(live.connection.readyStretch.value))
+            ready.value = mapOf(MachineId(byom.id) to checkNotNull(live.connection.readyStretch.value))
             waitUntil(INDEX_MS) {
-                (search.state.value as SearchState.Results).let { it.searching.isEmpty() && byom.id in it.asked && it.matches.any { m -> m.sessionId == id } }
+                (search.state.value as SearchState.Results).let { it.searching.isEmpty() && MachineId(byom.id) in it.asked && it.matches.any { m -> m.sessionId == id } }
             }
             waitUntil(LOAD_MS) { count(title(token)) > 0 }
         }) { screen(search, machines) }

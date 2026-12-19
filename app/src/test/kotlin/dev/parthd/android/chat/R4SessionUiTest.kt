@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -121,7 +123,7 @@ class R4SessionUiTest {
     ): Pair<ScriptedDaemon, ChatController> {
         val daemon = ScriptedDaemon(transcript, loadExtra = loadExtra, gitDiff = gitDiff)
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.state.await { it.settings != null }
@@ -151,7 +153,7 @@ class R4SessionUiTest {
         val answers = mutableListOf<AskUserAnswer>()
         val waiter = Thread {
             runBlocking {
-                answers += broker.handlersFor("box").onAskUser(question)
+                answers += broker.handlersFor(MachineId("box")).onAskUser(question)
             }
         }.apply { start() }
         runBlocking { chat.state.await { it.pendingQuestions.isNotEmpty() } }
@@ -565,7 +567,7 @@ class R4SessionUiTest {
             ),
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.models.await { it.isNotEmpty() }

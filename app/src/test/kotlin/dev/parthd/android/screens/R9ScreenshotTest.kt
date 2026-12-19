@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,7 +121,7 @@ class R9ScreenshotTest {
         AllSessionsScreen(
             sessions = SessionsState.Loaded(groupProjects(sessions, emptyMap())),
             machines = machines,
-            search = SearchState.Results("token", matches, asked = setOf("workstation", "macbook")),
+            search = SearchState.Results("token", matches, asked = setOf(MachineId("workstation"), MachineId("macbook"))),
             onSearch = { _, _ -> },
             onRetry = {},
             onBack = {},

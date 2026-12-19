@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -146,7 +148,7 @@ class MissionPutBackLiveTest {
         val sheetOn = MutableStateFlow(false)
         val chatOn = MutableStateFlow(false)
         val chat = ChatController(LIVE_MACHINE, id, mirrored(scope, chatOn, phone), live.credentials, live.broker, scope)
-        val controls = MissionControls(LIVE_MACHINE, id, mirrored(scope, sheetOn, phone), scope)
+        val controls = MissionControls(MachineId(LIVE_MACHINE), id, mirrored(scope, sheetOn, phone), scope)
         show { MissionScreen(chat, null, "Live put back", { null }, {}, {}, controls) }
         compose.onNodeWithContentDescription("Mission settings").performClick()
         compose.waitForIdle()
@@ -174,8 +176,8 @@ class MissionPutBackLiveTest {
     }
 
     /** The phone's stretch in the map only while [on] and its socket is up, as MachinesRepository maps it. */
-    private fun mirrored(scope: CoroutineScope, on: StateFlow<Boolean>, phone: DaemonConnection): StateFlow<Map<String, ReadyStretch>> =
-        combine(on, phone.readyStretch) { on, stretch -> if (on && stretch != null) mapOf(LIVE_MACHINE to stretch) else emptyMap() }
+    private fun mirrored(scope: CoroutineScope, on: StateFlow<Boolean>, phone: DaemonConnection): StateFlow<Map<MachineId, ReadyStretch>> =
+        combine(on, phone.readyStretch) { on, stretch -> if (on && stretch != null) mapOf(MachineId(LIVE_MACHINE) to stretch) else emptyMap() }
             .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private fun live() = LiveDaemon().also { opened = it }
@@ -188,7 +190,7 @@ class MissionPutBackLiveTest {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
         }
-        val connection = DaemonConnection(Endpoint.Direct(proxyUrl), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(LIVE_MACHINE), scope)
+        val connection = DaemonConnection(Endpoint.Direct(proxyUrl), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(MachineId(LIVE_MACHINE)), scope)
         cleanups += { connection.close() }
         connection.connect()
         val state = runBlocking { withTimeoutOrNull(LiveDaemon.CONNECT_TIMEOUT) { connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline } } }

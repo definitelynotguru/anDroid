@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -73,7 +75,7 @@ class FirstTurnActivityTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val cleanups = mutableListOf<() -> Unit>()
     private val harbor = MachineUi(Machine("box", "Harbor", Kind.BYOM, "", "", listOf("/home/dev/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
@@ -141,7 +143,7 @@ class FirstTurnActivityTest {
         LaunchedEffect(started) {
             started?.let {
                 chats.acknowledge(it)
-                router.requestLandNewSession(OpenSession(it.machineId, it.sessionId, ""))
+                router.requestLandNewSession(OpenSession(it.machineId.value, it.sessionId, ""))
             }
         }
         LaunchedEffect(requested) {
@@ -188,7 +190,7 @@ class FirstTurnActivityTest {
         val loads = AtomicInteger()
         val firstDaemon = ScriptedDaemon("[]")
         firstDaemon.deferUntil = { method, _ -> loadHold.takeIf { method == "daemon.load_session" && loads.getAndIncrement() == 0 } }
-        connections.value = mapOf("box" to daemons.connect(firstDaemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(firstDaemon))
 
         val firstProcess = process()
         var activeChats by mutableStateOf(sessions(firstProcess))
@@ -218,7 +220,7 @@ class FirstTurnActivityTest {
                 null
             }
         }
-        connections.value = mapOf("box" to daemons.connect(secondDaemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(secondDaemon))
 
         val secondProcess = process()
         val secondChats = sessions(secondProcess)
@@ -237,7 +239,7 @@ class FirstTurnActivityTest {
             """{"id":"$id","role":"user","content":[{"type":"text","text":"$text"}]}"""
         }
         val thirdDaemon = ScriptedDaemon(transcript)
-        connections.value = mapOf("box" to daemons.connect(thirdDaemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(thirdDaemon))
         val thirdChats = sessions()
         val cleared = withTimeoutOrNull(2_000) { thirdChats.turns.first { it.isEmpty() } }
         assertEquals("after accepted retry and process death, real preferences must reconcile and clear", emptyList<FirstTurn>(), cleared)
@@ -248,7 +250,7 @@ class FirstTurnActivityTest {
     @Test
     fun recreatingActivityWithRefusedPromptInComposerShowsItExactlyOnce() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
         FirstTurnStore(appContext).save(listOf(FirstTurn("a1", PROMPT, "box", "/home/dev/app", phase = FirstTurnPhase.Refused("s1", "busy"))))
 
         val chats = sessions()

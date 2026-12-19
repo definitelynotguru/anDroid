@@ -1,5 +1,7 @@
 package dev.parthd.android.notify
 
+import dev.parthd.android.MachineId
+
 import android.Manifest
 import android.app.Application
 import android.app.Notification
@@ -130,7 +132,7 @@ class NotifierTest {
         val daemon = ScriptedDaemon("[]")
         val connection = runBlocking { daemons.connect(daemon).connection }
         // MachinesRepository does this for every connection it opens.
-        broker.follow(scope, "box", connection)
+        broker.follow(scope, MachineId("box"), connection)
         sessions.value = loaded(SessionStatus.WaitingForYou)
         daemon.request("req-1", "daemon.request_permission", EXEC)
         val first = awaitNotification(Notifier.INPUT_ID)

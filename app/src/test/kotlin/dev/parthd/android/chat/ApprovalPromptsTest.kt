@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
@@ -403,12 +405,12 @@ class ApprovalPromptsTest {
     @Test
     fun goingOfflineClosesTheDialogAndReconnectingLeavesItClosed() = inChat { daemon, controller ->
         tap("Cancel")
-        val connection = connections.value.getValue("box")
+        val connection = connections.value.getValue(MachineId("box"))
         connections.value = emptyMap()
         compose.waitUntil(WAIT_MS) { controller.status.value != ChatStatus.Ready }
         compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
         compose.onNodeWithText("Offline. Reconnect to answer.").assertIsDisplayed()
-        connections.value = mapOf("box" to connection)
+        connections.value = mapOf(MachineId("box") to connection)
         compose.waitUntil(WAIT_MS) { controller.status.value == ChatStatus.Ready }
         compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
         compose.onNodeWithText("Cancel").assertIsEnabled()
@@ -416,7 +418,7 @@ class ApprovalPromptsTest {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private var back: OnBackPressedDispatcher? = null
 
     @After
@@ -427,7 +429,7 @@ class ApprovalPromptsTest {
         val broker = ApprovalsBroker()
         DaemonHarness(broker).use { daemons ->
             val daemon = ScriptedDaemon("[]")
-            connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+            connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
             val controller = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
             runBlocking { controller.status.await { it == ChatStatus.Ready } }
             compose.setContent {

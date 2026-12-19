@@ -1,5 +1,7 @@
 package dev.parthd.android.chat.terminal
 
+import dev.parthd.android.MachineId
+
 import android.os.Looper
 import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalEmulator
@@ -496,7 +498,7 @@ class TerminalControllerTest {
             answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""),
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, ApprovalsBroker(), scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, ApprovalsBroker(), scope)
         val terminals = chat.terminals
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -630,7 +632,7 @@ class TerminalControllerTest {
     fun aReconnectTheConnectionListNeverShowedMissingStillRedrawsARunningTerminal() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val first = runBlocking { daemons.connect(daemon, sockets = 2) }
-        val connections = MutableStateFlow(mapOf("box" to first))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -645,7 +647,7 @@ class TerminalControllerTest {
         checkNotNull(daemon.socket).close(1001, null)
         // A collector that stalls through the whole drop never sees emptyMap(), only the new ReadyStretch.
         val second = runBlocking { first.connection.readyStretch.awaitValue { it != null && it !== first } }!!
-        connections.value = mapOf("box" to second)
+        connections.value = mapOf(MachineId("box") to second)
 
         awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
         assertFalse(terminals.state.value.tabs.single().exited)

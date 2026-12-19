@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.protocol.BackoffPolicy
@@ -243,7 +244,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
             Endpoint.Direct("ws://127.0.0.1:${server.port}"),
             DaemonCredential.ApiKey("synthetic-key"),
             client,
-            broker.handlersFor("box"),
+            broker.handlersFor(MachineId("box")),
             scope,
             backoff = backoff,
             timeSource = timeSource,
@@ -253,10 +254,12 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
     }
 
     /** Tracks [connection]'s active [ReadyStretch] under [machineId], as [MachinesRepository] does. */
-    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection): StateFlow<Map<String, ReadyStretch>> =
-        connection.readyStretch
-            .map { stretch -> if (stretch == null) emptyMap() else mapOf(machineId to stretch) }
-            .stateIn(scope, SharingStarted.Eagerly, connection.readyStretch.value?.let { mapOf(machineId to it) }.orEmpty())
+    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection): StateFlow<Map<MachineId, ReadyStretch>> {
+        val id = MachineId(machineId)
+        return connection.readyStretch
+            .map { stretch -> if (stretch == null) emptyMap() else mapOf(id to stretch) }
+            .stateIn(scope, SharingStarted.Eagerly, connection.readyStretch.value?.let { mapOf(id to it) }.orEmpty())
+    }
 
     override fun close() {
         daemons.forEach { it.releaseHeld() }

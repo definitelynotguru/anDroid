@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -46,7 +48,7 @@ class MissionOpenBenchmarkTest {
         val warmups = System.getenv("MISSION_BENCH_WARMUPS")?.toIntOrNull() ?: WARMUPS
         val runs = System.getenv("MISSION_BENCH_RUNS")?.toIntOrNull() ?: RUNS
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val controls = MissionControls("box", "o1", MutableStateFlow(emptyMap()), scope)
+        val controls = MissionControls(MachineId("box"), "o1", MutableStateFlow(emptyMap()), scope)
         var shown by mutableStateOf(false)
         compose.setContent {
             FactoryTheme {

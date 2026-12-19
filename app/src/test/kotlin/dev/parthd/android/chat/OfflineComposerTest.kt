@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -38,7 +40,7 @@ class OfflineComposerTest {
     @Test
     fun aLostConnectionDisablesTheChipsTheMeterAndStop() {
         val daemon = ScriptedDaemon("[]", loadExtra = ""","isAgentLoopInProgress":true,"workingState":"thinking"""")
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
@@ -62,7 +64,7 @@ class OfflineComposerTest {
     @Test
     fun aModelSheetOpenWhenTheConnectionDropsCloses() {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }

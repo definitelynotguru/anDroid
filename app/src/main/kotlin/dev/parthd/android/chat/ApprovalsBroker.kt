@@ -1,5 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.machines.ServerRequestBroker
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserRequest
@@ -22,6 +25,8 @@ sealed interface PendingRequest {
     val machineId: String
     val sessionId: String
     val requestId: String
+    val key: RequestKey get() = RequestKey(MachineId(machineId), requestId)
+    val sessionKey: SessionKey get() = SessionKey(MachineId(machineId), sessionId)
 
     data class Permission(override val machineId: String, val request: PermissionRequest) : PendingRequest {
         override val sessionId get() = request.sessionId
@@ -46,12 +51,12 @@ class ApprovalsBroker : ServerRequestBroker {
 
     private val lock = Any()
     private var closed = false
-    private val entries = LinkedHashMap<Pair<String, String>, Entry>()
+    private val entries = LinkedHashMap<RequestKey, Entry>()
 
     // A resolution can be processed before the handler for its request registers, so the last
     // [RESOLVED_MEMORY] of each kind are kept per machine for a late handler to find.
-    private val resolvedRequests = mutableMapOf<String, LinkedHashSet<String>>()
-    private val resolvedTools = mutableMapOf<String, LinkedHashSet<String>>()
+    private val resolvedRequests = mutableMapOf<MachineId, LinkedHashSet<String>>()
+    private val resolvedTools = mutableMapOf<MachineId, LinkedHashSet<String>>()
 
     private val _pending = MutableStateFlow<List<PendingRequest>>(emptyList())
 
@@ -71,29 +76,29 @@ class ApprovalsBroker : ServerRequestBroker {
         active.forEach { it.answer.cancel(CancellationException(SIGNED_OUT)) }
     }
 
-    override fun handlersFor(machineId: String): ServerRequestHandlers = object : ServerRequestHandlers {
+    override fun handlersFor(machineId: MachineId): ServerRequestHandlers = object : ServerRequestHandlers {
         override suspend fun onPermission(request: PermissionRequest): PermissionAnswer =
-            await(PendingRequest.Permission(machineId, request)) as PermissionAnswer
+            await(PendingRequest.Permission(machineId.value, request)) as PermissionAnswer
 
         override suspend fun onAskUser(request: AskUserRequest): AskUserAnswer =
-            await(PendingRequest.Question(machineId, request)) as AskUserAnswer
+            await(PendingRequest.Question(machineId.value, request)) as AskUserAnswer
     }
 
     /** False when the request is gone: answered elsewhere, or its connection dropped. */
-    fun answer(machineId: String, requestId: String, answer: PermissionAnswer): Boolean = complete(machineId, requestId, answer)
+    fun answer(key: RequestKey, answer: PermissionAnswer): Boolean = complete(key, answer)
 
-    fun answer(machineId: String, requestId: String, answer: AskUserAnswer): Boolean = complete(machineId, requestId, answer)
+    fun answer(key: RequestKey, answer: AskUserAnswer): Boolean = complete(key, answer)
 
     /**
      * Drops requests another client already answered: `permission_resolved` names the request,
      * and an AskUser is over once its tool has a result. The daemon gets no reply from here.
      * Subscribed before this returns, since [DaemonConnection.events] does not replay.
      */
-    override fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection) {
+    override fun follow(scope: CoroutineScope, machineId: MachineId, connection: DaemonConnection) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { withdrawResolved(machineId, it) } }
     }
 
-    internal fun withdrawResolved(machineId: String, event: SessionEvent) {
+    internal fun withdrawResolved(machineId: MachineId, event: SessionEvent) {
         when (event) {
             is SessionEvent.PermissionResolved -> withdraw(machineId, resolvedRequests, event.requestId) { it.requestId == event.requestId }
             is SessionEvent.ToolResult -> withdraw(machineId, resolvedTools, event.toolUseId) {
@@ -104,7 +109,7 @@ class ApprovalsBroker : ServerRequestBroker {
     }
 
     private suspend fun await(request: PendingRequest): Any {
-        val key = request.machineId to request.requestId
+        val key = request.key
         // load_session re-sends a pending request, so a second copy waits on the first one's answer,
         // and the entry stays until the last copy is answered or cancelled.
         val entry = synchronized(lock) {
@@ -127,27 +132,30 @@ class ApprovalsBroker : ServerRequestBroker {
         }
     }
 
-    private fun complete(machineId: String, requestId: String, value: Any): Boolean = synchronized(lock) {
+    private fun complete(key: RequestKey, value: Any): Boolean = synchronized(lock) {
         if (closed) return false
-        val entry = entries.remove(machineId to requestId) ?: return false
+        val entry = entries.remove(key) ?: return false
         publish()
         entry.answer.complete(value)
     }
 
-    private fun withdraw(machineId: String, memory: MutableMap<String, LinkedHashSet<String>>, id: String, matches: (PendingRequest) -> Boolean) =
+    private fun withdraw(machineId: MachineId, memory: MutableMap<MachineId, LinkedHashSet<String>>, id: String, matches: (PendingRequest) -> Boolean) =
         synchronized(lock) {
             if (closed) return@synchronized
             val recent = memory.getOrPut(machineId) { LinkedHashSet() }
             recent.add(id)
             if (recent.size > RESOLVED_MEMORY) recent.remove(recent.first())
-            val gone = entries.filter { (key, entry) -> key.first == machineId && matches(entry.request) }.keys
+            val gone = entries.filter { (key, entry) -> key.machineId == machineId && matches(entry.request) }.keys
             if (gone.isEmpty()) return@synchronized
             gone.forEach { entries.remove(it)?.answer?.cancel(CancellationException(ANSWERED_ELSEWHERE)) }
             publish()
         }
 
-    private fun resolved(request: PendingRequest) = resolvedRequests[request.machineId]?.contains(request.requestId) == true ||
-        (request is PendingRequest.Question && resolvedTools[request.machineId]?.contains(request.request.toolCallId) == true)
+    private fun resolved(request: PendingRequest): Boolean {
+        val machineId = request.key.machineId
+        return resolvedRequests[machineId]?.contains(request.requestId) == true ||
+            (request is PendingRequest.Question && resolvedTools[machineId]?.contains(request.request.toolCallId) == true)
+    }
 
     private fun publish() {
         _pending.value = entries.values.map { it.request }
@@ -160,4 +168,4 @@ class ApprovalsBroker : ServerRequestBroker {
     }
 }
 
-fun List<PendingRequest>.forSession(machineId: String, sessionId: String) = filter { it.machineId == machineId && it.sessionId == sessionId }
+fun List<PendingRequest>.forSession(key: SessionKey) = filter { it.sessionKey == key }
