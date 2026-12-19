@@ -7,6 +7,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import dev.parthd.android.ui.theme.FactoryTheme
 import org.junit.Before
 import org.junit.Rule
@@ -96,8 +98,19 @@ class StatusBannerTest {
         assertShown(SLOW)
     }
 
+    @Test
+    fun connectingOffersRetryNow() {
+        var retried = 0
+        status = ChatStatus.Connecting
+        compose.setContent { FactoryTheme { StatusBanner(status) { retried++ } } }
+        compose.mainClock.advanceTimeByFrame()
+        assertShown(CONNECTING)
+        compose.onNodeWithText("Retry now").performClick()
+        assertEquals(1, retried)
+    }
+
     private companion object {
-        const val CONNECTING = "Waiting for the machine to connect"
+        const val CONNECTING = "Offline. Reconnecting…"
         const val LOADING = "Loading session"
         const val SLOW = "Still loading. Long sessions can take a minute the first time."
     }

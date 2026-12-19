@@ -10,6 +10,9 @@ import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionTag
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** Desktop's Resume sends this to the orchestrator. */
 const val MISSION_RESUME_TEXT = "[resume the mission]"
@@ -71,6 +74,8 @@ data class MissionRow(
     val fetchedAtMs: Long? = null,
     /** Neither the mission nor the session has a title, so [title] is the placeholder. */
     val untitled: Boolean = false,
+    /** The full working directory path when reported by the daemon. */
+    val workingDirectory: String? = null,
 )
 
 /** Desktop's Mission Control filters. Running is every state but Paused and Completed. */
@@ -134,6 +139,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             elapsedMs = mission?.elapsedMs,
             fetchedAtMs = fetchedAtMs,
             untitled = title == null,
+            workingDirectory = cwd,
         )
     }
 
@@ -155,6 +161,17 @@ fun decodeEntities(text: String): String = ENTITY.replace(text) { match ->
 }
 
 fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
+
+private val HOME_PREFIX = Regex("^/(?:home|Users)/[^/]+(?=/|$)")
+
+/** Replaces a local home prefix with `~` so mission paths read cleanly on narrow screens. */
+fun shortPath(path: String): String = HOME_PREFIX.replace(path.trimEnd('/'), "~").ifEmpty { path }
+
+private val MISSION_DATE_FORMAT = DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ENGLISH)
+
+/** Formats a real epoch-second timestamp like `20 Oct, 17:17`, or empty for synthetic zero timestamps. */
+fun missionTimestamp(epochSeconds: Long): String =
+    if (epochSeconds <= 86_400L) "" else MISSION_DATE_FORMAT.format(Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()))
 
 internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) }.recoverCatching { OffsetDateTime.parse(iso).toInstant() }
     .getOrNull()?.toEpochMilli()

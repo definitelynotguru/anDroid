@@ -39,10 +39,10 @@ class MissionsTest {
 
         assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
         assertEquals(
-            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000),
+            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000, workingDirectory = "/work/shop/"),
             rows[0],
         )
-        assertEquals(MissionRow("o2", "box", "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true), rows[1])
+        assertEquals(MissionRow("o2", "box", "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true, workingDirectory = "/work/api"), rows[1])
     }
 
     @Test

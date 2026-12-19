@@ -167,7 +167,7 @@ class TwoPaneScreenshotTest {
             listed = missionRows[0],
             status = ChatStatus.Ready,
             nowMs = System.currentTimeMillis(),
-            tab = MissionTab.Features,
+            tab = MissionTab.Mission,
             onTab = {},
             waitOf = { null },
             onBack = {},

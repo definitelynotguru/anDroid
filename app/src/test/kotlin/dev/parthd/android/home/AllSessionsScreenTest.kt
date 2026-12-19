@@ -10,8 +10,13 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.chat.ApprovalsBroker
@@ -73,6 +78,8 @@ class AllSessionsScreenTest {
     private val loaded = SessionsState.Loaded(groupProjects(sessions, emptyMap()))
     private val machines = listOf("cachyos", "aevum").map { MachineUi(Machine(it, it, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online) }
 
+    private var back: OnBackPressedDispatcher? = null
+
     private fun show(
         search: SearchState = SearchState.Idle,
         sessions: SessionsState = loaded,
@@ -81,34 +88,54 @@ class AllSessionsScreenTest {
         onRetry: () -> Unit = {},
         onOpen: (String, String, String) -> Unit = { _, _, _ -> },
         clock: () -> Long = System::currentTimeMillis,
-    ) = compose.setContent { FactoryTheme { AllSessionsScreen(sessions, machines, search, onSearch, onRetry, {}, onOpen, clock) } }
+    ) = compose.setContent {
+        back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+        FactoryTheme { AllSessionsScreen(sessions, machines, search, onSearch, onRetry, {}, onOpen, clock) }
+    }
+
+    private fun openFilters() {
+        compose.onNodeWithTag(SEARCH_FILTERS_BUTTON_TAG).performClick()
+    }
+
+    private fun closeFilters() {
+        compose.runOnUiThread { back?.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    private fun pickStatusFilter(label: String) {
+        openFilters()
+        compose.onNodeWithText("Status").performClick()
+        compose.onNodeWithText(label).performClick()
+        closeFilters()
+    }
+
+    private fun pickMachineFilter(name: String) {
+        openFilters()
+        compose.onNodeWithText("Computer").performClick()
+        compose.onNodeWithText(name).performClick()
+        closeFilters()
+    }
+
+    private fun toggleActivityBucket(label: String) {
+        openFilters()
+        compose.onNodeWithText("Last activity").performClick()
+        compose.onNodeWithText(label).performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Back").performScrollTo().performClick()
+        closeFilters()
+    }
 
     @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
-    fun theFilterRowsSitAtAnEvenPitchFromOneEdgeAndARowWiderThanAPixel6FadesWhereItScrolls() {
-        var page = Color.Unspecified
-        compose.setContent {
-            FactoryTheme {
-                page = FactoryTheme.colors.page
-                AllSessionsScreen(loaded, machines, SearchState.Idle, { _, _ -> }, {}, {}, { _, _, _ -> })
-            }
+    fun theFiltersSheetOpensShowsCategoriesAndDismissesCleanly() {
+        show()
+        compose.onNodeWithText("7d").assertIsDisplayed()
+        compose.onNodeWithText("30d").assertIsDisplayed()
+        compose.onNodeWithText("90d").assertIsDisplayed()
+        openFilters()
+        listOf("FILTERS", "Last activity", "Computer", "Status", "Group by", "Sort by").forEach {
+            compose.onNodeWithText(it).assertIsDisplayed()
         }
-        val alls = compose.onAllNodesWithText("All").fetchSemanticsNodes().map { it.boundsInRoot }
-        assertEquals(3, alls.size)
-        assertEquals("each row's chips start at one edge", 1, alls.map { it.left }.distinct().size)
-        val pitch = with(compose.density) { 48.dp.toPx() }
-        assertEquals("Machine to Status", pitch, alls[1].top - alls[0].top, 0.5f)
-        assertEquals("Status to Activity", pitch, alls[2].top - alls[1].top, 0.5f)
-
-        val activity = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))[2]
-        val range = activity.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
-        assertTrue("the Activity row scrolls on a Pixel 6", range.maxValue() > 0f)
-        val bitmap = activity.captureToImage().asAndroidBitmap()
-        val chipMiddle = bitmap.height / 2
-        val edge = Color(bitmap.getPixel(bitmap.width - 2, chipMiddle))
-        val close = listOf(page.red - edge.red, page.green - edge.green, page.blue - edge.blue).all { kotlin.math.abs(it) < 0.02f }
-        assertTrue("the edge with more to scroll fades to the page, but is $edge", close)
+        closeFilters()
+        assertEquals(0, compose.onAllNodesWithText("FILTERS").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -190,7 +217,7 @@ class AllSessionsScreenTest {
     fun aSearchWhoseMatchesAKeptFilterHidesSaysSoAndClearFiltersShowsThem() {
         val match = SearchMatch("aevum", "s2", "Deploy", 1_000, snippetOf("the Stopwatch class"))
         show(SearchState.Results("Stopwatch", listOf(match), asked = setOf("cachyos", "aevum")))
-        compose.onNodeWithText("Unread").performClick()
+        pickStatusFilter("Unread")
         compose.onNodeWithText("No matches with these filters.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"Stopwatch\".").fetchSemanticsNodes().size)
 
@@ -216,7 +243,7 @@ class AllSessionsScreenTest {
     @Test
     fun aListThatFiltersEmptyOffersClearFilters() {
         show()
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("No sessions match these filters.").assertIsDisplayed()
 
         compose.onNodeWithText("Clear filters").performClick()
@@ -257,16 +284,16 @@ class AllSessionsScreenTest {
         var now = 1_700_000_000_000L
         val edge = listOf(SessionSummary("edge", "cachyos", "On the edge", SessionStatus.Idle, null, (now - day) / 1000))
         show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now })
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("On the edge").assertIsDisplayed()
 
         now += 60_000
         compose.mainClock.advanceTimeBy(60_000)
         compose.onNodeWithText("On the edge").assertIsDisplayed()
 
-        compose.onNodeWithText("Over 30 days ago").performClick()
+        toggleActivityBucket("Over 30 days ago")
         assertEquals(0, compose.onAllNodesWithText("On the edge").fetchSemanticsNodes().size)
-        compose.onNodeWithText("1–3 days ago").performClick()
+        toggleActivityBucket("1–3 days ago")
         compose.onNodeWithText("On the edge").assertIsDisplayed()
     }
 
@@ -277,10 +304,10 @@ class AllSessionsScreenTest {
         val old = (1..30).map { SessionSummary("o$it", "cachyos", "Old $it", SessionStatus.Idle, null, now / 1000 - 40 * day - it) }
         val fresh = SessionSummary("fresh", "cachyos", "Fresh", SessionStatus.Idle, null, now / 1000 - 60)
         show(sessions = SessionsState.Loaded(groupProjects(old + fresh, emptyMap())), clock = { now })
-        compose.onNodeWithText("Over 30 days ago").performClick()
+        toggleActivityBucket("Over 30 days ago")
         compose.onNodeWithText("Old 1").assertIsDisplayed()
 
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("Fresh").assertIsDisplayed()
     }
 
@@ -294,7 +321,7 @@ class AllSessionsScreenTest {
         )
         val asked = mutableListOf<Pair<String, Set<String>?>>()
         show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now }, onSearch = { query, scope -> asked += query to scope })
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("Status edge").assertIsDisplayed()
         compose.onNodeWithText("Machine edge").assertIsDisplayed()
         compose.mainClock.advanceTimeBy(1_000)
@@ -302,8 +329,7 @@ class AllSessionsScreenTest {
         val before = asked.size
 
         now += 30_000
-        // The chip row comes before the list, whose rows also read "Idle" and "cachyos".
-        compose.onAllNodesWithText("Idle")[0].performClick()
+        pickStatusFilter("Idle")
         assertEquals(0, compose.onAllNodesWithText("Status edge").fetchSemanticsNodes().size)
         compose.onNodeWithText("Machine edge").assertIsDisplayed()
         compose.mainClock.advanceTimeBy(1_000)
@@ -311,7 +337,7 @@ class AllSessionsScreenTest {
         assertEquals(before, asked.size)
 
         now += 60_000
-        compose.onAllNodesWithText("cachyos")[0].performClick()
+        pickMachineFilter("cachyos")
         assertEquals(0, compose.onAllNodesWithText("Machine edge").fetchSemanticsNodes().size)
     }
 
@@ -327,19 +353,19 @@ class AllSessionsScreenTest {
 
         var search by mutableStateOf<SearchState>(SearchState.Idle)
         compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             FactoryTheme { AllSessionsScreen(SessionsState.Loaded(groupProjects(listed, emptyMap())), machines, search, { _, _ -> }, {}, {}, { _, _, _ -> }, { now }) }
         }
-        // Activity chips toggle, so each step unpicks the last bucket before picking the next.
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("Last 24 hours")
         assertEquals(0, compose.onAllNodesWithText("Listed").fetchSemanticsNodes().size)
-        compose.onNodeWithText("Last 24 hours").performClick()
-        compose.onNodeWithText("1–3 days ago").performClick()
+        toggleActivityBucket("Last 24 hours")
+        toggleActivityBucket("1–3 days ago")
         compose.onNodeWithText("Listed").assertIsDisplayed()
 
         search = SearchState.Results("flaky", matches, asked = setOf("cachyos"))
         compose.onNodeWithText("a flaky build").assertIsDisplayed()
-        compose.onNodeWithText("1–3 days ago").performClick()
-        compose.onNodeWithText("Last 24 hours").performClick()
+        toggleActivityBucket("1–3 days ago")
+        toggleActivityBucket("Last 24 hours")
         assertEquals(0, compose.onAllNodesWithText("a flaky build").fetchSemanticsNodes().size)
     }
 
@@ -373,12 +399,11 @@ class AllSessionsScreenTest {
         compose.onNode(hasSetTextAction()).performTextInput("flaky")
         compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
 
-        compose.onAllNodesWithText("aevum")[0].performClick()
+        pickMachineFilter("aevum")
         compose.waitUntil(3_000) { asked.last() == ("flaky" to setOf("aevum")) }
         val before = asked.size
-        // The chip row comes before the list, whose Working session also reads "Working".
-        compose.onAllNodesWithText("Working")[0].performClick()
-        compose.onNodeWithText("Last 24 hours").performClick()
+        pickStatusFilter("Working")
+        toggleActivityBucket("Last 24 hours")
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertEquals(before, asked.size)
@@ -387,9 +412,8 @@ class AllSessionsScreenTest {
     @Test
     fun eachFlatRowNamesItsMachine() {
         show()
-        // One chip, then one row per session on that machine.
-        assertEquals(3, compose.onAllNodesWithText("cachyos").fetchSemanticsNodes().size)
-        assertEquals(2, compose.onAllNodesWithText("aevum").fetchSemanticsNodes().size)
+        assertEquals(2, compose.onAllNodesWithText("cachyos", substring = true).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("aevum", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -398,8 +422,8 @@ class AllSessionsScreenTest {
         val stale = now - 40 * 86_400
         val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, stale, activityAt = now - 120))
         show(sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
-        compose.onNodeWithText("2m").assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("5w").fetchSemanticsNodes().size)
+        compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -408,8 +432,8 @@ class AllSessionsScreenTest {
         val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, now - 120))
         val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, snippetOf("why is it flaky"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
-        compose.onNodeWithText("2m").assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("5w").fetchSemanticsNodes().size)
+        compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test

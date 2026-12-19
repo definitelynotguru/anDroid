@@ -35,7 +35,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
-/** One session a search matched, with its first snippet. */
+/** One session a search matched, with its first snippet and hit count. */
 data class SearchMatch(
     val machineId: String,
     val sessionId: String,
@@ -43,6 +43,7 @@ data class SearchMatch(
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
     val snippet: Snippet?,
+    val matchCount: Int = 1,
 )
 
 /** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
@@ -452,16 +453,23 @@ class SessionSearch(
         null
     }
 
-    private fun match(machineId: String, session: SessionSearchResult) = SearchMatch(
-        machineId = machineId,
-        sessionId = session.sessionId,
-        title = session.title?.takeIf { it.isNotBlank() },
-        updatedAt = session.updatedAt?.toLong(),
-        snippet = session.hits
-            .filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
-            .firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }
-            ?.let(::snippetOf),
-    )
+    private fun match(machineId: String, session: SessionSearchResult): SearchMatch {
+        val spoken = session.hits.filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
+        val matchCount = spoken
+            .sumOf { hit -> hit.snippets.count { it.isNotBlank() }.coerceAtLeast(1) }
+            .coerceAtLeast(session.hits.size)
+            .coerceAtLeast(1)
+        return SearchMatch(
+            machineId = machineId,
+            sessionId = session.sessionId,
+            title = session.title?.takeIf { it.isNotBlank() },
+            updatedAt = session.updatedAt?.toLong(),
+            snippet = spoken
+                .firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }
+                ?.let(::snippetOf),
+            matchCount = matchCount,
+        )
+    }
 
     companion object {
         /** A hit in what the user or the droid wrote. `tool_use` and `tool_result` hits hold escaped JSON and raw tool output. */

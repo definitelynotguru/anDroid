@@ -314,8 +314,8 @@ class MissionControlsScreenTest {
         compose.onAllNodesWithText("Stop worker").onLast().performClick()
 
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not stop the worker. Kill worker session request failed").fetchSemanticsNodes().isNotEmpty() }
-        // The header chip and the row both read Running.
-        assertEquals(2, compose.onAllNodesWithText("Running").fetchSemanticsNodes().size)
+        // The status strip and the worker row both read Running (uppercase in the strip).
+        assertEquals(2, compose.onAllNodesWithText("Running", ignoreCase = true).fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Stopping").fetchSemanticsNodes().size)
         compose.onNodeWithText("Stop worker").assertIsDisplayed()
     }

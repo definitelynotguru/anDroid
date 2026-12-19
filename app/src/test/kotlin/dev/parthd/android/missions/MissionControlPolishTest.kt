@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -133,7 +135,7 @@ class MissionControlPolishTest {
     @Test
     fun anotherFilterStartsAtTheNewestMission() {
         openMissionControl()
-        compose.onNodeWithText("Running (30)").performClick()
+        compose.onNodeWithText("Running").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Mission 01").assertIsDisplayed()
     }
@@ -181,7 +183,7 @@ class MissionControlPolishTest {
     @Test
     fun aMissionNamedMissionKeepsItsName() {
         showMission(row(1, title = "Mission"))
-        compose.onNodeWithText("Mission").assertIsDisplayed()
+        compose.onNode(isHeading() and hasText("Mission")).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Fix the build").fetchSemanticsNodes().size)
     }
 
@@ -195,14 +197,14 @@ class MissionControlPolishTest {
     fun anUntitledMissionWithNoOtherTitleReadsMission() {
         val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
         showMission(row(1, title = "Mission").copy(untitled = true), load)
-        compose.onNodeWithText("Mission").assertIsDisplayed()
+        compose.onNode(isHeading() and hasText("Mission")).assertIsDisplayed()
     }
 
     @Test
     fun anUntitledMissionWithOnlyAFallbackReadsTheFallback() {
         val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
         showMission(row(1, title = "Mission").copy(untitled = true), load, fallbackTitle = "Pocket Ledger")
-        compose.onNodeWithText("Pocket Ledger").assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("Mission").fetchSemanticsNodes().size)
+        compose.onNode(isHeading() and hasText("Pocket Ledger")).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodes(isHeading() and hasText("Mission")).fetchSemanticsNodes().size)
     }
 }

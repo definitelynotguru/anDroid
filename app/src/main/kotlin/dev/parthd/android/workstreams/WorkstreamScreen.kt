@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.OpenSession
 import dev.parthd.android.R
+import dev.parthd.android.chat.UnreachableComputerCard
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.home.LoadingRow
 import dev.parthd.android.sessions.relativeAge
@@ -130,7 +131,11 @@ internal fun WorkstreamScreen(
                             }
                         }
                         state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
-                        state is CloudState.Failed -> Message(stringResource(R.string.workstream_failed))
+                        state is CloudState.Failed -> UnreachableComputerCard(
+                            machineName = null,
+                            metadata = stringResource(R.string.workstream_failed),
+                            onBrowseOffline = onBack,
+                        )
                         else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
                     }
                 }

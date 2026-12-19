@@ -50,11 +50,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -164,19 +168,57 @@ private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) 
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
+    val dashColor = colors.borderStrong
     Box(Modifier.fillMaxWidth().padding(start = 36.dp), contentAlignment = Alignment.CenterEnd) {
-        Column(
-            Modifier
-                .widthIn(max = 560.dp)
-                .alpha(if (item.pending) 0.6f else 1f)
-                .background(colors.userBubble, UserBubbleShape)
-                .border(1.dp, colors.userBubbleBorder, UserBubbleShape)
-                .combinedClickable(onClick = {}, onLongClick = { menu = true })
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
-            if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.userBubbleText))
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(
+                Modifier
+                    .widthIn(max = 560.dp)
+                    .alpha(if (item.pending) 0.78f else 1f)
+                    .background(colors.userBubble, UserBubbleShape)
+                    .then(
+                        if (item.pending) {
+                            Modifier.drawBehind {
+                                val r = 8.dp.toPx()
+                                drawRoundRect(
+                                    color = dashColor,
+                                    cornerRadius = CornerRadius(r, r),
+                                    style = Stroke(
+                                        width = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+                                    ),
+                                )
+                            }
+                        } else {
+                            Modifier.border(1.dp, colors.userBubbleBorder, UserBubbleShape)
+                        },
+                    )
+                    .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
+                if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.userBubbleText))
+            }
+            if (item.pending) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_clock),
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        colorFilter = ColorFilter.tint(colors.textTertiary),
+                    )
+                    BasicText(
+                        text = stringResource(R.string.chat_queued_offline),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (menu) {
             val popupShape = RoundedCornerShape(8.dp)

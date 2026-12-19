@@ -32,7 +32,7 @@ class MissionScreensTest {
     @get:Rule val compose = createComposeRule()
 
     private var mission by mutableStateOf(MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1", "w2")))
-    private var tab by mutableStateOf(MissionTab.Features)
+    private var tab by mutableStateOf(MissionTab.Mission)
     private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
     private var listed by mutableStateOf<MissionRow?>(null)
     private var refuse: (String) -> Unit = {}
@@ -103,9 +103,9 @@ class MissionScreensTest {
         mission = mission.copy(state = MissionState.Paused)
         showMission()
         compose.onNodeWithText("Resume").performClick()
-        // The disabled button and the header chip both read Resuming, as on desktop.
-        assertEquals(2, compose.onAllNodesWithText("Resuming").fetchSemanticsNodes().size)
-        compose.onAllNodesWithText("Resuming")[0].performClick()
+        // The disabled button and the status strip both read Resuming (uppercase in the strip).
+        assertEquals(2, compose.onAllNodesWithText("Resuming", ignoreCase = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Resuming").performClick()
         assertEquals(listOf("resume"), actions)
 
         mission = mission.copy(progressLog = listOf(MissionProgressEntry.MissionResumed("2025-06-01T10:00:00Z")))
@@ -153,11 +153,12 @@ class MissionScreensTest {
     @Test
     fun theHeaderShowsAKnownActiveTimeEvenAtZeroAndLeavesTheLineOutWhenItIsUnknown() {
         showMission()
-        assertEquals(0, compose.onAllNodesWithText("Active time", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("TIME").fetchSemanticsNodes().size)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
-        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+        compose.onNodeWithText("TIME").assertIsDisplayed()
+        compose.onNodeWithText("35m").assertIsDisplayed()
         listed = listed?.copy(elapsedMs = 0)
-        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+        compose.onNodeWithText("0s").assertIsDisplayed()
     }
 
     @Test
@@ -170,7 +171,8 @@ class MissionScreensTest {
             ),
         )
         showMission()
-        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+        compose.onNodeWithText("TIME").assertIsDisplayed()
+        compose.onNodeWithText("35m").assertIsDisplayed()
     }
 
     @Test
@@ -178,14 +180,14 @@ class MissionScreensTest {
         mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Completed, "shop", 0, 0, 0, 0, elapsedMs = 60_000L)
         showMission()
-        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        compose.onNodeWithText("1m").assertIsDisplayed()
     }
 
     @Test
     fun theHeaderShowsZeroWhenTheLogOnlyStartedARunAndNothingIsListed() {
         mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
         showMission()
-        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+        compose.onNodeWithText("0s").assertIsDisplayed()
     }
 
     @Test
@@ -193,9 +195,9 @@ class MissionScreensTest {
         mission = MissionSnapshot(MissionState.Running)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
         showMission()
-        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        compose.onNodeWithText("1m").assertIsDisplayed()
         mission = MissionSnapshot(MissionState.Paused)
-        compose.onNodeWithText("Active time: 59s").assertIsDisplayed()
+        compose.onNodeWithText("59s").assertIsDisplayed()
     }
 
     @Test
@@ -203,7 +205,7 @@ class MissionScreensTest {
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()
         compose.onNodeWithText("Pause").assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("Paused").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Paused", ignoreCase = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -214,7 +216,7 @@ class MissionScreensTest {
         mission = mission.copy(features = listOf(MissionFeature("cart-api", status = "completed", milestone = "core-api")))
         compose.onNodeWithText("Milestone 1 · Core Api").assertIsDisplayed()
         compose.onNodeWithText("Cart api").assertIsDisplayed()
-        compose.onNodeWithText("1/1 feature").assertIsDisplayed()
+        assertEquals(2, compose.onAllNodesWithText("1/1").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -274,15 +276,15 @@ class MissionScreensTest {
             }
         }
         compose.onNodeWithText("No missions yet").assertIsDisplayed()
-        compose.onNodeWithText("All (0)").assertIsDisplayed()
+        compose.onNodeWithText("All").assertIsDisplayed()
 
         state = MissionsState.Loaded(rows)
         compose.onNodeWithText("Search").assertIsDisplayed()
-        listOf("All (2)", "Running (1)", "Paused (0)", "Completed (1)").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        compose.onNodeWithText("Running (1)").performClick()
+        listOf("All", "Running", "Paused", "Completed").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onNodeWithText("Running").performClick()
         assertEquals(0, compose.onAllNodesWithText("Search").fetchSemanticsNodes().size)
         compose.onNodeWithText("Checkout").performClick()
-        compose.onNodeWithText("Paused (0)").performClick()
+        compose.onNodeWithText("Paused").performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
     }
