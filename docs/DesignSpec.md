@@ -78,7 +78,7 @@ Status legend.
 | ID | Artboard | Node | Status | Notes and code |
 |---|---|---|---|---|
 | A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
-| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. Automations is not built yet. |
+| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Automations, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. |
 | C | Active session | YA-0 | Built | `chat/ChatScreen.kt`, `chat/TranscriptRows.kt`, `chat/Composer.kt`. Centered header with mono `project · branch` subtitle (tapping opens P) and horizontal overflow menu (Q); right-aligned rounded user bubble, compact 28dp mono tool rows with green done dot, bordered code blocks, bottom changes chip, and rounded composer card with effort text + 3-bar autonomy meter. |
 | D | Approval (permission) | 1L1-0 | Built | `chat/Approvals.kt`. Bottom-docked card in the composer frame with orange status dot, "Waiting for your approval", `Approval X of Y` counter, risk-labeled tool rows, and 6dp rounded numbered option rows. |
 | E | Question (AskUser) | 1N7-0 | Built | `chat/Approvals.kt`. Bottom-docked card with topic breadcrumb, question text, numbered answer rows including custom answer input, and divided Cancel / Submit action bar. |
@@ -87,7 +87,7 @@ Status legend.
 | H | Composer plus menu | 1YP-0 | Built | `chat/ComposerSettings.kt` (`ComposerMenuSheet`). Connectors (when MCP servers exist), Skills (when loaded), Spec Mode toggle switch, Add photos (`PickMultipleVisualMedia`), Add files (`OpenMultipleDocuments`), and Take a photo (`TakePicture`). |
 | I | Machine and project sheet | 21A-0 | Built | `machines/MachineSheet.kt` (`MachineSheet`, `MachineCardRow`, `ProjectPickRow`, `MachineProjectPicker`) wired into `chat/NewSessionScreen.kt` with per-machine folder state (`rememberMachineFolder`), project search, and "+ Add new project" custom path entry. |
 | J | Search | 25X-0 | Restyle | `sessions/SessionSearch.kt`, `home/AllSessionsScreen.kt`. Desktop tabs are All, Sessions, Pages, Settings, Actions. |
-| K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
+| K | Automations | 28F-0 | Built | `automations/AutomationsScreen.kt` and `automations/AutomationsUi.kt` over `AutomationsRepository` (`GET /api/v0/automations`, `/ci/scan`, `/ci/jobs`). Read-only Private/Shared tabs, search, trigger/status filter sheet, and detail bottom sheet with web/GitHub links. Create, edit, run, and pause controls are omitted until write endpoints exist. |
 | L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
 | M | Mission detail | 2D2-0 | Restyle | `missions/MissionScreen.kt`. |
 | N | Account menu sheet | 2GP-0 | Built | `home/AccountSheet.kt`: Settings, the machines with their actions, log export, diagnostics, and Log out with a confirm. Analytics, Wiki, Academy and Support are not built yet. |

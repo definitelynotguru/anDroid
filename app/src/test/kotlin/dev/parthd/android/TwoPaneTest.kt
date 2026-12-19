@@ -451,6 +451,9 @@ class TwoPaneTest {
         compose.onNodeWithText("New Session").performClick()
         compose.onNodeWithText(HOME).assertIsDisplayed()
 
+        compose.onNodeWithText("Automations").performClick()
+        compose.onNodeWithText("Automations screen").assertIsDisplayed()
+
         compose.onNodeWithText("Search").performClick()
         compose.onNodeWithText("All sessions screen").assertIsDisplayed()
 
@@ -811,6 +814,7 @@ class TwoPaneTest {
                         ContentToggle()
                         BasicText("Inbox screen")
                     }
+                    Screen.Automations -> BasicText("Automations screen")
                     Screen.AllSessions -> BasicText("All sessions screen")
                     else -> BasicText("Other screen")
                 }
@@ -856,6 +860,8 @@ class TwoPaneTest {
             inboxCount = 0,
             onToggle = toggle,
             onNewSession = { tap(null) },
+            onAutomations = { tap(Screen.Automations) },
+            selectedAutomations = router.top == Screen.Automations,
             onSearch = { tap(Screen.AllSessions) },
             onMissions = { tap(Screen.Missions) },
             onInbox = { tap(Screen.Inbox) },
