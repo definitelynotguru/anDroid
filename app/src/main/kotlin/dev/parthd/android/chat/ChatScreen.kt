@@ -587,8 +587,8 @@ private fun ChatScreenBody(
             )
         }
         unknownFirstTurn?.let { pending ->
-            val unknown = pending.phase as? FirstTurnPhase.Unknown
-            val checkError = unknown?.error
+            val unknown = pending.phase as? FirstTurnPhase.Unknown ?: return@let
+            val checkError = unknown.error
             Column(
                 Modifier
                     .fillMaxWidth()

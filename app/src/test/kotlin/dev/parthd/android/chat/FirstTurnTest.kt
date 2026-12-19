@@ -3412,6 +3412,7 @@ class FirstTurnTest {
             compose.waitUntil(2_000) {
                 compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithText("Could not confirm whether the session started. ${ChatSessions.START_CHECK_TIMEOUT}").assertIsDisplayed()
             compose.onNodeWithText("Retry").assertIsDisplayed()
             compose.onNodeWithText("Discard").assertIsDisplayed()
             assertEquals("unverified timeout must not start a fresh session", 0, reconnected.count("daemon.initialize_session"))
@@ -3870,11 +3871,12 @@ class FirstTurnTest {
             JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
             compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
             chat.status.await { it == ChatStatus.Ready }
+            val expectedError = "Could not confirm whether your previous message was sent. ${ChatSessions.START_CHECK_TIMEOUT}"
             compose.waitUntil(2_000) {
-                compose.onAllNodesWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty() &&
                     compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).assertIsDisplayed()
+            compose.onNodeWithText(expectedError).assertIsDisplayed()
             compose.onNodeWithText("Retry").assertIsDisplayed()
             compose.onNodeWithText("Discard").assertIsDisplayed()
 
@@ -3917,7 +3919,7 @@ class FirstTurnTest {
         compose.waitUntil(2_000) {
             compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Could not confirm whether your previous message was sent. ${ChatSessions.START_CHECK_TIMEOUT}").assertIsDisplayed()
         compose.onNodeWithText("Retry").assertIsDisplayed()
         compose.onNodeWithText("Discard").assertIsDisplayed()
 
