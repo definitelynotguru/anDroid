@@ -55,6 +55,7 @@ import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.ExportRows
+import dev.parthd.android.home.SearchTarget
 import dev.parthd.android.home.Sidebar
 import dev.parthd.android.home.connectionOf
 import dev.parthd.android.inbox.InboxScreen
@@ -205,6 +206,9 @@ class MainActivity : ComponentActivity() {
                     val showSheet = { sheet: HomeSheet ->
                         if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) session.newMission.acknowledge()
                     }
+                    val openConnectionSettings = { machineId: String ->
+                        openConnectionSettings(machineId, machines, showSheet) { router.requestPush(Screen.Settings) }
+                    }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
@@ -326,6 +330,8 @@ class MainActivity : ComponentActivity() {
                                                 session.sessions.refresh()
                                             },
                                             rewindGate = rewindGate(sessions, SessionKey(current.machineId, current.sessionId)),
+                                            onReconnect = { session.machines.reconnect(current.machineId) },
+                                            onOpenSettings = { openConnectionSettings(current.machineId) },
                                         )
                                     }
                                 }
@@ -350,6 +356,8 @@ class MainActivity : ComponentActivity() {
                                             onOpenWorker = { router.requestPush(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name))) },
                                             controls = remember { session.missions.controls(mission.machineId, mission.sessionId) },
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
+                                            onReconnect = { session.machines.reconnect(mission.machineId) },
+                                            onOpenSettings = { openConnectionSettings(mission.machineId) },
                                         )
                                     }
                                 }
@@ -382,6 +390,21 @@ class MainActivity : ComponentActivity() {
                                         onRetry = session.search::retry,
                                         onBack = { router.requestClose(screen) },
                                         onOpen = { machineId, sessionId, title -> router.requestPush(Screen.Session(OpenSession(machineId, sessionId, title))) },
+                                        onNavigateTarget = { target ->
+                                            when (target) {
+                                                SearchTarget.NewSession -> fromHome(null)
+                                                SearchTarget.Automations -> fromHome(Screen.Automations)
+                                                SearchTarget.Missions -> {
+                                                    missionsEntry++
+                                                    fromHome(Screen.Missions)
+                                                }
+                                                SearchTarget.Inbox -> fromHome(Screen.Inbox)
+                                                SearchTarget.Settings -> fromHome(Screen.Settings)
+                                                SearchTarget.SettingsGeneral -> router.requestPush(Screen.SettingsGeneral)
+                                                SearchTarget.SettingsAppearance -> router.requestPush(Screen.SettingsAppearance)
+                                                SearchTarget.SettingsNotifications -> showNotificationSettings()
+                                            }
+                                        },
                                     )
                                 }
                                 Screen.Automations -> saved.SaveableStateProvider("automations") {
@@ -434,8 +457,11 @@ class MainActivity : ComponentActivity() {
                                                 onBack = { router.requestClose(screen) },
                                                 embedded = true,
                                                 onOpenSession = { forked -> router.requestPush(Screen.Session(OpenSession(machineId, forked.sessionId, forked.title))) },
+                                                onReconnect = { session.machines.reconnect(machineId) },
+                                                onOpenSettings = { openConnectionSettings(machineId) },
                                             )
                                         },
+                                        onRetry = session.workstreams::refresh,
                                     )
                                 }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
@@ -683,6 +709,20 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+/** Opens [machineId]'s machine sheet when listed so its address and connection mode can be edited, else falls back to Settings. */
+internal fun openConnectionSettings(
+    machineId: String,
+    machines: List<MachineUi>,
+    onShowMachine: (HomeSheet.Machine) -> Unit,
+    onFallbackSettings: () -> Unit,
+) {
+    if (machines.any { it.machine.id == machineId }) {
+        onShowMachine(HomeSheet.Machine(machineId))
+    } else {
+        onFallbackSettings()
+    }
 }
 
 /** The signed-in account's name: the email in a WorkOS token, else a stand-in. An API key names no one. */

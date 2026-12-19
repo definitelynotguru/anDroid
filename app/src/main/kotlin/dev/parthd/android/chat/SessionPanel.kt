@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
@@ -31,7 +32,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
@@ -44,6 +49,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -628,6 +634,40 @@ internal class SessionPanelSaved(
                 SessionPanelSaved(pendingSpill = PendingSpill(path, spillName), pendingTerminal = terminal, spillDir = spillDir, machineId = machineId, sessionId = sessionId, taskId = taskId)
             } else {
                 SessionPanelSaved(pendingFile = SavedOpenFile(path, editing = false), pendingTerminal = terminal, spillDir = spillDir, machineId = machineId, sessionId = sessionId, taskId = taskId)
+            }
+        }
+    }
+}
+
+/** Registers unsaved Files edits and terminal selection for this session on the Activity's spill tracker. */
+@Composable
+internal fun RememberSessionPanelSpill(controller: ChatController, files: FilesController, taskId: Int) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val spillDir = remember(context) { File(context.noBackupFilesDir, PANEL_DRAFTS_DIR) }
+    val tracker = remember(activity, spillDir) {
+        (activity as? ComponentActivity)?.let { ActivitySpillTracker.forActivity(it, spillDir) }
+    }
+    val panelSaveKey = "${controller.machineId}\u0000${controller.sessionId}"
+    // ActivitySpillTracker runs save only during onSaveInstanceState; rememberSaveable probes save() on mount.
+    val savedPanel = remember(tracker, panelSaveKey, spillDir, taskId) {
+        val restored = tracker?.peek(panelSaveKey)
+        val saved = if (restored != null) {
+            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId)
+        } else {
+            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId)
+        }
+        tracker?.consume(panelSaveKey)
+        saved
+    }
+    SideEffect { savedPanel.attach(files, controller.terminals) }
+    if (tracker != null) {
+        LaunchedEffect(savedPanel, files) { savedPanel.persistEdits(files) }
+        DisposableEffect(tracker, panelSaveKey, savedPanel) {
+            tracker.register(panelSaveKey, savedPanel)
+            onDispose {
+                tracker.unregister(panelSaveKey)
+                savedPanel.dispose()
             }
         }
     }

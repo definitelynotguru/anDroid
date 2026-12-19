@@ -35,7 +35,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
-/** One session a search matched, with its first snippet. */
+/** One session a search matched, with its first snippet and hit count. */
 data class SearchMatch(
     val machineId: String,
     val sessionId: String,
@@ -43,6 +43,8 @@ data class SearchMatch(
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
     val snippet: Snippet?,
+    /** Exact occurrence count for this session when supplied by the backend, else null. */
+    val matchCount: Int? = null,
 )
 
 /** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
@@ -394,7 +396,7 @@ class SessionSearch(
         (matches.filter { it.machineId != machineId } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
 
     private suspend fun searchOne(machineId: String, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
-        val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = 1, contextChars = CONTEXT_CHARS)
+        val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = LIMIT_HITS_PER_SESSION, contextChars = CONTEXT_CHARS)
         val started = System.nanoTime()
         stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
             debug.record(Category.Sessions, "search_sessions ok", machine = machineId, data = buildJsonObject {
@@ -452,14 +454,16 @@ class SessionSearch(
         null
     }
 
-    private fun match(machineId: String, session: SessionSearchResult) = SearchMatch(
+    private fun match(machineId: String, session: SessionSearchResult): SearchMatch = SearchMatch(
         machineId = machineId,
         sessionId = session.sessionId,
         title = session.title?.takeIf { it.isNotBlank() },
         updatedAt = session.updatedAt?.toLong(),
         snippet = session.hits
+            .asSequence()
             .filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
-            .firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }
+            .flatMap { it.snippets.asSequence() }
+            .firstOrNull { it.isNotBlank() }
             ?.let(::snippetOf),
     )
 
@@ -471,6 +475,7 @@ class SessionSearch(
         /** A cold search took 7.9 s on one machine, so this doubles the usual 30 s call timeout for room to spare. */
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
+        const val LIMIT_HITS_PER_SESSION = 10
         const val CONTEXT_CHARS = 80
 
         /** The most the hosted search answers. */

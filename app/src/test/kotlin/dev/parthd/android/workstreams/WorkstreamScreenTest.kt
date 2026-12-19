@@ -79,11 +79,13 @@ class WorkstreamScreenTest {
     private fun show(
         state: CloudState<List<Workstream>> = CloudState.Loaded(listOf(lighthouse)),
         reach: (SessionRef) -> Reach = { Reach.NotListed },
+        onBack: () -> Unit = {},
         onOpen: (OpenSession) -> Unit = {},
         chat: @Composable (String) -> Unit = {},
+        onRetry: (() -> Unit)? = null,
     ) = compose.setContent {
         FactoryTheme {
-            WorkstreamScreen(state, "o1", "Lighthouse", reach, chatMachine = "box", onBack = {}, onOpen = onOpen, orchestratorChat = chat, clock = { NOW })
+            WorkstreamScreen(state, "o1", "Lighthouse", reach, chatMachine = "box", onBack = onBack, onOpen = onOpen, orchestratorChat = chat, clock = { NOW }, onRetry = onRetry)
         }
     }
 
@@ -286,5 +288,18 @@ class WorkstreamScreenTest {
     fun aComputerSessionNotListedDoesNotFallBackToItsHost() {
         val mission = SessionRef("a4", "Mission agent", computerId = "cloud-9", hostId = "host-1")
         assertEquals(Reach.NotListed, reachOf(mission, listOf(MachineUi(harbor, MachineStatus.Online))))
+    }
+
+    @Test
+    fun failedWorkstreamShowsCloudFailureCardWithRetryAndBackActions() {
+        var backed = 0
+        var retried = 0
+        show(state = CloudState.Failed, onBack = { backed++ }, onRetry = { retried++ })
+        compose.onNodeWithText("Couldn't load this workstream").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, retried)
+        compose.onNodeWithText("Back").performClick()
+        assertEquals(1, backed)
     }
 }

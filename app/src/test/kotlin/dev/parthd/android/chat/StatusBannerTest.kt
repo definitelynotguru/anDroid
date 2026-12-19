@@ -7,6 +7,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import dev.parthd.android.ui.theme.FactoryTheme
 import org.junit.Before
 import org.junit.Rule
@@ -27,7 +29,7 @@ class StatusBannerTest {
 
     private fun show(initial: ChatStatus) {
         status = initial
-        compose.setContent { FactoryTheme { StatusBanner(status) {} } }
+        compose.setContent { FactoryTheme { StatusBanner(status, onRetry = {}) } }
         compose.mainClock.advanceTimeByFrame()
     }
 
@@ -96,8 +98,35 @@ class StatusBannerTest {
         assertShown(SLOW)
     }
 
+    @Test
+    fun connectingOffersRetryNowOnlyWhenReconnectIsWired() {
+        show(ChatStatus.Connecting)
+        assertShown(CONNECTING)
+        assertMissing("Retry now")
+    }
+
+    @Test
+    fun connectingInvokesOnReconnectWhenProvided() {
+        var reconnected = 0
+        status = ChatStatus.Connecting
+        compose.setContent { FactoryTheme { StatusBanner(status, onRetry = {}, onReconnect = { reconnected++ }) } }
+        compose.mainClock.advanceTimeByFrame()
+        assertShown(CONNECTING)
+        compose.onNodeWithText("Retry now").performClick()
+        assertEquals(1, reconnected)
+    }
+
+    @Test
+    fun failedStatusDefaultsToNonUnreachableSoDaemonRefusalsKeepBanner() {
+        val gone = ChatStatus.Failed("Session not found", gone = true)
+        assertEquals(false, gone.unreachable)
+        show(gone)
+        assertShown("Could not load the session. Session not found")
+        assertShown("Retry")
+    }
+
     private companion object {
-        const val CONNECTING = "Waiting for the machine to connect"
+        const val CONNECTING = "Offline. Reconnecting…"
         const val LOADING = "Loading session"
         const val SLOW = "Still loading. Long sessions can take a minute the first time."
     }

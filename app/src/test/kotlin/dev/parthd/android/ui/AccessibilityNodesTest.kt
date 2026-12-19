@@ -104,11 +104,11 @@ class AccessibilityNodesTest {
     fun theMissionFiltersAreOneRadioGroup() {
         compose.setContent { FactoryTheme { MissionsScreen(MissionsState.Loaded(emptyList()), onBack = {}, onMission = {}, onNewMission = {}, canStart = true) } }
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(1)
-        compose.onNodeWithText("All (0)").assertIsSelected()
-        compose.onNodeWithText("Running (0)").assertIsNotSelected()
-        compose.onNodeWithText("Running (0)").performClick()
-        compose.onNodeWithText("Running (0)").assertIsSelected()
-        compose.onNodeWithText("All (0)").assertIsNotSelected()
+        compose.onNodeWithText("All").assertIsSelected()
+        compose.onNodeWithText("Running").assertIsNotSelected()
+        compose.onNodeWithText("Running").performClick()
+        compose.onNodeWithText("Running").assertIsSelected()
+        compose.onNodeWithText("All").assertIsNotSelected()
     }
 
     private fun nodeInfo(id: Int): AccessibilityNodeInfo {

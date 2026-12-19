@@ -1,7 +1,6 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
@@ -61,9 +61,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -74,8 +79,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.FoldPosture
@@ -108,7 +116,6 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
-import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -140,6 +147,12 @@ fun ChatScreen(
     onRewound: ((Rewound) -> Unit)? = null,
     /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
     rewindGate: RewindGate = RewindGate.On,
+    /** When embedded in a host that owns the Changes tab (such as MissionScreen), routes Session Details' Changes row there. */
+    onOpenChanges: (() -> Unit)? = null,
+    /** Reconnects the machine's daemon connection when the offline banner offers "Retry now". */
+    onReconnect: (() -> Unit)? = null,
+    /** Opens Connection settings from the unreachable-computer card; falls back to Session Details when null. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     key(controller.machineId, controller.sessionId) {
         ChatScreenBody(
@@ -154,6 +167,9 @@ fun ChatScreen(
             onSpecHandoff = onSpecHandoff,
             onRewound = onRewound,
             rewindGate = rewindGate,
+            onOpenChanges = onOpenChanges,
+            onReconnect = onReconnect,
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -231,40 +247,17 @@ private fun ChatScreenBody(
     onSpecHandoff: ((SpecHandoff) -> Unit)?,
     onRewound: ((Rewound) -> Unit)?,
     rewindGate: RewindGate,
+    onOpenChanges: (() -> Unit)?,
+    onReconnect: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
 ) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current
     val activity = LocalActivity.current
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
-    val spillDir = remember(context) { File(context.noBackupFilesDir, PANEL_DRAFTS_DIR) }
-    val tracker = remember(activity, spillDir, embedded) {
-        if (!embedded) (activity as? ComponentActivity)?.let { ActivitySpillTracker.forActivity(it, spillDir) } else null
-    }
-    val panelSaveKey = "${controller.machineId}\u0000${controller.sessionId}"
     val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
     val files = remember(controller, taskId) { controller.filesFor(taskId) }
-    // ActivitySpillTracker runs save only during onSaveInstanceState; rememberSaveable probes save() on mount.
-    val savedPanel = remember(tracker, panelSaveKey, spillDir, taskId) {
-        val restored = tracker?.peek(panelSaveKey)
-        val saved = if (restored != null) {
-            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId)
-        } else {
-            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId)
-        }
-        tracker?.consume(panelSaveKey)
-        saved
-    }
-    SideEffect { savedPanel.attach(files, controller.terminals) }
-    if (tracker != null) {
-        LaunchedEffect(savedPanel, files) { savedPanel.persistEdits(files) }
-        DisposableEffect(tracker, panelSaveKey, savedPanel) {
-            tracker.register(panelSaveKey, savedPanel)
-            onDispose {
-                tracker.unregister(panelSaveKey)
-                savedPanel.dispose()
-            }
-        }
-    }
+    if (!embedded) RememberSessionPanelSpill(controller, files, taskId)
     val leaveHost = LocalLeaveHost.current
     if (!embedded && leaveHost != null) {
         DisposableEffect(leaveHost, files) {
@@ -278,8 +271,9 @@ private fun ChatScreenBody(
         }
     }
     var activeSheet by rememberSaveable(stateSaver = ChatSheet.Saver) { mutableStateOf<ChatSheet?>(null) }
-    val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+    val fileLeaving by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
+    val asking = !embedded && fileLeaving
     val shownSheet = if (asking) null else activeSheet
     val window = currentWindowClass()
     val tabletop = (LocalFoldPosture.current as? FoldPosture.Tabletop)?.takeIf { !embedded }
@@ -428,9 +422,11 @@ private fun ChatScreenBody(
         }
     }
     val leaveFor: (SessionExit) -> Unit = { if (files.requestLeave(it)) exitTo(it) }
-    LaunchedEffect(files) {
-        files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
-            if (go) files.takeLeave()?.let { exitTo(it) }
+    if (!embedded) {
+        LaunchedEffect(files) {
+            files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+                if (go) files.takeLeave()?.let { exitTo(it) }
+            }
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
@@ -462,17 +458,20 @@ private fun ChatScreenBody(
     val changesVisible = panel.shown == PanelTab.Changes
     val filesVisible = panel.shown == PanelTab.Files
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
-    // Keying Changes separately from posture avoids re-fetching a full diff on fold/unfold.
-    LifecycleStartEffect(changesVisible) {
-        controller.showChanges(changesVisible)
-        onStopOrDispose {
-            if (activity?.isChangingConfigurations != true) controller.showChanges(false)
+    // Embedded mission chat delegates Changes and Files visibility to MissionScreen.
+    if (!embedded) {
+        // Keying Changes separately from posture avoids re-fetching a full diff on fold/unfold.
+        LifecycleStartEffect(changesVisible) {
+            controller.showChanges(changesVisible)
+            onStopOrDispose {
+                if (activity?.isChangingConfigurations != true) controller.showChanges(false)
+            }
         }
-    }
-    LifecycleStartEffect(files, filesVisible) {
-        files.show(filesVisible)
-        onStopOrDispose {
-            if (activity?.isChangingConfigurations != true) files.show(false)
+        LifecycleStartEffect(files, filesVisible) {
+            files.show(filesVisible)
+            onStopOrDispose {
+                if (activity?.isChangingConfigurations != true) files.show(false)
+            }
         }
     }
     val editingFile by remember(files) { files.state.map { it.open?.editing == true }.distinctUntilChanged() }
@@ -537,12 +536,22 @@ private fun ChatScreenBody(
         ?.let { modelLabel(it, models) }
     val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
 
+    val unreachableFailure = (status as? ChatStatus.Failed)?.takeIf { it.unreachable && state.transcript.isEmpty() }
+
     val renderTranscript: @Composable () -> Unit = {
         val transcript = state.transcript
         // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
         // A popup grows the composer up into this box, so the line would peek out above it.
         val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
-        if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
+        if (unreachableFailure != null) {
+            UnreachableComputerCard(
+                machineName = machineName,
+                metadata = stringResource(R.string.chat_load_failed, unreachableFailure.message),
+                onRetry = controller::retry,
+                onConnectionSettings = onOpenSettings ?: { activeSheet = ChatSheet.Session(SessionSheet.Details) },
+                onBrowseOffline = if (!embedded) onBack else null,
+            )
+        } else if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 BasicText(
                     stringResource(R.string.chat_empty),
@@ -679,7 +688,7 @@ private fun ChatScreenBody(
                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
             )
         }
-        if (state.queued.isNotEmpty()) QueuedStrip(state.queued, scrollable = scrollableQueued)
+        if (state.queued.isNotEmpty()) QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
         if (permission == null && question == null) {
             SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
             MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
@@ -876,7 +885,11 @@ private fun ChatScreenBody(
                 covered = covered,
                 onTopPaneFocusChanged = { focused -> panelFocused = openTab != null && focused },
                 onDeckFocusChanged = { chatFocused = it },
-                statusBanner = { StatusBanner(status, onRetry = controller::retry) },
+                statusBanner = {
+                    if (unreachableFailure == null || openTab != null) {
+                        StatusBanner(status, onRetry = controller::retry, onReconnect = onReconnect)
+                    }
+                },
                 topContent = {
                     when (openTab) {
                         null -> renderTranscript()
@@ -912,7 +925,9 @@ private fun ChatScreenBody(
                     onMenu = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
                 )
             }
-            StatusBanner(status, onRetry = controller::retry)
+            if (unreachableFailure == null) {
+                StatusBanner(status, onRetry = controller::retry, onReconnect = onReconnect)
+            }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 renderTranscript()
             }
@@ -1171,7 +1186,7 @@ private fun ChatScreenBody(
                     onOpenChanges = {
                         changesScope.value = null
                         dismissSession()
-                        panel.open(PanelTab.Changes)
+                        if (onOpenChanges != null) onOpenChanges() else panel.open(PanelTab.Changes)
                     },
                 )
                 null -> Unit
@@ -1221,14 +1236,16 @@ private fun ChatScreenBody(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
-        LeaveWithEditSheet(
-            files,
-            onStay = {
-                leaveHost?.cancel()
-                panel.open(PanelTab.Files)
-                closeRewind()
-            },
-        )
+        if (!embedded) {
+            LeaveWithEditSheet(
+                files,
+                onStay = {
+                    leaveHost?.cancel()
+                    panel.open(PanelTab.Files)
+                    closeRewind()
+                },
+            )
+        }
     }
 }
 
@@ -1389,43 +1406,256 @@ private fun TopBar(
 internal enum class SessionSheet { Menu, Rename, Fork, Archive, Details }
 
 @Composable
-internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
+internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit, onReconnect: (() -> Unit)? = null) {
     val colors = FactoryTheme.colors
     when (status) {
         ChatStatus.Ready -> {}
-        ChatStatus.Connecting, ChatStatus.Loading -> Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        ChatStatus.Connecting, ChatStatus.Loading -> {
             // Unkeyed so a reconnect mid-load keeps the timer; it resets when the banner leaves this branch.
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 delay(SLOW_LOAD_MILLIS)
                 slow = true
             }
-            Spinner()
-            BasicText(
-                stringResource(
-                    when {
-                        status == ChatStatus.Connecting -> R.string.chat_connecting
-                        slow -> R.string.chat_loading_slow
-                        else -> R.string.chat_loading
-                    },
-                ),
-                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
-            )
+            if (status == ChatStatus.Connecting) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.warningFill.copy(alpha = 0.14f))
+                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_wifi_off),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            colorFilter = ColorFilter.tint(colors.warningText),
+                        )
+                        BasicText(
+                            text = stringResource(R.string.chat_connecting),
+                            modifier = Modifier.weight(1f),
+                            style = FactoryTheme.type.ui.copy(fontSize = 13.sp, color = colors.warningText),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (onReconnect != null) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clickable(role = Role.Button, onClick = onReconnect)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = stringResource(R.string.chat_retry_now),
+                                    style = FactoryTheme.type.ui.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.warningText,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.warningFill.copy(alpha = 0.28f)))
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spinner()
+                    BasicText(
+                        stringResource(if (slow) R.string.chat_loading_slow else R.string.chat_loading),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                    )
+                }
+            }
         }
-        is ChatStatus.Failed -> Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        is ChatStatus.Failed -> Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.errorFill.copy(alpha = 0.12f))
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_wifi_off),
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    colorFilter = ColorFilter.tint(colors.errorText),
+                )
+                BasicText(
+                    stringResource(R.string.chat_load_failed, status.message),
+                    Modifier.weight(1f),
+                    style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                )
+                FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.errorFill.copy(alpha = 0.25f)))
+        }
+    }
+}
+
+/**
+ * Centered desktop-aligned unreachable computer state.
+ * Shared across chat and workstreams when a computer cannot be reached.
+ */
+@Composable
+internal fun UnreachableComputerCard(
+    machineName: String?,
+    modifier: Modifier = Modifier,
+    metadata: String? = null,
+    lastSeenAge: String? = null,
+    headline: String = stringResource(R.string.cant_reach_title),
+    body: String? = if (!machineName.isNullOrBlank()) {
+        stringResource(R.string.cant_reach_body_machine, machineName)
+    } else {
+        stringResource(R.string.cant_reach_body_generic)
+    },
+    browseOfflineLabel: String = stringResource(R.string.cant_reach_browse_offline),
+    onRetry: (() -> Unit)? = null,
+    onConnectionSettings: (() -> Unit)? = null,
+    onBrowseOffline: (() -> Unit)? = null,
+) {
+    val colors = FactoryTheme.colors
+    val iconShape = RoundedCornerShape(14.dp)
+    val buttonShape = RoundedCornerShape(8.dp)
+    val metaLine = listOfNotNull(
+        metadata?.takeIf { it.isNotBlank() },
+        lastSeenAge?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.cant_reach_last_seen, it) },
+    ).joinToString(" · ")
+    Box(
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .background(colors.surfaceRaised, iconShape)
+                    .border(1.dp, colors.borderInner, iconShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_monitor_x),
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                    colorFilter = ColorFilter.tint(colors.textSecondary),
+                )
+            }
+            Spacer(Modifier.height(18.dp))
             BasicText(
-                stringResource(R.string.chat_load_failed, status.message),
-                Modifier.weight(1f),
-                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                text = headline,
+                style = FactoryTheme.type.title.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                ),
             )
-            FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+            if (!body.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    text = body,
+                    style = FactoryTheme.type.ui.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                    ),
+                )
+            }
+            if (metaLine.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                BasicText(
+                    text = metaLine,
+                    style = FactoryTheme.type.mono.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.textTertiary,
+                        textAlign = TextAlign.Center,
+                    ),
+                )
+            }
+            if (onRetry != null || onConnectionSettings != null || onBrowseOffline != null) {
+                Spacer(Modifier.height(24.dp))
+            }
+            if (onRetry != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(buttonShape)
+                        .background(colors.accentFill, buttonShape)
+                        .clickable(role = Role.Button, onClick = onRetry)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.retry),
+                        style = FactoryTheme.type.ui.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onAccent,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (onConnectionSettings != null) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(buttonShape)
+                        .background(colors.surface, buttonShape)
+                        .border(1.dp, colors.borderInner, buttonShape)
+                        .clickable(role = Role.Button, onClick = onConnectionSettings)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.cant_reach_connection_settings),
+                        style = FactoryTheme.type.ui.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (onBrowseOffline != null) {
+                Spacer(Modifier.height(14.dp))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clickable(role = Role.Button, onClick = onBrowseOffline)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = browseOfflineLabel,
+                        style = FactoryTheme.type.ui.copy(
+                            fontSize = 14.sp,
+                            color = colors.textSecondary,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -1504,13 +1734,13 @@ private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
 @Composable
-internal fun QueuedStrip(queued: List<QueuedMessage>, scrollable: Boolean = true) {
+internal fun QueuedStrip(queued: List<QueuedMessage>, scrollable: Boolean = true, offline: Boolean = false) {
     val colors = FactoryTheme.colors
+    val bubbleShape = RoundedCornerShape(10.dp)
+    val dashColor = colors.borderStrong
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surface, FactoryTheme.shapes.surface)
-            .border(1.dp, colors.borderOuter, FactoryTheme.shapes.surface)
             .then(
                 if (scrollable) {
                     Modifier
@@ -1519,19 +1749,61 @@ internal fun QueuedStrip(queued: List<QueuedMessage>, scrollable: Boolean = true
                 } else {
                     Modifier
                 },
-            )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.End,
     ) {
-        queued.forEach {
-            if (it.images.isNotEmpty() || it.files.isNotEmpty()) MessageAttachments(it.images, it.files)
-            if (it.text.isNotEmpty()) {
-                BasicText(
-                    it.text,
-                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        queued.forEach { item ->
+            Column(
+                modifier = Modifier.widthIn(max = 520.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(colors.userBubble.copy(alpha = 0.72f), bubbleShape)
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            val r = 10.dp.toPx()
+                            drawRoundRect(
+                                color = dashColor,
+                                cornerRadius = CornerRadius(r, r),
+                                style = Stroke(
+                                    width = stroke,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+                                ),
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
+                    if (item.text.isNotEmpty()) {
+                        BasicText(
+                            item.text,
+                            style = FactoryTheme.type.ui.copy(fontSize = 13.sp, color = colors.textSecondary),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_clock),
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        colorFilter = ColorFilter.tint(colors.textTertiary),
+                    )
+                    BasicText(
+                        text = stringResource(if (offline) R.string.chat_queued_offline else R.string.chat_queued_online),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

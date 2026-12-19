@@ -39,10 +39,10 @@ class MissionsTest {
 
         assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
         assertEquals(
-            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000),
+            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000, workingDirectory = "/work/shop/"),
             rows[0],
         )
-        assertEquals(MissionRow("o2", "box", "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true), rows[1])
+        assertEquals(MissionRow("o2", "box", "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true, workingDirectory = "/work/api"), rows[1])
     }
 
     @Test
@@ -380,5 +380,15 @@ class MissionsTest {
         assertEquals(null, stateLabel(MissionState.Unknown))
         assertTrue(isValidator(feature("x", "pending", skill = "user-testing-validator")))
         assertFalse(isValidator(null))
+    }
+    @Test
+    fun shortPathAndMissionTimestampFormatRealValuesAndKeepSafeDefaults() {
+        assertEquals("~/proj", shortPath("/home/dev/proj"))
+        assertEquals("~", shortPath("/Users/dev/"))
+        assertEquals("/homework/y", shortPath("/homework/y"))
+        assertEquals("""C:\Users\dev\p""", shortPath("""C:\Users\dev\p"""))
+        assertEquals("", missionTimestamp(0))
+        val formatted = missionTimestamp(1_700_000_000L)
+        assertTrue("unexpected missionTimestamp format: $formatted", Regex("""^\d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}$""").matches(formatted))
     }
 }
