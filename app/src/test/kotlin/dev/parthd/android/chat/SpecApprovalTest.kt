@@ -1,6 +1,13 @@
 package dev.parthd.android.chat
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithText
@@ -202,5 +209,37 @@ class SpecApprovalTest {
         tap("Proceed always")
         tap("Cancel")
         assertEquals(listOf(PermissionAnswer("proceed_always")), answers)
+    }
+
+    @Test
+    fun approvingTargetAndAutonomySurviveTogglingHeightAcrossPinnedThreshold() {
+        val request = spec(*droid0245, handoff = true)
+        var maxHeight by mutableStateOf(320.dp)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(maxHeight)) {
+                    PermissionPrompt(request, 1, 1, online = true, newChatAllowed = true) { answers += it }
+                }
+            }
+        }
+        tap("Approve Spec")
+        tap("New chat")
+        tap("Auto (High)")
+        compose.onNodeWithText("Proceed with Spec in a new chat").assertExists()
+        compose.onNodeWithText("Auto (High)").assertIsSelected()
+
+        // Drop below SPEC_PINNED_MIN_HEIGHT (220dp): unified scroll branch keeps step, target, and autonomy level.
+        maxHeight = 180.dp
+        compose.waitForIdle()
+        compose.onNodeWithText("Proceed with Spec in a new chat").assertExists()
+        compose.onNodeWithText("Auto (High)").assertIsSelected()
+
+        // Grow back above 220dp: pinned branch still preserves the exact selection and confirms it.
+        maxHeight = 320.dp
+        compose.waitForIdle()
+        compose.onNodeWithText("Proceed with Spec in a new chat").assertExists()
+        compose.onNodeWithText("Auto (High)").assertIsSelected()
+        tap("Confirm")
+        assertEquals(listOf(PermissionAnswer("proceed_new_session_high", clientStartsHandoffSession = true)), answers)
     }
 }

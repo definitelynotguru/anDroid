@@ -357,8 +357,16 @@ internal fun PermissionPrompt(
                 onAnswer(answer)
             }
         }
+        val offer = specOffer(request, newChatAllowed)
+        // Hoisted above the SPEC_PINNED_MIN_HEIGHT layout branch so resizing or folding across 220dp keeps selections intact.
+        var approving by rememberSaveable(request.requestId) { mutableStateOf(false) }
+        var target by rememberSaveable(request.requestId, offer) { mutableStateOf(offer?.defaultTarget ?: SpecTarget.ThisChat) }
+        var wanted by rememberSaveable(request.requestId, offer) {
+            mutableStateOf(offer?.let { defaultSpecChoice(it.levels(target)) } ?: SpecAutonomy.Medium)
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
             val bounded = constraints.hasBoundedHeight
+            val pinSpecApproval = !bounded || maxHeight >= SPEC_PINNED_MIN_HEIGHT
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -382,12 +390,23 @@ internal fun PermissionPrompt(
                     }
                 }
                 SegmentDivider()
-                val offer = specOffer(request, newChatAllowed)
-                if (offer != null) {
+                if (offer != null && pinSpecApproval) {
                     PendingToolsPanel(request, if (bounded) Modifier.weight(1f, fill = false) else Modifier)
                     SegmentDivider()
                     if (!online) OfflineNote()
-                    SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
+                    SpecApprovalBar(
+                        offer = offer,
+                        approving = approving,
+                        onApprovingChange = { approving = it },
+                        target = target,
+                        onTargetChange = { target = it },
+                        wanted = wanted,
+                        onWantedChange = { wanted = it },
+                        enabled = online && !sent,
+                        bounded = bounded,
+                        scrollableChoices = true,
+                        onAnswer = send,
+                    )
                 } else {
                     // One bounded scroll holds both tool previews and choices so short screens never squeeze out details or clip options.
                     Column(
@@ -399,8 +418,24 @@ internal fun PermissionPrompt(
                         PendingToolsContent(request)
                         SegmentDivider()
                         if (!online) OfflineNote()
-                        PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
-                        if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                        if (offer != null) {
+                            SpecApprovalBar(
+                                offer = offer,
+                                approving = approving,
+                                onApprovingChange = { approving = it },
+                                target = target,
+                                onTargetChange = { target = it },
+                                wanted = wanted,
+                                onWantedChange = { wanted = it },
+                                enabled = online && !sent,
+                                bounded = false,
+                                scrollableChoices = false,
+                                onAnswer = send,
+                            )
+                        } else {
+                            PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
+                            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                        }
                     }
                 }
             }
@@ -409,6 +444,7 @@ internal fun PermissionPrompt(
 }
 
 private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
+private val SPEC_PINNED_MIN_HEIGHT = 220.dp
 
 /**
  * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
@@ -418,18 +454,27 @@ private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
  * sends `cancel`, which keeps the session in spec mode.
  */
 @Composable
-private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+private fun SpecApprovalBar(
+    offer: SpecOffer,
+    approving: Boolean,
+    onApprovingChange: (Boolean) -> Unit,
+    target: SpecTarget,
+    onTargetChange: (SpecTarget) -> Unit,
+    wanted: SpecAutonomy,
+    onWantedChange: (SpecAutonomy) -> Unit,
+    enabled: Boolean,
+    bounded: Boolean,
+    scrollableChoices: Boolean,
+    onAnswer: (PermissionAnswer) -> Unit,
+) {
     val colors = FactoryTheme.colors
-    var approving by rememberSaveable { mutableStateOf(false) }
-    var target by rememberSaveable(offer) { mutableStateOf(offer.defaultTarget) }
     val levels = offer.levels(target)
-    var wanted by rememberSaveable(offer) { mutableStateOf(defaultSpecChoice(levels)) }
     // A level missing from the new target falls back as desktop does, without forgetting the pick.
     val picked = if (wanted in levels) wanted else defaultSpecChoice(levels)
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (!approving) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                ApprovalButton(stringResource(R.string.chat_spec_approve), { approving = true }, enabled = enabled)
+                ApprovalButton(stringResource(R.string.chat_spec_approve), { onApprovingChange(true) }, enabled = enabled)
                 ApprovalButton(stringResource(R.string.chat_spec_keep_iterating), { onAnswer(PermissionAnswer(CANCEL)) }, style = ButtonStyle.Secondary, enabled = enabled)
             }
         } else {
@@ -439,13 +484,23 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
                 style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             )
             // The choices scroll, so the title and Confirm stay on screen above the plan panel on a short phone.
-            Column(Modifier.fillMaxWidth().heightIn(max = SPEC_CHOICES_MAX_HEIGHT).verticalScroll(rememberScrollState())) {
+            Column(
+                (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                    .fillMaxWidth()
+                    .then(
+                        if (scrollableChoices) {
+                            Modifier.heightIn(max = SPEC_CHOICES_MAX_HEIGHT).verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
                 if (offer.thisChat.isNotEmpty() && offer.newChat.isNotEmpty()) {
                     SpecLabel(stringResource(R.string.chat_spec_continue_in))
                     Column(Modifier.selectableGroup().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         SpecTarget.entries.forEachIndexed { index, place ->
                             val selected = place == target
-                            OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { target = place }, selected = selected) {
+                            OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { onTargetChange(place) }, selected = selected) {
                                 Column(Modifier.weight(1f)) {
                                     val (title, description) = if (place == SpecTarget.NewChat) {
                                         R.string.chat_spec_new_chat to R.string.chat_spec_new_chat_description
@@ -465,7 +520,7 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     levels.forEachIndexed { index, choice ->
                         val selected = choice == picked
-                        OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { wanted = choice }, selected = selected) {
+                        OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { onWantedChange(choice) }, selected = selected) {
                             BasicText(
                                 stringResource(choice.label),
                                 Modifier.weight(1f),
@@ -476,7 +531,7 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                ApprovalButton(stringResource(R.string.cancel), { approving = false }, style = ButtonStyle.Text, enabled = enabled)
+                ApprovalButton(stringResource(R.string.cancel), { onApprovingChange(false) }, style = ButtonStyle.Text, enabled = enabled)
                 ApprovalButton(stringResource(R.string.chat_spec_confirm), { onAnswer(specAnswer(picked, target)) }, enabled = enabled)
             }
         }

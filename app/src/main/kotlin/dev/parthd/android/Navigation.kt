@@ -599,7 +599,8 @@ internal fun AdaptiveNav(
     // Not saved: the screen reports its panel again as it composes after a recreation.
     var panelOpen by remember { mutableStateOf(false) }
     val reportPanel = remember { { open: Boolean -> panelOpen = open } }
-    val sidebarAside = panelOpen && window.panelTakesSidebar
+    val tabletopSession = LocalFoldPosture.current is FoldPosture.Tabletop && top is Screen.Session
+    val sidebarAside = (panelOpen && window.panelTakesSidebar) || (tabletopSession && window.docksSidebar)
     val shown = sidebarState.shown(window)
     val docked = shown && window.docksSidebar && !sidebarAside
     val drawer = shown && !window.docksSidebar

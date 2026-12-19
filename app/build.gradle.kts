@@ -74,6 +74,7 @@ dependencies {
     implementation(libs.browser)
     implementation(libs.exifinterface)
     implementation(libs.datastore.preferences)
+    implementation(libs.window)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)

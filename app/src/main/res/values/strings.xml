@@ -907,6 +907,12 @@
     <string name="machine_kind_cloud_body">An environment or Droid Computer</string>
     <string name="machine_search_projects">Search</string>
     <string name="machine_add_project">Add new project</string>
+    <string name="tabletop_tab_chat">Chat</string>
+    <string name="tabletop_stop">Stop</string>
+    <string name="tabletop_plan_chip">Plan %1$d/%2$d</string>
+    <string name="tabletop_plan_open">Open plan</string>
+    <string name="tabletop_working_duration">%1$s · %2$s</string>
+    <string name="tabletop_view_switcher">Top pane view</string>
     <string name="search_clear">Clear search</string>
     <string name="search_scope_all">All</string>
     <string name="search_scope_sessions">Sessions</string>
