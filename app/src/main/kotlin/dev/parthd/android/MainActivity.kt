@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -118,7 +119,9 @@ class MainActivity : ComponentActivity() {
             // Until then the launch window shows the static theme's page color, which Android draws before any app code runs.
             val appSettings = settings ?: return@setContent
             val dark = isSystemInDarkTheme()
+            val foldPosture = rememberFoldPosture(this@MainActivity)
             AppTheme(appSettings, dark) {
+                CompositionLocalProvider(LocalFoldPosture provides foldPosture) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
                 val activeSession by app.session.collectAsStateWithLifecycle()
                 val session = activeSession
@@ -564,6 +567,7 @@ class MainActivity : ComponentActivity() {
                         onOpenBrowser = ::openInCustomTab,
                         onCancel = app.auth::cancel,
                     )
+                }
                 }
             }
         }

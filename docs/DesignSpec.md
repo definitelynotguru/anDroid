@@ -36,7 +36,7 @@ Width classes follow Material 3 window size classes. Widths are in dp of the app
 Rules that apply at every size.
 
 - The panel keeps its tab state (open tabs, scroll, terminal session) when the layout class changes, for example on rotation or unfolding.
-- Tabletop posture (a horizontal fold, half open) splits at the hinge. The top half shows chat or one panel, chosen by a Chat / Changes / Terminal switch. The bottom half holds the composer and keyboard (Fold C, Fold D). This needs `WindowInfoTracker` and `FoldingFeature`. The app reads neither today.
+- Tabletop posture (a horizontal fold, half open) splits at the hinge via `WindowInfoTracker` and `FoldingFeature` (`FoldPosture.kt`, provided through `LocalFoldPosture`). The top half shows chat or one panel, chosen by a Chat / Changes / Files / Terminal switch in `chat/TabletopChatLayout.kt` alongside a trailing session action menu button, while the docked sidebar steps aside during a session. The bottom half holds quick actions (Stop, Plan, Changes) and the composer (Fold C, Fold D).
 - `WindowClass` in `Navigation.kt` holds the table above. It replaced the single `TWO_PANES_MIN_WIDTH = 840.dp` breakpoint and its 320 home pane. Each class also says where the session panel goes (`PanelPlacement`), and `chat/SessionPanel.kt` draws it. The panel is not resizable yet, so on Large it stays 460 unless the chat would drop under 480.
 
 ## Tokens
@@ -121,8 +121,8 @@ Status legend.
 |---|---|---|---|---|
 | Fold A | Unfolded portrait, sidebar open | 1B8-0 | Built | Medium class, 673 x 841. A 280 drawer over a scrim. |
 | Fold B | Unfolded landscape | 1D2-0 | Built | Expanded class, 841 x 673. Docked sidebar, 260 wide. |
-| Fold C | Tabletop | 1H3-0 | New | Needs posture detection. Chat on top, composer below the hinge, Chat / Changes / Terminal switch. |
-| Fold D | Tabletop, Terminal on top | 3TH-0 | New | Same switch with Terminal selected. |
+| Fold C | Tabletop | 1H3-0 | Built | `FoldPosture.kt` + `chat/TabletopChatLayout.kt`. Chat on top, quick actions and composer below the hinge, Chat / Changes / Files / Terminal switch and session menu button. |
+| Fold D | Tabletop, Terminal on top | 3TH-0 | Built | Same tabletop layout with Terminal active in the top half. |
 
 ## Not designed yet
 
