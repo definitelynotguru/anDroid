@@ -140,7 +140,8 @@ internal fun TabletopChatLayout(
         TabletopSplitLayout(
             hingeTopPx = posture.hingeTopPx,
             hingeHeightPx = posture.hingeHeightPx,
-            modifier = Modifier.fillMaxSize(),
+            // Shrink the split above the soft keyboard so the fixed bottom slot never collapses around the composer.
+            modifier = Modifier.fillMaxSize().imePadding(),
             top = {
                 Column(
                     Modifier
@@ -193,7 +194,6 @@ internal fun TabletopChatLayout(
                             }
                         }
                         .windowInsetsPadding(bottomInsets)
-                        .imePadding()
                         .onFocusChanged { onDeckFocusChanged(it.hasFocus) }
                         .testTag(TABLETOP_BOTTOM_PANE_TAG),
                     contentAlignment = Alignment.Center,
@@ -204,8 +204,8 @@ internal fun TabletopChatLayout(
                         Modifier
                             .widthIn(max = TabletopDeckMaxWidth)
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (showQuickStrip) {
                             TabletopQuickActions(

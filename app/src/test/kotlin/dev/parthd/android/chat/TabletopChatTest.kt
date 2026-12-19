@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -89,7 +90,7 @@ class TabletopChatTest {
         extraAnswers: Map<String, String> = emptyMap(),
     ): Pair<ScriptedDaemon, ChatController> {
         val answers = mapOf(
-            "daemon.load_session" to """{"session":{"messages":$messagesJson,"title":"Fix queued discard on Stop","cwd":"/workspace/anDroid"},"settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"$workingState","isAgentLoopInProgress":${workingState != "idle"}}""",
+            "daemon.load_session" to """{"session":{"messages":$messagesJson,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"$workingState","isAgentLoopInProgress":${workingState != "idle"}}""",
             "daemon.list_terminals" to """{"terminals":[]}""",
             "daemon.create_terminal" to """{"success":true}""",
             "daemon.interrupt_session" to """{"success":true}""",
@@ -343,6 +344,235 @@ class TabletopChatTest {
         posture = FoldPosture.Flat
         compose.waitForIdle()
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
+    }
+
+    @Test
+    fun foldingWithFilesShownRestoresFilesOnUnfoldAndBackClosesPanelFirst() {
+        val (_, chat) = openChat(
+            extraAnswers = mapOf(
+                "daemon.list_files" to """{"files":["README.md"],"totalFiles":1,"truncated":false}""",
+            ),
+        )
+        var posture by mutableStateOf<FoldPosture>(FoldPosture.Flat)
+        var leftSession = 0
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            val resolved = if (posture is FoldPosture.Tabletop) FoldPosture.Tabletop(hingePx, hingePx) else FoldPosture.Flat
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides resolved) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = { leftSession++ }, machineName = "workstation")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Open Files panel in Flat posture.
+        compose.onNodeWithContentDescription("Show panel").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Files").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
+
+        // Fold to Tabletop: Files maps to Chat in the top switch.
+        posture = FoldPosture.Tabletop(1, 1)
+        compose.waitForIdle()
+        compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
+
+        // Unfold back to Flat: PANEL_TAG and the Files tab come back intact.
+        posture = FoldPosture.Flat
+        compose.waitForIdle()
+        compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
+        compose.onNode(hasText("Files") and hasAnyAncestor(hasTestTag(PANEL_TAG))).assertIsDisplayed()
+
+        // Fold again with Files shown: one Back closes the panel without leaving the session.
+        posture = FoldPosture.Tabletop(1, 1)
+        compose.waitForIdle()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(0, leftSession)
+
+        // Unfolding now confirms the panel was closed rather than stranded open.
+        posture = FoldPosture.Flat
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithTag(PANEL_TAG).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun foldingWithChangesShownDoesNotRefetchFullGitDiff() {
+        val (daemon, chat) = openChat()
+        var posture by mutableStateOf<FoldPosture>(FoldPosture.Flat)
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            val resolved = if (posture is FoldPosture.Tabletop) FoldPosture.Tabletop(hingePx, hingePx) else FoldPosture.Flat
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides resolved) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {}, machineName = "workstation")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Open Changes in Flat posture and wait for the single full (non-statsOnly) get_git_diff fetch.
+        compose.onNodeWithContentDescription("Show panel").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Changes").performClick()
+        compose.waitForIdle()
+        fun fullDiffCalls() = daemon.calls.count { (method, params) ->
+            method == "daemon.get_git_diff" && params["statsOnly"]?.toString() != "true"
+        }
+        compose.waitUntil(5_000) { fullDiffCalls() == 1 }
+
+        // Fold to Tabletop and unfold back to Flat: Changes stays active with no extra full diff fetch.
+        posture = FoldPosture.Tabletop(1, 1)
+        compose.waitForIdle()
+        compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
+        assertEquals(1, fullDiffCalls())
+
+        posture = FoldPosture.Flat
+        compose.waitForIdle()
+        compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
+        assertEquals(1, fullDiffCalls())
+    }
+
+    @Test
+    fun tabletopShowsExactlyOneStopAcrossShowStopStates() {
+        val (_, chat) = openChat(workingState = "executing_tool")
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Working without a pending prompt: quick-actions Stop + composer Send, no duplicate Stop in composer.
+        compose.onNodeWithTag(TABLETOP_STOP_TAG).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithContentDescription("Stop agent").fetchSemanticsNodes().size)
+
+        // When a permission prompt arrives: quick-actions strip hides and composer shows the single Stop button.
+        val request = PermissionRequest(
+            SESSION,
+            "perm-tabletop-stop",
+            listOf(
+                ToolConfirmation(
+                    ToolUse("t1", "Execute", JsonObject(mapOf("summary" to JsonPrimitive("Run tests"), "command" to JsonPrimitive("./gradlew test")))),
+                    "execute",
+                    ConfirmationDetails("execute", impactLevel = "medium"),
+                ),
+            ),
+            listOf(
+                PermissionOption("Yes, allow", "proceed_once"),
+                PermissionOption("No, cancel", "cancel"),
+            ),
+        )
+        val t = Thread { runBlocking { broker.handlersFor("box").onPermission(request) } }.apply { start() }
+        try {
+            runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+            compose.waitForIdle()
+
+            assertEquals(0, compose.onAllNodesWithTag(TABLETOP_ACTIONS_TAG).fetchSemanticsNodes().size)
+            assertEquals(0, compose.onAllNodesWithTag(TABLETOP_STOP_TAG).fetchSemanticsNodes().size)
+            assertEquals(1, compose.onAllNodesWithContentDescription("Stop agent").fetchSemanticsNodes().size)
+            compose.onNodeWithContentDescription("Stop agent").assertIsDisplayed()
+        } finally {
+            compose.onNodeWithText("No, cancel").performClick()
+            t.join(5_000)
+        }
+    }
+
+    @Test
+    fun tabletopSplitClampsMinimumHalfHeightAndRendersPhysicalHingeGap() {
+        val (_, chat) = openChat()
+        var postureMode by mutableStateOf("clamped")
+
+        compose.setContent {
+            val density = LocalDensity.current
+            val posture = with(density) {
+                if (postureMode == "clamped") {
+                    val edgePx = 620.dp.roundToPx()
+                    FoldPosture.Tabletop(hingeTopPx = edgePx, hingeBottomPx = edgePx)
+                } else {
+                    FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 356.dp.roundToPx())
+                }
+            }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides posture) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val clampedBottom = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected bottom pane >= 160dp when hinge is near bottom edge, got ${clampedBottom.height / density}dp",
+            clampedBottom.height / density >= 159.5f,
+        )
+
+        postureMode = "physical"
+        compose.waitForIdle()
+        val topBounds = compose.onNodeWithTag(TABLETOP_TOP_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        val hingeBounds = compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot
+        val bottomBounds = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        assertEquals(40f, hingeBounds.height / density, 1f)
+        assertTrue(topBounds.bottom <= hingeBounds.top + 1f)
+        assertTrue(bottomBounds.top >= hingeBounds.bottom - 1f)
+    }
+
+    @Test
+    fun tabletopSoftKeyboardKeepsComposerVisibleAboveIme() {
+        val (_, chat) = openChat(workingState = "executing_tool")
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val imeHeightPx = with(compose.density) { 300.dp.roundToPx() }
+        val viewportHeightPx = with(compose.density) { 673.dp.roundToPx() }
+        compose.runOnUiThread {
+            val insets = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.ime(),
+                    androidx.core.graphics.Insets.of(0, 0, 0, imeHeightPx),
+                )
+                .setVisible(androidx.core.view.WindowInsetsCompat.Type.ime(), true)
+                .build()
+            val content = compose.activity.findViewById<android.view.View>(android.R.id.content)
+            androidx.core.view.ViewCompat.dispatchApplyWindowInsets(content, insets)
+        }
+        compose.waitForIdle()
+
+        val sendBounds = compose.onNodeWithContentDescription("Send").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val inputBounds = compose.onNode(hasSetTextAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Send button collapsed under IME: height=${sendBounds.height}", sendBounds.height > 0f)
+        assertTrue("Composer input collapsed under IME: height=${inputBounds.height}", inputBounds.height > 0f)
+        assertTrue(
+            "Send button bottom (${sendBounds.bottom}) must sit above IME top (${viewportHeightPx - imeHeightPx})",
+            sendBounds.bottom <= (viewportHeightPx - imeHeightPx) + 2f,
+        )
     }
 
     private companion object {

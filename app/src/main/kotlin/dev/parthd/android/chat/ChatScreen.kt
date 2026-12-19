@@ -459,25 +459,27 @@ private fun ChatScreenBody(
 
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
+    val changesVisible = panel.shown == PanelTab.Changes
+    val filesVisible = tabletop == null && panel.shown == PanelTab.Files
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
-    LifecycleStartEffect(panel.shown, files, tabletop != null) {
-        controller.showChanges(panel.shown == PanelTab.Changes)
-        files.show(tabletop == null && panel.shown == PanelTab.Files)
+    // Keying Changes separately from posture avoids re-fetching a full diff on fold/unfold.
+    LifecycleStartEffect(changesVisible) {
+        controller.showChanges(changesVisible)
         onStopOrDispose {
-            if (activity?.isChangingConfigurations != true) {
-                controller.showChanges(false)
-                files.show(false)
-            }
+            if (activity?.isChangingConfigurations != true) controller.showChanges(false)
+        }
+    }
+    LifecycleStartEffect(files, filesVisible) {
+        files.show(filesVisible)
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true) files.show(false)
         }
     }
     val editingFile by remember(files) { files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
     val contentActive = !parentFocus.covered && !chatSheetOpen
-    val filesVisible = tabletop == null && panel.shown == PanelTab.Files
-    val tabletopPanelOpen = openTab == PanelTab.Changes || openTab == PanelTab.Terminal
-    val activePanelBack = if (tabletop != null) tabletopPanelOpen else panelOpen
     BackHandler(enabled = contentActive && editingFile && filesVisible, onBack = files::closeEditor)
-    BackHandler(enabled = contentActive && activePanelBack && !(editingFile && filesVisible), onBack = panel::close)
+    BackHandler(enabled = contentActive && panelOpen && !(editingFile && filesVisible), onBack = panel::close)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
