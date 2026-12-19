@@ -142,6 +142,7 @@ internal fun Composer(
     onPasteImages: ((PastedImages) -> Unit)? = null,
     onUserEdit: ((CharSequence) -> Unit)? = null,
     ready: Boolean = true,
+    showStop: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
     val shape = RoundedCornerShape(12.dp)
@@ -170,7 +171,13 @@ internal fun Composer(
                     attachments()
                     SegmentDivider()
                 }
-                InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                if (bounded) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                    }
+                } else {
+                    InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                }
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
@@ -188,8 +195,8 @@ internal fun Composer(
                         onUserEdit?.invoke(draft.text)
                     })
                 }
-                if (working) StopButton(ready, onStop)
-                if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) {
+                if (working && showStop) StopButton(ready, onStop)
+                if (answer == null && (!working || !showStop || draft.text.isNotBlank() || hasAttachments)) {
                     SendButton(block, noImagesModel, noPdfsModel, onSend)
                 }
             }

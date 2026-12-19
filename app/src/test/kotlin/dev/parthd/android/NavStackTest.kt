@@ -334,6 +334,7 @@ class NavStackTest {
             dev.parthd.android.chat.ChatSheet.Settings,
             dev.parthd.android.chat.ChatSheet.Picker(dev.parthd.android.chat.ComposerPicker.Model),
             dev.parthd.android.chat.ChatSheet.Context,
+            dev.parthd.android.chat.ChatSheet.Plan,
             dev.parthd.android.chat.ChatSheet.Session(dev.parthd.android.chat.SessionSheet.Rename),
             dev.parthd.android.chat.ChatSheet.Rewind("msg-1"),
             dev.parthd.android.chat.ChatSheet.GitActions,

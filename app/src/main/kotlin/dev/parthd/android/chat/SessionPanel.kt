@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -662,8 +661,6 @@ internal fun panelWidth(window: WindowClass, available: Dp): Dp = when (window.p
 @Composable
 internal fun SessionPanel(
     panel: PanelState,
-    /** Keyed by tab, so each pane finds its scroll again when its pill is picked after another or the panel opens again. */
-    panes: SaveableStateHolder,
     placement: PanelPlacement,
     onAddPanel: () -> Unit,
     modifier: Modifier = Modifier,
@@ -688,7 +685,7 @@ internal fun SessionPanel(
                 if (placement != PanelPlacement.Page) PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_close), panel::close, mirrored = true)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
-            Box(Modifier.fillMaxWidth().weight(1f)) { panes.SaveableStateProvider(shown.name) { content(shown) } }
+            Box(Modifier.fillMaxWidth().weight(1f)) { content(shown) }
         }
     }
 }
