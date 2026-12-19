@@ -466,6 +466,7 @@ class TabletopChatTest {
             method == "daemon.get_git_diff" && params["statsOnly"]?.toString() != "true"
         }
         compose.waitUntil(5_000) { fullDiffCalls() == 1 }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("1 Uncommitted Change").fetchSemanticsNodes().isNotEmpty() }
 
         // Pick Committed scope and trigger a failing refresh so an error banner with Retry shows.
         compose.onNodeWithText("1 Uncommitted Change").performClick()
@@ -662,6 +663,80 @@ class TabletopChatTest {
             "Send button bottom (${sendBounds.bottom}) must sit above IME top (${viewportHeightPx - imeHeightPx})",
             sendBounds.bottom <= (viewportHeightPx - imeHeightPx) + 2f,
         )
+    }
+
+    @Test
+    fun tabletopLongDraftKeepsSendButtonVisibleAndUnclipped() {
+        val (_, chat) = openChat(workingState = "executing_tool")
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val longDraft = (1..16).joinToString("\n") { "Line $it of a long tabletop follow-up draft" }
+        compose.onNode(hasSetTextAction()).performTextInput(longDraft)
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val bottomPane = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        val sendBounds = compose.onNodeWithContentDescription("Send").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected Send button >= 36dp tall under long draft, got ${sendBounds.height / density}dp",
+            sendBounds.height / density >= 36f,
+        )
+        assertTrue(
+            "Expected Send button bottom (${sendBounds.bottom}) inside bottom pane (${bottomPane.bottom})",
+            sendBounds.bottom <= bottomPane.bottom + 1f,
+        )
+    }
+
+    @Test
+    fun tabletopGitActionClosesChangesAndShowsTranscriptRow() {
+        val (daemon, chat) = openChat(
+            messagesJson = """[{"id":"u1","role":"user","content":[{"type":"text","text":"Ready to commit"}]}]""",
+            extraAnswers = mapOf(
+                "daemon.add_user_message" to """{"success":true}""",
+            ),
+        )
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(TABLETOP_CHANGES_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TABLETOP_CHANGES_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
+
+        // Run the lead git action from the Changes header -> panel closes back to Chat showing the action row.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Commit and push").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Commit and push").performClick()
+        compose.waitUntil(5_000) { daemon.calls.any { it.first == "daemon.add_user_message" } }
+        val markerCall = daemon.calls.first { it.first == "daemon.add_user_message" }.second
+        val markerText = markerCall["text"]?.toString() ?: ""
+        daemon.notify("""{"type":"create_message","message":{"id":"git-1","role":"user","visibility":"user_only","content":[{"type":"text","text":$markerText}]}}""")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Committing and pushing changes", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+
+        compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
+        assertEquals(0, compose.onAllNodesWithTag(PANEL_TAG).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Committing and pushing changes", substring = true).assertIsDisplayed()
     }
 
     private companion object {

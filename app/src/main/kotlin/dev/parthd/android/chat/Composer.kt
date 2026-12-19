@@ -171,7 +171,13 @@ internal fun Composer(
                     attachments()
                     SegmentDivider()
                 }
-                InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                if (bounded) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                    }
+                } else {
+                    InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+                }
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),

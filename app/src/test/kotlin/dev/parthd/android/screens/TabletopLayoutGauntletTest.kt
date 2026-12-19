@@ -138,9 +138,9 @@ class TabletopLayoutGauntletTest {
                     "${headerControl.label} crosses below hinge in ${profile.name}"
                 }
             }
-            if (profile.name == "fold-portrait-673x841-font2x") {
+            if (profile.name == "fold-portrait-large-font-2x") {
                 check(chatTab.bounds.top >= title.bounds.bottom - 1.dp) {
-                    "Expected wrapped switch below title row in ${profile.name}"
+                    "Expected wrapped switch below title row in ${profile.name}: title=${title.bounds}, chatTab=${chatTab.bounds}, status=${status.bounds}"
                 }
             }
 

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import dev.parthd.android.FoldPosture
 import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
@@ -382,7 +383,7 @@ private fun TabletopHeaderRow(
         val maxWidth = constraints.maxWidth
         val gapPx = 12.dp.roundToPx()
         val rowGapPx = 4.dp.roundToPx()
-        val minTitlePx = TabletopMinSingleRowTitle.roundToPx()
+        val minTitlePx = (TabletopMinSingleRowTitle.toPx() * fontScale).roundToInt()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
 
         val switchPlaceable = measurables[1].measure(loose)
