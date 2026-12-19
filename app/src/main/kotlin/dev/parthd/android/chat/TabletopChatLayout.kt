@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -55,6 +56,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -102,11 +105,8 @@ internal fun tabletopViewFor(openTab: PanelTab?): TabletopView = when (openTab) 
 
 private val TabletopDeckMaxWidth = 680.dp
 private val TabletopMinImeDeckHeight = 160.dp
-private val TabletopMinIdleComposerHeight = 96.dp
-private val TabletopMinComposerHeight = 116.dp
-private val TabletopAttachmentStripHeight = 88.dp
-private val TabletopMaxMinComposerHeight = 204.dp
 private val TabletopMinPromptHeight = 172.dp
+private val TabletopMinBannerHeight = 20.dp
 private val TabletopMinSingleRowTitle = 140.dp
 private val TabletopMinSingleRowPlan = 120.dp
 private val QuickChipShape = RoundedCornerShape(8.dp)
@@ -133,8 +133,6 @@ internal fun TabletopChatLayout(
     workingStartedAtMs: Long?,
     compacting: Boolean,
     hasPendingPrompt: Boolean,
-    hasQueued: Boolean,
-    hasAttachments: Boolean = false,
     ready: Boolean,
     onStop: () -> Unit,
     plan: List<PlanStep>?,
@@ -231,21 +229,18 @@ internal fun TabletopChatLayout(
                 ) {
                     val hasChanges = diff != null && diff.unstagedFiles.isNotEmpty()
                     val showQuickStrip = !hasPendingPrompt && (working || plan != null || hasChanges)
-                    val minComposerHeight = when {
-                        hasPendingPrompt -> TabletopMinPromptHeight
-                        else -> {
-                            val base = if (hasQueued) TabletopMinComposerHeight else TabletopMinIdleComposerHeight
-                            if (hasAttachments) minOf(base + TabletopAttachmentStripHeight, TabletopMaxMinComposerHeight) else base
-                        }
-                    }
-                    Box(
+                    BoxWithConstraints(
                         Modifier
                             .widthIn(max = TabletopDeckMaxWidth)
                             .fillMaxWidth(),
                     ) {
                         TabletopDeckLayout(
-                            modifier = Modifier.fillMaxWidth(),
-                            minComposerHeight = minComposerHeight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            viewportMinHeightPx = constraints.minHeight,
+                            viewportMaxHeightPx = constraints.maxHeight,
+                            hasPendingPrompt = hasPendingPrompt,
                             quickActions = {
                                 if (showQuickStrip) {
                                     TabletopQuickActions(
@@ -260,11 +255,17 @@ internal fun TabletopChatLayout(
                                     )
                                 }
                             },
-                            banners = {
+                            banners = { maxBannerHeight ->
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState()),
+                                        .then(
+                                            if (maxBannerHeight != null) {
+                                                Modifier.heightIn(max = maxBannerHeight).verticalScroll(rememberScrollState())
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     content = bannersAboveComposer,
                                 )
@@ -360,59 +361,94 @@ private fun TabletopSplitLayout(
 }
 
 /**
- * Reserves usable height for [composer] before allocating space to [banners], giving banners any
- * remaining height inside a vertically scrollable container so queued strips and recovery actions
- * stay reachable without squeezing the composer or an active approval prompt off tight decks.
+ * Measures [quickActions], [banners], and [composer] at their real sizes without hardcoded attachment
+ * guesses: when all three fit inside the deck viewport, [composer] stays pinned below a bounded-scroll
+ * [banners] container; when real attachments, warnings, or tight insets leave too little room, the
+ * outer scrollable deck expands vertically so neither [banners] nor the composer input is dropped or crushed.
  */
 @Composable
 private fun TabletopDeckLayout(
     modifier: Modifier,
-    minComposerHeight: Dp,
+    viewportMinHeightPx: Int,
+    viewportMaxHeightPx: Int,
+    hasPendingPrompt: Boolean,
     quickActions: @Composable () -> Unit,
-    banners: @Composable () -> Unit,
+    banners: @Composable (maxHeight: Dp?) -> Unit,
     composer: @Composable () -> Unit,
 ) {
-    Layout(
-        content = {
-            Box(Modifier.fillMaxWidth()) { quickActions() }
-            Box(Modifier.fillMaxWidth()) { banners() }
-            Box(Modifier.fillMaxWidth()) { composer() }
-        },
-        modifier = modifier,
-    ) { measurables, constraints ->
+    SubcomposeLayout(modifier = modifier) { constraints ->
         val hPadPx = (if (constraints.maxWidth < 600.dp.roundToPx()) 12.dp else 24.dp).roundToPx()
         val vPadPx = 8.dp.roundToPx()
         val gapPx = 8.dp.roundToPx()
         val contentWidth = (constraints.maxWidth - 2 * hPadPx).coerceAtLeast(0)
-        val availableHeight = (constraints.maxHeight - 2 * vPadPx).coerceAtLeast(0)
+        val boundedViewport = viewportMaxHeightPx != Constraints.Infinity
+        val availableHeight = if (boundedViewport) (viewportMaxHeightPx - 2 * vPadPx).coerceAtLeast(0) else Constraints.Infinity
+        val minBannerPx = TabletopMinBannerHeight.roundToPx()
 
-        val quickPlaceable = measurables[0].measure(
+        val quickPlaceable = subcompose("quick") {
+            Box(Modifier.fillMaxWidth()) { quickActions() }
+        }.single().measure(
             Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = availableHeight),
         )
         val hasQuick = quickPlaceable.height > 0
         val quickGap = if (hasQuick) gapPx else 0
-        val belowQuick = (availableHeight - quickPlaceable.height - quickGap).coerceAtLeast(0)
+        val belowQuick = if (boundedViewport) {
+            (availableHeight - quickPlaceable.height - quickGap).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
+        }
 
-        val minComposerPx = minOf(belowQuick, minComposerHeight.roundToPx())
-        val bannerBudget = (belowQuick - minComposerPx - gapPx).coerceAtLeast(0)
-        val bannerPlaceable = if (bannerBudget > 0) {
-            measurables[1].measure(
-                Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerBudget),
+        val bannerPlaceable: Placeable
+        val composerPlaceable: Placeable
+        if (hasPendingPrompt) {
+            val minPromptPx = TabletopMinPromptHeight.roundToPx()
+            val remainingForBanners = if (boundedViewport) belowQuick - minPromptPx - gapPx else -1
+            val boundedBanners = boundedViewport && remainingForBanners >= minBannerPx
+            val bannerMaxH = if (boundedBanners) remainingForBanners else Constraints.Infinity
+            val bannerMaxDp = if (boundedBanners) remainingForBanners.toDp() else null
+            bannerPlaceable = subcompose("banners") {
+                Box(Modifier.fillMaxWidth()) { banners(bannerMaxDp) }
+            }.single().measure(
+                Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerMaxH),
+            )
+            val bannerH = bannerPlaceable.height
+            val bannerGap = if (bannerH > 0) gapPx else 0
+            val composerBudget = if (boundedViewport) {
+                maxOf(minPromptPx, (belowQuick - bannerH - bannerGap).coerceAtLeast(0))
+            } else {
+                Constraints.Infinity
+            }
+            composerPlaceable = subcompose("composer") {
+                CompositionLocalProvider(LocalComposerSoftMaxHeight provides Constraints.Infinity) {
+                    Box(Modifier.fillMaxWidth()) { composer() }
+                }
+            }.single().measure(
+                Constraints(minWidth = contentWidth, maxWidth = contentWidth, minHeight = 0, maxHeight = composerBudget),
             )
         } else {
-            null
+            composerPlaceable = subcompose("composer") {
+                CompositionLocalProvider(LocalComposerSoftMaxHeight provides belowQuick) {
+                    Box(Modifier.fillMaxWidth()) { composer() }
+                }
+            }.single().measure(
+                Constraints(minWidth = contentWidth, maxWidth = contentWidth, minHeight = 0, maxHeight = Constraints.Infinity),
+            )
+            val remainingForBanners = if (boundedViewport) belowQuick - composerPlaceable.height - gapPx else -1
+            val boundedBanners = boundedViewport && remainingForBanners >= minBannerPx
+            val bannerMaxH = if (boundedBanners) remainingForBanners else Constraints.Infinity
+            val bannerMaxDp = if (boundedBanners) remainingForBanners.toDp() else null
+            bannerPlaceable = subcompose("banners") {
+                Box(Modifier.fillMaxWidth()) { banners(bannerMaxDp) }
+            }.single().measure(
+                Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerMaxH),
+            )
         }
-        val showBanners = bannerPlaceable != null && bannerPlaceable.height > 0
+
+        val showBanners = bannerPlaceable.height > 0
         val bannerH = if (showBanners) bannerPlaceable.height else 0
         val bannerGap = if (showBanners) gapPx else 0
-
-        val composerBudget = (belowQuick - bannerH - bannerGap).coerceAtLeast(0)
-        val composerPlaceable = measurables[2].measure(
-            Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = composerBudget),
-        )
-
-        val totalHeight = (vPadPx * 2 + quickPlaceable.height + quickGap + bannerH + bannerGap + composerPlaceable.height)
-            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        val contentHeight = vPadPx * 2 + quickPlaceable.height + quickGap + bannerH + bannerGap + composerPlaceable.height
+        val totalHeight = maxOf(contentHeight, viewportMinHeightPx).coerceAtLeast(constraints.minHeight)
 
         layout(constraints.maxWidth, totalHeight) {
             var y = vPadPx

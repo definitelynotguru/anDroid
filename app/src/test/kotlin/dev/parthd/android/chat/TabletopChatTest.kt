@@ -119,6 +119,9 @@ class TabletopChatTest {
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.state.await { it.settings != null }
+            if (!chat.state.value.working) {
+                chat.changes.state.await { it.diff != null || it.unavailableReason != null }
+            }
         }
         return daemon to chat
     }
@@ -974,6 +977,7 @@ class TabletopChatTest {
                 phase = FirstTurnPhase.Refused(SESSION, "Daemon temporarily busy"),
             ),
         )
+        runBlocking { chat.firstTurn.await { it?.attempt == "attempt-1" } }
         compose.waitForIdle()
 
         val density = compose.density.density
@@ -1247,6 +1251,147 @@ class TabletopChatTest {
         assertTrue(
             "Send button must remain inside bottom pane (${sendBounds.bottom} <= ${bottomPane.bottom})",
             sendBounds.bottom <= bottomPane.bottom + 1f,
+        )
+    }
+
+
+    @Test
+    fun tabletopInsetDeckWithWorkingQueuedAndAttachmentsKeepsQueuedAndInputReachable() {
+        val queuedLoad = """{"session":{"messages":$MESSAGES,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"executing_tool","isAgentLoopInProgress":true,"queuedMessages":[{"id":"q1","text":"Queued message alpha"},{"id":"q2","text":"Queued message beta"}]}"""
+        val (_, chat) = openChat(
+            workingState = "executing_tool",
+            extraAnswers = mapOf("daemon.load_session" to queuedLoad),
+        )
+        val jpeg = java.io.ByteArrayOutputStream().apply {
+            android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, this)
+        }.toByteArray()
+        chat.attach(listOf(PickedFile("shot.jpg", "image/jpeg", jpeg.size.toLong()) { jpeg }))
+        runBlocking {
+            chat.state.await { it.working && it.queued.size == 2 }
+            chat.draft.await { it.items.size == 1 && it.pending == 0 }
+        }
+
+        compose.setContent {
+            val density = LocalDensity.current
+            val posture = with(density) {
+                FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 357.dp.roundToPx())
+            }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides posture) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val navInsetPx = with(compose.density) { 48.dp.roundToPx() }
+        compose.runOnUiThread {
+            val insets = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.navigationBars(),
+                    androidx.core.graphics.Insets.of(0, 0, 0, navInsetPx),
+                )
+                .setVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars(), true)
+                .build()
+            val content = compose.activity.findViewById<android.view.View>(android.R.id.content)
+            androidx.core.view.ViewCompat.dispatchApplyWindowInsets(content, insets)
+        }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        compose.onNodeWithTag(TABLETOP_STOP_TAG).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Queued message alpha").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Queued message beta").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("1 attached").performScrollTo().assertIsDisplayed()
+
+        val inputNode = compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        val inputBounds = inputNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Composer input must stay >= 44dp on 316dp inset deck with working + queued + attachments: ${inputBounds.height / density}dp",
+            inputBounds.height / density >= 43.5f,
+        )
+        inputNode.performTextInput("Follow-up on inset deck")
+        compose.waitForIdle()
+        compose.onNodeWithText("Follow-up on inset deck").performScrollTo().assertIsDisplayed()
+
+        val sendNode = compose.onNodeWithContentDescription("Send").performScrollTo().assertIsDisplayed()
+        val sendBounds = sendNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Send button must stay usable on 316dp inset deck: ${sendBounds.height / density}dp",
+            sendBounds.height / density >= 36f,
+        )
+    }
+
+    @Test
+    fun tabletopMixedAttachmentsWarningsQueuedAndSlashMenuKeepInputUsableAndBannersReachable() {
+        val commands = (1..8).joinToString(",", "[", "]") {
+            """{"name":"cmd-$it","description":"Custom command $it"}"""
+        }
+        val models = """{"models":[{"id":"glm-5.3","displayName":"GLM-5.3","shortDisplayName":"GLM-5.3","modelProvider":"factory","supportedReasoningEfforts":["low","high"],"defaultReasoningEffort":"high","noImageSupport":true,"supportsPDFs":false}]}"""
+        val queuedLoad = """{"session":{"messages":$MESSAGES,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5.3","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"executing_tool","isAgentLoopInProgress":true,"queuedMessages":[{"id":"q1","text":"Queued message with warnings"},{"id":"q2","text":"Second queued warning message"}]}"""
+        val (_, chat) = openChat(
+            workingState = "executing_tool",
+            extraAnswers = mapOf(
+                "daemon.load_session" to queuedLoad,
+                "daemon.list_commands" to """{"commands":$commands}""",
+                "daemon.list_models" to models,
+            ),
+        )
+        val jpeg = java.io.ByteArrayOutputStream().apply {
+            android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, this)
+        }.toByteArray()
+        val pdf = "%PDF-1.4\n%%EOF".toByteArray()
+        chat.attach(
+            listOf(
+                PickedFile("shot.jpg", "image/jpeg", jpeg.size.toLong()) { jpeg },
+                PickedFile("spec.pdf", "application/pdf", pdf.size.toLong()) { pdf },
+                PickedFile("huge.bin", "application/octet-stream", MAX_ATTACHMENT_BYTES + 1) { byteArrayOf() },
+            ),
+        )
+        runBlocking {
+            chat.state.await { it.working && it.queued.size == 2 }
+            chat.models.await { it.any { m -> m.id == "glm-5.3" && m.noImageSupport && !m.supportsPDFs } }
+            chat.commands.await { !it.isNullOrEmpty() }
+            chat.draft.await { it.items.size == 2 && it.skipped != null && !it.skipped.none && it.pending == 0 }
+        }
+
+        compose.setContent {
+            val density = LocalDensity.current
+            val posture = with(density) {
+                FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 357.dp.roundToPx())
+            }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides posture) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val inputNode = compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        inputNode.performTextInput("/")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("/compress").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        compose.onNodeWithText("Queued message with warnings").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("/compress").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("2 attached").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Skipped huge.bin", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("can't read images", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("can't read PDFs", substring = true).performScrollTo().assertIsDisplayed()
+
+        val inputAfterSlash = compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        val inputBounds = inputAfterSlash.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Composer input must stay >= 44dp with accepted + skipped + model warnings + queued + slash menu: ${inputBounds.height / density}dp",
+            inputBounds.height / density >= 43.5f,
         )
     }
 

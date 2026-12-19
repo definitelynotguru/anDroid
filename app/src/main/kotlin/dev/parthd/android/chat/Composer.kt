@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
@@ -47,6 +46,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +70,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
@@ -84,6 +85,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,6 +114,10 @@ private const val PHRASE_FADE_MILLIS = 400
 
 private val StopFill = Color(0xFF342F2D)
 private val StopPressed = Color(0xFF403A37)
+private val ComposerMinInputHeight = 44.dp
+
+/** Preferred max height in pixels when the composer sits inside a scrollable host (unbounded height): caps multi-line draft growth while preserving [ComposerMinInputHeight]. */
+internal val LocalComposerSoftMaxHeight = compositionLocalOf { Constraints.Infinity }
 
 enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
 
@@ -146,60 +152,92 @@ internal fun Composer(
 ) {
     val colors = FactoryTheme.colors
     val shape = RoundedCornerShape(12.dp)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val bounded = constraints.hasBoundedHeight
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surfaceRaised)
-                .border(1.dp, colors.borderInner, shape),
-        ) {
-            if (status != StatusMode.Idle || queued > 0) {
-                StatusLine(status, queued, rotatePhrases)
-                SegmentDivider()
-            }
-            if (answer != null) {
-                if (bounded) {
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) { answer() }
-                } else {
-                    answer()
+    val softMaxHeightPx = LocalComposerSoftMaxHeight.current
+    val hasAnswer = answer != null
+    Layout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceRaised)
+            .border(1.dp, colors.borderInner, shape),
+        content = {
+            Column(Modifier.fillMaxWidth()) {
+                if (status != StatusMode.Idle || queued > 0) {
+                    StatusLine(status, queued, rotatePhrases)
+                    SegmentDivider()
                 }
-                SegmentDivider()
-            } else {
-                if (attachments != null) {
+            }
+            Column(Modifier.fillMaxWidth()) {
+                if (answer == null && attachments != null) {
                     attachments()
                     SegmentDivider()
                 }
-                if (bounded) {
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                        InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
-                    }
+            }
+            Box(Modifier.fillMaxWidth()) {
+                if (answer != null) {
+                    answer()
                 } else {
                     InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(Modifier.fillMaxWidth()) {
+                if (answer != null) SegmentDivider()
                 Row(
-                    Modifier.weight(1f).padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    content = controls,
-                )
-                if (answer == null) {
-                    VoiceButton(onText = { spoken ->
-                        draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") }
-                        onUserEdit?.invoke(draft.text)
-                    })
-                }
-                if (working && showStop) StopButton(ready, onStop)
-                if (answer == null && (!working || !showStop || draft.text.isNotBlank() || hasAttachments)) {
-                    SendButton(block, noImagesModel, noPdfsModel, onSend)
+                ) {
+                    Row(
+                        Modifier.weight(1f).padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = controls,
+                    )
+                    if (answer == null) {
+                        VoiceButton(onText = { spoken ->
+                            draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") }
+                            onUserEdit?.invoke(draft.text)
+                        })
+                    }
+                    if (working && showStop) StopButton(ready, onStop)
+                    if (answer == null && (!working || !showStop || draft.text.isNotBlank() || hasAttachments)) {
+                        SendButton(block, noImagesModel, noPdfsModel, onSend)
+                    }
                 }
             }
+        },
+    ) { measurables, constraints ->
+        val bounded = constraints.hasBoundedHeight
+        val width = constraints.maxWidth
+        val headerMax = if (bounded) constraints.maxHeight else Constraints.Infinity
+        val headerP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = headerMax))
+        val attachMax = if (bounded) (constraints.maxHeight - headerP.height).coerceAtLeast(0) else Constraints.Infinity
+        val attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = attachMax))
+        val footerMax = if (bounded) (constraints.maxHeight - headerP.height - attachP.height).coerceAtLeast(0) else Constraints.Infinity
+        val footerP = measurables[3].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = footerMax))
+        val chromeH = headerP.height + attachP.height + footerP.height
+        val bodyMax = when {
+            bounded -> (constraints.maxHeight - chromeH).coerceAtLeast(0)
+            !hasAnswer && softMaxHeightPx != Constraints.Infinity ->
+                (softMaxHeightPx - chromeH).coerceAtLeast(ComposerMinInputHeight.roundToPx())
+            else -> Constraints.Infinity
+        }
+        val bodyP = measurables[2].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = bodyMax))
+        val totalH = (chromeH + bodyP.height).let {
+            if (bounded) it.coerceIn(constraints.minHeight, constraints.maxHeight) else it.coerceAtLeast(constraints.minHeight)
+        }
+        layout(width, totalH) {
+            var y = 0
+            if (headerP.height > 0) {
+                headerP.placeRelative(0, y)
+                y += headerP.height
+            }
+            if (attachP.height > 0) {
+                attachP.placeRelative(0, y)
+                y += attachP.height
+            }
+            bodyP.placeRelative(0, y)
+            y += bodyP.height
+            footerP.placeRelative(0, y)
         }
     }
 }
@@ -241,7 +279,7 @@ private fun InputSegment(
     }
     BasicTextField(
         state = draft,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 250.dp).then(receiver),
+        modifier = Modifier.fillMaxWidth().heightIn(min = ComposerMinInputHeight, max = 250.dp).then(receiver),
         textStyle = style,
         lineLimits = TextFieldLineLimits.MultiLine(),
         inputTransformation = transformation,
