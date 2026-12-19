@@ -6,7 +6,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,8 +28,11 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.WorkerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -32,7 +45,7 @@ class MissionScreensTest {
     @get:Rule val compose = createComposeRule()
 
     private var mission by mutableStateOf(MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1", "w2")))
-    private var tab by mutableStateOf(MissionTab.Features)
+    private var tab by mutableStateOf(MissionTab.Mission)
     private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
     private var listed by mutableStateOf<MissionRow?>(null)
     private var refuse: (String) -> Unit = {}
@@ -103,9 +116,9 @@ class MissionScreensTest {
         mission = mission.copy(state = MissionState.Paused)
         showMission()
         compose.onNodeWithText("Resume").performClick()
-        // The disabled button and the header chip both read Resuming, as on desktop.
-        assertEquals(2, compose.onAllNodesWithText("Resuming").fetchSemanticsNodes().size)
-        compose.onAllNodesWithText("Resuming")[0].performClick()
+        // The disabled button and the status strip both read Resuming (uppercase in the strip).
+        assertEquals(2, compose.onAllNodesWithText("Resuming", ignoreCase = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Resuming").performClick()
         assertEquals(listOf("resume"), actions)
 
         mission = mission.copy(progressLog = listOf(MissionProgressEntry.MissionResumed("2025-06-01T10:00:00Z")))
@@ -153,11 +166,12 @@ class MissionScreensTest {
     @Test
     fun theHeaderShowsAKnownActiveTimeEvenAtZeroAndLeavesTheLineOutWhenItIsUnknown() {
         showMission()
-        assertEquals(0, compose.onAllNodesWithText("Active time", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("TIME").fetchSemanticsNodes().size)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
-        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+        compose.onNodeWithText("TIME").assertIsDisplayed()
+        compose.onNodeWithText("35m").assertIsDisplayed()
         listed = listed?.copy(elapsedMs = 0)
-        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+        compose.onNodeWithText("0s").assertIsDisplayed()
     }
 
     @Test
@@ -170,7 +184,8 @@ class MissionScreensTest {
             ),
         )
         showMission()
-        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+        compose.onNodeWithText("TIME").assertIsDisplayed()
+        compose.onNodeWithText("35m").assertIsDisplayed()
     }
 
     @Test
@@ -178,14 +193,14 @@ class MissionScreensTest {
         mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Completed, "shop", 0, 0, 0, 0, elapsedMs = 60_000L)
         showMission()
-        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        compose.onNodeWithText("1m").assertIsDisplayed()
     }
 
     @Test
     fun theHeaderShowsZeroWhenTheLogOnlyStartedARunAndNothingIsListed() {
         mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
         showMission()
-        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+        compose.onNodeWithText("0s").assertIsDisplayed()
     }
 
     @Test
@@ -193,9 +208,9 @@ class MissionScreensTest {
         mission = MissionSnapshot(MissionState.Running)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
         showMission()
-        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        compose.onNodeWithText("1m").assertIsDisplayed()
         mission = MissionSnapshot(MissionState.Paused)
-        compose.onNodeWithText("Active time: 59s").assertIsDisplayed()
+        compose.onNodeWithText("59s").assertIsDisplayed()
     }
 
     @Test
@@ -203,7 +218,7 @@ class MissionScreensTest {
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()
         compose.onNodeWithText("Pause").assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("Paused").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Paused", ignoreCase = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -214,7 +229,7 @@ class MissionScreensTest {
         mission = mission.copy(features = listOf(MissionFeature("cart-api", status = "completed", milestone = "core-api")))
         compose.onNodeWithText("Milestone 1 · Core Api").assertIsDisplayed()
         compose.onNodeWithText("Cart api").assertIsDisplayed()
-        compose.onNodeWithText("1/1 feature").assertIsDisplayed()
+        assertEquals(2, compose.onAllNodesWithText("1/1").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -274,16 +289,116 @@ class MissionScreensTest {
             }
         }
         compose.onNodeWithText("No missions yet").assertIsDisplayed()
-        compose.onNodeWithText("All (0)").assertIsDisplayed()
+        compose.onNodeWithText("All").assertIsDisplayed()
 
         state = MissionsState.Loaded(rows)
         compose.onNodeWithText("Search").assertIsDisplayed()
-        listOf("All (2)", "Running (1)", "Paused (0)", "Completed (1)").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        compose.onNodeWithText("Running (1)").performClick()
+        listOf("All", "Running", "Paused", "Completed").forEach { compose.onNode(isSelectable() and hasText(it)).assertIsDisplayed() }
+        compose.onNode(isSelectable() and hasText("Running")).performClick()
         assertEquals(0, compose.onAllNodesWithText("Search").fetchSemanticsNodes().size)
         compose.onNodeWithText("Checkout").performClick()
-        compose.onNodeWithText("Paused (0)").performClick()
+        compose.onNode(isSelectable() and hasText("Paused")).performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
+    }
+
+    @Test
+    fun missionOverviewPaneRendersRoleModelsAndProgressLogIncludingEmptyCopy() {
+        var snapshot by mutableStateOf(
+            MissionSnapshot(
+                state = MissionState.Running,
+                features = listOf(MissionFeature("f1", "Auth flow", "m1", "completed")),
+                progressLog = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x")),
+            ),
+        )
+        val models = listOf(
+            ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
+            ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),
+        )
+        val settings = SessionSettings(
+            modelId = "m1",
+            reasoningEffort = "high",
+            missionSettings = MissionSettings(
+                workerModel = "m2",
+                workerReasoningEffort = "medium",
+                validationWorkerModel = "m1",
+                validationWorkerReasoningEffort = "low",
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = "o1",
+                        title = "Checkout",
+                        mission = snapshot,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = MissionTab.Mission,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        models = models,
+                        sessionSettings = settings,
+                    )
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToNodeAction())
+        compose.onNodeWithText("Orchestrator").assertIsDisplayed()
+        compose.onNodeWithText("Worker").assertIsDisplayed()
+        list.performScrollToNode(hasText("Validator"))
+        compose.onNodeWithText("Validator").assertIsDisplayed()
+        list.performScrollToNode(hasText("Mission accepted"))
+        compose.onNodeWithText("Mission accepted").assertIsDisplayed()
+
+        snapshot = snapshot.copy(progressLog = emptyList())
+        list.performScrollToNode(hasText("No progress entries yet"))
+        compose.onNodeWithText("No progress entries yet").assertIsDisplayed()
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp")
+    fun missionRowsRenderShortPathFormattedTimestampAndRelativeAgeFallback() {
+        val realTimeSec = 1_700_000_500L
+        val rows = listOf(
+            MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 1_700_000_000L, realTimeSec, null, workingDirectory = "/home/dev/projects/shop"),
+            MissionRow("o2", "box", "Workstation", "Fresh", MissionState.Paused, "app", 0, 0, 0L, 0L, null, workingDirectory = "/work/app"),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+                }
+            }
+        }
+        compose.onNodeWithText("~/projects/shop · Workstation").assertIsDisplayed()
+        compose.onNodeWithText(missionTimestamp(realTimeSec)).assertIsDisplayed()
+        compose.onNodeWithText("/work/app · Workstation").assertIsDisplayed()
+        compose.onNodeWithText("–").assertIsDisplayed()
+    }
+
+    @Test
+    fun missionTabsExposeSelectableGroupRoleTabAnd44dpMinimumHeight() {
+        tab = MissionTab.Mission
+        showMission()
+        val roleTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        val tabGroup = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+        tabGroup.assertExists()
+        val labels = listOf("Chat", "Mission", "Changes", "Files", "Workers")
+        labels.forEach { label ->
+            val node = compose.onNode(roleTab and isSelectable() and hasText(label))
+            node.assertHeightIsAtLeast(44.dp)
+            if (label == "Mission") node.assertIsSelected() else node.assertIsNotSelected()
+        }
+        compose.onNode(roleTab and hasText("Files")).performClick()
+        compose.onNode(roleTab and hasText("Files")).assertIsSelected()
+        compose.onNode(roleTab and hasText("Mission")).assertIsNotSelected()
     }
 }

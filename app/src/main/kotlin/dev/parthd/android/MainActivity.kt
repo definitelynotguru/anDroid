@@ -54,6 +54,7 @@ import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.ExportRows
+import dev.parthd.android.home.SearchTarget
 import dev.parthd.android.home.Sidebar
 import dev.parthd.android.home.connectionOf
 import dev.parthd.android.inbox.InboxScreen
@@ -323,6 +324,8 @@ class MainActivity : ComponentActivity() {
                                                 session.sessions.refresh()
                                             },
                                             rewindGate = rewindGate(sessions, SessionKey(current.machineId, current.sessionId)),
+                                            onReconnect = { session.machines.reconnect(current.machineId) },
+                                            onOpenSettings = { router.requestPush(Screen.Settings) },
                                         )
                                     }
                                 }
@@ -347,6 +350,8 @@ class MainActivity : ComponentActivity() {
                                             onOpenWorker = { router.requestPush(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name))) },
                                             controls = remember { session.missions.controls(mission.machineId, mission.sessionId) },
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
+                                            onReconnect = { session.machines.reconnect(mission.machineId) },
+                                            onOpenSettings = { router.requestPush(Screen.Settings) },
                                         )
                                     }
                                 }
@@ -379,6 +384,21 @@ class MainActivity : ComponentActivity() {
                                         onRetry = session.search::retry,
                                         onBack = { router.requestClose(screen) },
                                         onOpen = { machineId, sessionId, title -> router.requestPush(Screen.Session(OpenSession(machineId, sessionId, title))) },
+                                        onNavigateTarget = { target ->
+                                            when (target) {
+                                                SearchTarget.NewSession -> fromHome(null)
+                                                SearchTarget.Automations -> fromHome(Screen.Automations)
+                                                SearchTarget.Missions -> {
+                                                    missionsEntry++
+                                                    fromHome(Screen.Missions)
+                                                }
+                                                SearchTarget.Inbox -> fromHome(Screen.Inbox)
+                                                SearchTarget.Settings -> fromHome(Screen.Settings)
+                                                SearchTarget.SettingsGeneral -> router.requestPush(Screen.SettingsGeneral)
+                                                SearchTarget.SettingsAppearance -> router.requestPush(Screen.SettingsAppearance)
+                                                SearchTarget.SettingsNotifications -> showNotificationSettings()
+                                            }
+                                        },
                                     )
                                 }
                                 Screen.Automations -> saved.SaveableStateProvider("automations") {
@@ -431,8 +451,11 @@ class MainActivity : ComponentActivity() {
                                                 onBack = { router.requestClose(screen) },
                                                 embedded = true,
                                                 onOpenSession = { forked -> router.requestPush(Screen.Session(OpenSession(machineId, forked.sessionId, forked.title))) },
+                                                onReconnect = { session.machines.reconnect(machineId) },
+                                                onOpenSettings = { router.requestPush(Screen.Settings) },
                                             )
                                         },
+                                        onRetry = session.workstreams::refresh,
                                     )
                                 }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {

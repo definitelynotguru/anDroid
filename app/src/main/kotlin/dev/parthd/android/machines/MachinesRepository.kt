@@ -248,6 +248,28 @@ class MachinesRepository(
         ownScope.launch { session?.launch { load(reopen = true) } }
     }
 
+    /** Reconnects [machineId] now: kicks a backed-off connection, else reopens it, or reloads if unknown. */
+    fun reconnect(machineId: String) {
+        ownScope.launch {
+            val current = synchronized(closeLock) { if (closed) null else session } ?: return@launch
+            if (machineId in waking.value) return@launch
+            val link = links.value[machineId]
+            when {
+                link != null && link.connection.state.value is ConnectionState.Backoff -> link.connectIfLive()
+                link != null && link.connection.state.value is ConnectionState.Ready -> Unit
+                else -> {
+                    val machine = currentMachine(machineId)
+                    if (machine != null) {
+                        if (synchronized(closeLock) { jobs[machineId]?.isActive == true }) return@launch
+                        current.launch { open(machine) }
+                    } else {
+                        current.launch { load(reopen = true) }
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * The phone's default network changed, so an Auto machine may now reach the endpoint it could not
      * before. Each one that is not on its first choice and Ready chooses again.

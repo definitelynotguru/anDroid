@@ -21,8 +21,11 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -104,8 +107,11 @@ class UnreadScreenTest {
         }
     }
 
+    private var back: OnBackPressedDispatcher? = null
+
     private fun allSessions(unread: UnreadSessions) = compose.setContent {
         val sessions by unread.state.collectAsState()
+        back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
         FactoryTheme {
             AllSessionsScreen(
                 sessions = sessions,
@@ -240,25 +246,32 @@ class UnreadScreenTest {
         allSessions(unread)
         endTurn(unread, list, docs, question)
 
-        // The chip row comes before the list, where rows say their status too. The row scrolls, so a chip past the edge has clipped bounds.
-        val chips = listOf("Working", "Waiting for you", "Unread", "Idle").map { label ->
-            compose.onAllNodesWithText(label)[0].fetchSemanticsNode().positionInRoot.x
+        // Status options live in the Session Filters bottom sheet under Status.
+        compose.onNodeWithTag(SEARCH_FILTERS_BUTTON_TAG).performClick()
+        compose.onNodeWithText("Status").performClick()
+        compose.waitForIdle()
+        val statusY = listOf("Working", "Waiting for you", "Unread", "Idle").map { label ->
+            compose.onAllNodesWithText(label).fetchSemanticsNodes().last().positionInRoot.y
         }
-        assertEquals("chips sit in desktop's order", chips.sorted(), chips)
+        assertEquals("status options sit in desktop's order", statusY.sorted(), statusY)
 
-        compose.onAllNodesWithText("Unread")[0].performScrollTo().performClick()
+        compose.onAllNodesWithText("Unread")[compose.onAllNodesWithText("Unread").fetchSemanticsNodes().lastIndex].performClick()
+        compose.runOnUiThread { back?.onBackPressed() }
         compose.waitForIdle()
         assertEquals(1, count("Fix the login bug"))
         assertEquals(0, count("Write the docs"))
         assertEquals(0, count("Answer the question"))
-        assertEquals("the chip and the row", 2, count("Unread"))
+        assertEquals(1, count("Unread"))
         assertEquals(1, dots(fix))
 
         compose.onNodeWithText("Fix the login bug").performClick()
         compose.waitUntil(5_000) { count("Fix the login bug") == 0 }
         compose.onNodeWithText("No sessions match these filters.").assertIsDisplayed()
 
-        compose.onNodeWithText("Idle").performScrollTo().performClick()
+        compose.onNodeWithTag(SEARCH_FILTERS_BUTTON_TAG).performClick()
+        compose.onNodeWithText("Status").performClick()
+        compose.onNodeWithText("Idle").performClick()
+        compose.runOnUiThread { back?.onBackPressed() }
         compose.waitForIdle()
         assertEquals(1, count("Fix the login bug"))
         assertEquals(1, count("Write the docs"))

@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -42,6 +43,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.time.Duration.Companion.milliseconds
+import java.util.concurrent.CountDownLatch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -272,6 +275,107 @@ class ChatTranscriptTest {
             check(daemon)
             controller.close()
         }
+    }
+
+    @Test
+    fun unreachableLoadFailureShowsUnreachableCardWithoutBannerAndOpensSessionDetails() {
+        val broker = ApprovalsBroker()
+        val never = CountDownLatch(1)
+        DaemonHarness(broker).use { daemons ->
+            val daemon = ScriptedDaemon("[]")
+            daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+            val controller = ChatController(
+                "box",
+                SESSION,
+                MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })),
+                syntheticCredentials,
+                broker,
+                scope,
+                loadTimeout = 150.milliseconds,
+            )
+            try {
+                runBlocking { controller.status.await { it is ChatStatus.Failed } }
+                compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Can't reach your computer").assertIsDisplayed()
+                compose.onAllNodesWithText("Retry").assertCountEquals(1)
+                compose.onNodeWithText("Connection settings").performScrollTo().performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("SESSION ID").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("SESSION ID").assertIsDisplayed()
+            } finally {
+                never.countDown()
+                controller.close()
+            }
+        }
+    }
+
+    @Test
+    fun chatScreenWiresOnReconnectAndOnOpenSettingsWhenProvided() {
+        val broker = ApprovalsBroker()
+        val never = CountDownLatch(1)
+        DaemonHarness(broker).use { daemons ->
+            val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+            val controller = ChatController(
+                "box",
+                SESSION,
+                connections,
+                syntheticCredentials,
+                broker,
+                scope,
+                loadTimeout = 150.milliseconds,
+            )
+            var reconnected = 0
+            var openedSettings = 0
+            try {
+                compose.setContent {
+                    FactoryTheme {
+                        ChatScreen(
+                            controller,
+                            "Title",
+                            onBack = {},
+                            onReconnect = { reconnected++ },
+                            onOpenSettings = { openedSettings++ },
+                        )
+                    }
+                }
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Retry now").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Retry now").performClick()
+                assertEquals(1, reconnected)
+
+                val daemon = ScriptedDaemon("[]")
+                daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+                connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Connection settings").performScrollTo().performClick()
+                assertEquals(1, openedSettings)
+                assertEquals(0, compose.onAllNodesWithText("SESSION ID").fetchSemanticsNodes().size)
+            } finally {
+                never.countDown()
+                controller.close()
+            }
+        }
+    }
+
+    @Test
+    fun pendingUserMessageShowsSendingWhileQueuedStripShowsOfflineOrOnlineQueuedCaption() {
+        var offline by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                androidx.compose.foundation.layout.Column {
+                    TranscriptRow(TranscriptItem.UserMessage("u1", "In flight", pending = true))
+                    QueuedStrip(listOf(QueuedMessage("q1", "Waiting in daemon queue")), offline = offline)
+                }
+            }
+        }
+        compose.onNodeWithText("Sending…").assertIsDisplayed()
+        compose.onNodeWithText("Queued. Sends when you're back online").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
+
+        offline = false
+        compose.waitForIdle()
+        compose.onNodeWithText("Sending…").assertIsDisplayed()
+        compose.onNodeWithText("Queued").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
     }
 
     private fun editableText(): String = compose.onNode(hasSetTextAction()).fetchSemanticsNode()

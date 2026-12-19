@@ -924,4 +924,18 @@ class MachinesRepositoryTest {
         assertEquals(emptyList<MachineUi>(), repository.machines.value)
         assertEquals(emptyMap<String, dev.parthd.protocol.DaemonConnection>(), repository.readyConnections.value)
     }
+
+    @Test
+    fun reconnectReopensAnOfflineMachineImmediately(): Unit = runBlocking {
+        cachyosOnly = true
+        cachyosOffRelay = true
+        val repository = repository(MemoryPrefs())
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Offline)
+
+        cachyosOffRelay = false
+        repository.reconnect(CACHYOS)
+
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+    }
 }

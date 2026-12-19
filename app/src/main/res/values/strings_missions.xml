@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="missions_title">Mission Control</string>
-    <string name="missions_description">Plan and ship long-horizon projects with a team of Droids working in parallel.</string>
+    <string name="missions_description">Plan and ship long-horizon projects with a team of Droids working in parallel. Reach for a Mission when the work spans hours or days, multiple features, or more than one session can handle.</string>
     <string name="missions_no_machine">Connect a machine to see its missions.</string>
     <string name="missions_loading">Loading missions</string>
     <string name="missions_failed">Failed to load missions</string>
     <string name="missions_empty_body">Create a new mission to start planning and dispatching workers.</string>
     <string name="missions_filters">Filter missions</string>
-    <string name="missions_filter_count">%1$s (%2$d)</string>
     <string name="mission_new">New Mission</string>
     <string name="mission_name">Mission name</string>
     <string name="mission_name_hint">Checkout redesign</string>
@@ -28,17 +27,25 @@
     <string name="mission_pause">Pause</string>
     <string name="mission_resume">Resume</string>
     <string name="mission_resuming">Resuming</string>
-    <string name="mission_active_time">Active time: %1$s</string>
+    <string name="mission_overline_prefix">∴ MISSION</string>
     <string name="mission_resume_failed">Could not resume the mission. %1$s</string>
     <string name="mission_folder_gone">This mission\'s folder is gone, so it cannot resume: %1$s</string>
-    <plurals name="mission_features_count">
-        <item quantity="one">%1$d/%2$d feature</item>
-        <item quantity="other">%1$d/%2$d features</item>
-    </plurals>
     <string name="mission_tab_chat">Chat</string>
-    <string name="mission_tab_features">Features</string>
-    <string name="mission_tab_log">Log</string>
+    <string name="mission_tab_mission">Mission</string>
+    <string name="mission_tab_changes">Changes</string>
+    <string name="mission_tab_files">Files</string>
     <string name="mission_tab_workers">Workers</string>
+    <string name="mission_metric_time">TIME</string>
+    <string name="mission_metric_progress">PROGRESS</string>
+    <string name="mission_metric_usage">USAGE</string>
+    <string name="mission_section_model">Model</string>
+    <string name="mission_section_features">Features</string>
+    <string name="mission_section_progress_log">Progress Log</string>
+    <string name="mission_role_orchestrator">Orchestrator</string>
+    <string name="mission_role_worker">Worker</string>
+    <string name="mission_role_validator">Validator</string>
+    <string name="mission_changes_unavailable">Changes are unavailable here.</string>
+    <string name="mission_files_unavailable">Files are unavailable here.</string>
     <string name="mission_no_features">No features defined yet</string>
     <string name="mission_no_log">No progress entries yet</string>
     <string name="mission_no_workers">No workers yet</string>

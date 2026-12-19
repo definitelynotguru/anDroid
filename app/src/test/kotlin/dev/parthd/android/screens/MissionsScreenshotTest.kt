@@ -72,7 +72,7 @@ class MissionsScreenshotTest {
                 listed = MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, 0, 0, 4_980_000),
                 status = ChatStatus.Ready,
                 nowMs = System.currentTimeMillis(),
-                tab = MissionTab.Features,
+                tab = MissionTab.Mission,
                 onTab = {},
                 waitOf = { if (it == "w3") WorkerWait.Approval else null },
                 onBack = {},
