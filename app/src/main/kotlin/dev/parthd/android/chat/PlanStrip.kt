@@ -86,13 +86,18 @@ internal fun PlanStrip(plan: List<PlanStep>) {
             )
         }
         if (open) {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = PLAN_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                plan.forEach { step -> StepRow(step) }
-            }
+            PlanStepsList(
+                plan = plan,
+                modifier = Modifier.fillMaxWidth().heightIn(max = PLAN_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+            )
         }
+    }
+}
+
+@Composable
+internal fun PlanStepsList(plan: List<PlanStep>, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        plan.forEach { step -> StepRow(step) }
     }
 }
 

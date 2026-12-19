@@ -142,6 +142,7 @@ internal fun Composer(
     onPasteImages: ((PastedImages) -> Unit)? = null,
     onUserEdit: ((CharSequence) -> Unit)? = null,
     ready: Boolean = true,
+    showStop: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
     val shape = RoundedCornerShape(12.dp)
@@ -188,8 +189,8 @@ internal fun Composer(
                         onUserEdit?.invoke(draft.text)
                     })
                 }
-                if (working) StopButton(ready, onStop)
-                if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) {
+                if (working && showStop) StopButton(ready, onStop)
+                if (answer == null && (!working || !showStop || draft.text.isNotBlank() || hasAttachments)) {
                     SendButton(block, noImagesModel, noPdfsModel, onSend)
                 }
             }
