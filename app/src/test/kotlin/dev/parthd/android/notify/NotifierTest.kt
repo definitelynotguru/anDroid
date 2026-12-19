@@ -502,6 +502,27 @@ class NotifierTest {
         }
     }
 
+    @Test
+    fun sessionFromIntentRejectsBlankMachineOrSessionId() {
+        val emptyMachine = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+        val blankMachine = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "   ")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+        val emptySession = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "box")
+            .putExtra(Notifier.EXTRA_SESSION, "")
+        val valid = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "box")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+
+        assertNull(dev.parthd.android.sessionFromIntent(emptyMachine))
+        assertNull(dev.parthd.android.sessionFromIntent(blankMachine))
+        assertNull(dev.parthd.android.sessionFromIntent(emptySession))
+        assertEquals(dev.parthd.android.OpenSession("box", SESSION, ""), dev.parthd.android.sessionFromIntent(valid))
+    }
+
     private class RecordingService : Notifier.ServiceControl {
         val calls = mutableListOf<String>()
 

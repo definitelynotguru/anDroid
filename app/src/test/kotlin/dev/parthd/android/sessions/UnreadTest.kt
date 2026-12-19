@@ -351,4 +351,16 @@ class UnreadTest {
         runBlocking { withTimeout(15_000) { nextUnread.state.first { _ -> nextUnread.statusOf(s1) != null } } }
         assertEquals(Idle, nextUnread.statusOf(s1))
     }
+
+    @Test
+    fun anEmptyMachineIdInPrefsIsSkippedWithoutThrowing() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.getSharedPreferences("unread", android.content.Context.MODE_PRIVATE).edit()
+            .clear()
+            .putStringSet(UnreadStore.SESSIONS, setOf("${UnreadStore.SEPARATOR}s1", "box${UnreadStore.SEPARATOR}s1"))
+            .putString(UnreadStore.ACCOUNT, "alpha")
+            .commit()
+
+        assertEquals(setOf(SessionKey(MachineId("box"), "s1")), UnreadStore(context).load("alpha"))
+    }
 }

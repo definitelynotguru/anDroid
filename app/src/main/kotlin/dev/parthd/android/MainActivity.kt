@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
         reconcileTasks(spillDir)
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
-            requestedSession.value = sessionFrom(intent)
+            requestedSession.value = sessionFromIntent(intent)
         }
         val app = application as AnDroidApp
         val exporter = app.exporter
@@ -586,13 +586,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        sessionFrom(intent)?.let { requestedSession.value = it }
-    }
-
-    private fun sessionFrom(intent: Intent?): OpenSession? {
-        val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE) ?: return null
-        val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return null
-        return OpenSession(machineId, sessionId, "")
+        sessionFromIntent(intent)?.let { requestedSession.value = it }
     }
 
     private fun reconcileTasks(spillDir: File) {
@@ -666,12 +660,18 @@ internal data class MissionOrigin(val machineId: String, val sessionId: String, 
     }
 }
 
+internal fun sessionFromIntent(intent: Intent?): OpenSession? {
+    val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE)?.takeIf { it.isNotBlank() } ?: return null
+    val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION)?.takeIf { it.isNotBlank() } ?: return null
+    return OpenSession(machineId, sessionId, "")
+}
+
 /** The session on screen. Saved across rotation and process death as three strings. */
 internal data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
     companion object {
         val Saver = Saver<OpenSession?, ArrayList<String>>(
             save = { it?.let { open -> arrayListOf(open.machineId, open.sessionId, open.title) } },
-            restore = { OpenSession(it[0], it[1], it[2]) },
+            restore = { list -> list.takeIf { it.size >= 3 && it[0].isNotBlank() }?.let { OpenSession(it[0], it[1], it[2]) } },
         )
     }
 }

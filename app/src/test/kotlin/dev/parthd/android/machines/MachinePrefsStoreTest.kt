@@ -55,4 +55,20 @@ class MachinePrefsStoreTest {
         assertEquals("ws://box.local:47125", fromDisk.getString("machine-1.direct", null))
         assertEquals(mapOf(MachineId("machine-1") to MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125")), store.load())
     }
+
+    @Test
+    fun anEmptyMachineIdInPrefsIsSkippedWithoutThrowing() {
+        context.getSharedPreferences("machines", Context.MODE_PRIVATE).edit()
+            .clear()
+            .putString(".mode", ConnectionMode.DIRECT.name)
+            .putString(".direct", "ws://bad.local:47125")
+            .putString("machine-1.mode", ConnectionMode.DIRECT.name)
+            .putString("machine-1.direct", "ws://box.local:47125")
+            .commit()
+
+        assertEquals(
+            mapOf(MachineId("machine-1") to MachinePrefs(ConnectionMode.DIRECT, "ws://box.local:47125")),
+            MachinePrefsStore(context).load(),
+        )
+    }
 }
