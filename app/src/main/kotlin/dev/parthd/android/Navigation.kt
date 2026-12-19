@@ -352,7 +352,7 @@ internal class NavRouter(
         }
 
         private fun readOpenSession(saved: List<String>, at: Int): OpenSession? {
-            if (at + 2 >= saved.size || saved[at].isBlank()) return null
+            if (at + 2 >= saved.size || saved[at].isBlank() || saved[at + 1].isBlank()) return null
             return OpenSession(saved[at], saved[at + 1], saved[at + 2])
         }
 

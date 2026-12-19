@@ -88,6 +88,17 @@ class MachinesTest {
     }
 
     @Test
+    fun mergeMachinesSkipsComputersWithBlankIds() {
+        val base = capturedComputers().first()
+        val computers = listOf(
+            base.copy(id = "", name = "empty"),
+            base.copy(id = "   ", name = "blank"),
+            base.copy(id = "m1", name = "valid"),
+        )
+        assertEquals(listOf("m1"), mergeMachines(computers, emptyMap()).map { it.id })
+    }
+
+    @Test
     fun aSavedAddressIsIgnoredInRelayMode() {
         val prefs = mapOf(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c") to MachinePrefs(ConnectionMode.RELAY, "ws://192.168.29.113:47125"))
         val cachyos = mergeMachines(capturedComputers(), prefs).single { it.id == CACHYOS }

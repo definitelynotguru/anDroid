@@ -409,7 +409,7 @@ class MachinesRepository(
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         debug.record(Category.Machines, "load started")
         try {
-            val loaded = restFor(credential.bearer).listComputers()
+            val loaded = restFor(credential.bearer).listComputers().filter { it.id.isNotBlank() }
             synchronized(closeLock) {
                 if (closed) return
                 computers.value = loaded

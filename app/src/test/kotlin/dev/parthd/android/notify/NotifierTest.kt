@@ -523,6 +523,17 @@ class NotifierTest {
         assertEquals(dev.parthd.android.OpenSession("box", SESSION, ""), dev.parthd.android.sessionFromIntent(valid))
     }
 
+    @Test
+    fun handleIgnoresAnIntentWithAnEmptyMachineId() {
+        val intent = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "")
+            .putExtra(Notifier.EXTRA_REQUEST, "r1")
+            .putExtra(Notifier.EXTRA_OPTION, "proceed_once")
+
+        notifier.handle(intent)
+        assertTrue(manager.activeNotifications.filter { it.id == Notifier.INPUT_ID }.isEmpty())
+    }
+
     private class RecordingService : Notifier.ServiceControl {
         val calls = mutableListOf<String>()
 
