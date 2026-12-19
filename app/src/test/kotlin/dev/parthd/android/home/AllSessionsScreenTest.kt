@@ -1,8 +1,13 @@
 package dev.parthd.android.home
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -1006,5 +1011,86 @@ class AllSessionsScreenTest {
         assertEquals(0, compose.onAllNodesWithText("MATCHES IN", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("3 matches").fetchSemanticsNodes().size)
         compose.onNodeWithText("2 matches").assertIsDisplayed()
+    }
+
+    @Test
+    fun emptyRestoredMachineFilterDoesNotCrashAndSearchesAcrossAllMachines() {
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
+        var shown by mutableStateOf(true)
+        var snapshot: Map<String, List<Any?>>? = null
+        var registry: SaveableStateRegistry? = null
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            if (shown) {
+                val restored = remember { SaveableStateRegistry(snapshot) { true } }.also { registry = it }
+                CompositionLocalProvider(LocalSaveableStateRegistry provides restored) {
+                    FactoryTheme {
+                        AllSessionsScreen(
+                            sessions = loaded,
+                            machines = machines,
+                            search = SearchState.Idle,
+                            onSearch = { query, scope -> asked += query to scope },
+                            onRetry = {},
+                            onBack = {},
+                            onOpen = { _, _, _ -> },
+                        )
+                    }
+                }
+            }
+        }
+
+        pickMachineFilter("aevum")
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Fix CI").fetchSemanticsNodes().size)
+
+        var replaced = 0
+        snapshot = checkNotNull(registry).performSave().mapValues { (_, values) ->
+            values.map { item ->
+                if (item is MutableState<*> && item.value == "aevum") {
+                    replaced++
+                    mutableStateOf<String?>("")
+                } else {
+                    item
+                }
+            }
+        }
+        assertEquals(1, replaced)
+
+        shown = false
+        compose.waitForIdle()
+        asked.clear()
+        shown = true
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        openFilters()
+        assertEquals(0, compose.onAllNodesWithText("Clear filters").fetchSemanticsNodes().size)
+        closeFilters()
+
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
+        assertEquals("flaky" to null, asked.last())
+    }
+
+    @Test
+    fun pickingAMachineWithAnEmptyIdDoesNotCrashAndSearchesAcrossAllMachines() {
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
+        val withEmpty = machines + MachineUi(
+            Machine("", "Broken box", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY),
+            MachineStatus.Online,
+        )
+        show(machines = withEmpty, onSearch = { query, scope -> asked += query to scope })
+
+        pickMachineFilter("Broken box")
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
+        assertEquals("flaky" to null, asked.last())
     }
 }

@@ -29,9 +29,9 @@ data class InputAlert(
     val tag: String get() = requestTag(key)
 }
 
-internal fun requestTag(key: RequestKey): String = "${key.machineId.value}/${key.requestId}"
+internal fun requestTag(key: RequestKey): String = "${key.machineId.value.length}:${key.machineId.value}/${key.requestId}"
 
-internal fun sessionTag(key: SessionKey): String = "${key.machineId.value}/${key.sessionId}"
+internal fun sessionTag(key: SessionKey): String = "${key.machineId.value.length}:${key.machineId.value}/${key.sessionId}"
 
 private const val PROCEED_ONCE = "proceed_once"
 private const val CANCEL = "cancel"

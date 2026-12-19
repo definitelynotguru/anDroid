@@ -390,9 +390,10 @@ class Notifier(
 
         /** Dismisses a notification button whose account session is already gone, sending no answer. */
         fun dismissSignedOut(context: Context, intent: Intent) {
-            val machineId = intent.getStringExtra(EXTRA_MACHINE) ?: return
+            val machineId = intent.getStringExtra(EXTRA_MACHINE)?.takeIf { it.isNotEmpty() } ?: return
             val requestId = intent.getStringExtra(EXTRA_REQUEST) ?: return
-            context.getSystemService(NotificationManager::class.java).cancel("$machineId/$requestId", INPUT_ID)
+            context.getSystemService(NotificationManager::class.java)
+                .cancel(requestTag(RequestKey(MachineId(machineId), requestId)), INPUT_ID)
         }
 
         /** Opens the app on a session; an open app gets it in onNewIntent. */

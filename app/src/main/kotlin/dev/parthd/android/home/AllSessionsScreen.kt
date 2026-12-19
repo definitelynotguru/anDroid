@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -231,6 +232,11 @@ private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = lis
 
 internal const val SEARCH_FILTERS_BUTTON_TAG = "search-filters-button"
 
+private val MachineFilterSaver = Saver<MachineId?, String>(
+    save = { it?.value },
+    restore = { it.takeIf(String::isNotEmpty)?.let(::MachineId) },
+)
+
 /**
  * Desktop's Search (J) & Session Filters sheet (O): top rounded search field, scope tabs
  * (All / Sessions / Pages / Settings / Actions), uppercase mono section header + filter sheet
@@ -256,7 +262,7 @@ fun AllSessionsScreen(
     val colors = FactoryTheme.colors
     val query = rememberTextFieldState(initialQuery)
     var scope by rememberSaveable { mutableStateOf(SearchScope.All) }
-    var machineFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var machineFilter by rememberSaveable(stateSaver = MachineFilterSaver) { mutableStateOf<MachineId?>(null) }
     var projectFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf<SessionStatus?>(null) }
     var activityFilter by rememberSaveable { mutableStateOf(emptySet<AgeBucket>()) }
@@ -269,7 +275,7 @@ fun AllSessionsScreen(
 
     val pickMachine = { picked: String? ->
         filterNow = clock()
-        machineFilter = picked
+        machineFilter = picked?.takeIf(String::isNotEmpty)?.let(::MachineId)
     }
     val pickProject = { picked: String? ->
         filterNow = clock()
@@ -310,7 +316,7 @@ fun AllSessionsScreen(
     LaunchedEffect(Unit) {
         snapshotFlow { query.text.toString() to machineFilter }.collectLatest { (text, machine) ->
             delay(SEARCH_DEBOUNCE_MS)
-            runSearch(text, machine?.let { setOf(MachineId(it)) })
+            runSearch(text, machine?.let(::setOf))
         }
     }
     val now by produceState(clock() / 1000) {
@@ -343,7 +349,7 @@ fun AllSessionsScreen(
     val matchedActions = remember(localItems, queryText) { matchLocal(localItems, SearchScope.Actions, queryText) }
 
     val idleSessions = remember(known, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, filterNow, sortBy) {
-        filterSessions(known, machineFilter, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy)
+        filterSessions(known, machineFilter?.value, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy)
     }
     val searchResults = search as? SearchState.Results
     val cloudOnlySet = remember(searchResults, machines) {
@@ -362,7 +368,7 @@ fun AllSessionsScreen(
                 lookBack,
                 projectFilter,
                 sortBy,
-                machineFilter,
+                machineFilter?.value,
             )
         }
     }
@@ -671,7 +677,7 @@ fun AllSessionsScreen(
             visible = filtersOpen,
             machines = machines,
             projects = projects,
-            machineFilter = machineFilter,
+            machineFilter = machineFilter?.value,
             projectFilter = projectFilter,
             statusFilter = statusFilter,
             activityFilter = activityFilter,

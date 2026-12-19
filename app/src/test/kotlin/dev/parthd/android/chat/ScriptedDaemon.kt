@@ -235,6 +235,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
         sockets: Int = 1,
         backoff: BackoffPolicy = BackoffPolicy(baseMillis = 20, capMillis = 50),
         timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
+        machineId: MachineId = MachineId("box"),
     ): ReadyStretch {
         val server = MockWebServer().also { servers += it }
         daemons += daemon
@@ -244,7 +245,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
             Endpoint.Direct("ws://127.0.0.1:${server.port}"),
             DaemonCredential.ApiKey("synthetic-key"),
             client,
-            broker.handlersFor(MachineId("box")),
+            broker.handlersFor(machineId),
             scope,
             backoff = backoff,
             timeSource = timeSource,
