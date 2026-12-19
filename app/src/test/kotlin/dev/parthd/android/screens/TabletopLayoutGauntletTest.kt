@@ -78,6 +78,7 @@ class TabletopLayoutGauntletTest {
         LayoutProfile("fold-portrait-673x841", 673.dp, 841.dp, fontScale = 1.0f, layoutDirection = LayoutDirection.Ltr),
         LayoutProfile("fold-landscape-large-font-2x", 841.dp, 673.dp, fontScale = 2.0f, layoutDirection = LayoutDirection.Ltr),
         LayoutProfile("fold-portrait-large-font-2x", 673.dp, 841.dp, fontScale = 2.0f, layoutDirection = LayoutDirection.Ltr),
+        LayoutProfile("fold-compact-412x841-large-font-2x", 412.dp, 841.dp, fontScale = 2.0f, layoutDirection = LayoutDirection.Ltr),
         LayoutProfile("fold-landscape-rtl", 841.dp, 673.dp, fontScale = 1.0f, layoutDirection = LayoutDirection.Rtl),
         LayoutProfile("fold-portrait-rtl", 673.dp, 841.dp, fontScale = 1.0f, layoutDirection = LayoutDirection.Rtl),
     )
@@ -127,18 +128,21 @@ class TabletopLayoutGauntletTest {
         ) {
             compose.waitUntil(5_000) { compose.onAllNodesWithTag(TABLETOP_CHANGES_TAG).fetchSemanticsNodes().isNotEmpty() }
             val hingeTop = with(compose.density) { compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot.top.toDp() }
+            val compactLargeFont = profile.width < 600.dp && profile.fontScale > 1.5f
             val title = control("Tabletop title", compose.onNodeWithText("Fix queued discard on Stop"), minWidth = 40.dp, minHeight = 16.dp)
-            val chatTab = control("Chat tab", compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
-            val changesTab = control("Changes tab", compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
-            val terminalTab = control("Terminal tab", compose.onNode(hasText("Terminal") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
             val status = control("Working status", compose.onNodeWithText("Working", substring = true), minWidth = 40.dp, minHeight = 14.dp)
-            assertNoRowOverlap(title, chatTab, changesTab, terminalTab, status)
-            listOf(title, chatTab, changesTab, terminalTab, status).forEach { headerControl ->
+            val menuButton = control("Session menu", compose.onNode(hasContentDescription("Session menu")), minWidth = 44.dp, minHeight = 44.dp)
+            val chatTab = control("Chat tab", compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp, scrollTo = compactLargeFont)
+            val changesTab = control("Changes tab", compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp, scrollTo = compactLargeFont)
+            val filesTab = control("Files tab", compose.onNode(hasText("Files") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp, scrollTo = compactLargeFont)
+            val terminalTab = control("Terminal tab", compose.onNode(hasText("Terminal") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp, scrollTo = compactLargeFont)
+            assertNoRowOverlap(title, chatTab, changesTab, filesTab, terminalTab, status, menuButton)
+            listOf(title, chatTab, changesTab, filesTab, terminalTab, status, menuButton).forEach { headerControl ->
                 check(headerControl.bounds.bottom <= hingeTop + 1.dp) {
                     "${headerControl.label} crosses below hinge in ${profile.name}"
                 }
             }
-            if (profile.name == "fold-portrait-large-font-2x") {
+            if (profile.name == "fold-portrait-large-font-2x" || compactLargeFont) {
                 check(chatTab.bounds.top >= title.bounds.bottom - 1.dp) {
                     "Expected wrapped switch below title row in ${profile.name}: title=${title.bounds}, chatTab=${chatTab.bounds}, status=${status.bounds}"
                 }
@@ -148,7 +152,7 @@ class TabletopLayoutGauntletTest {
             val planChip = control("Plan chip", compose.onNodeWithTag(TABLETOP_PLAN_TAG), minWidth = 44.dp, minHeight = 44.dp)
             val changesChip = control("Changes chip", compose.onNodeWithTag(TABLETOP_CHANGES_TAG), minWidth = 44.dp, minHeight = 44.dp)
             assertNoRowOverlap(stopChip, planChip, changesChip)
-            assertNoRowOverlap(title, chatTab, status, stopChip, planChip, changesChip)
+            assertNoRowOverlap(title, chatTab, status, menuButton, stopChip, planChip, changesChip)
 
             val attach = control("Attach button", compose.onNode(hasContentDescription("Attach file")), minWidth = 36.dp, minHeight = 36.dp)
             val send = control("Send button", compose.onNode(hasContentDescription("Send")), minWidth = 36.dp, minHeight = 36.dp)

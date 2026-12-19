@@ -686,123 +686,155 @@ private fun ChatScreenBody(
         }
     }
 
-    val renderComposer: @Composable (showStop: Boolean, showWorkingStatus: Boolean) -> Unit = { showStop, showWorkingStatus ->
-        Composer(
-            draft = draft,
-            prompt = composerPrompt(ready, state.transcript.isEmpty(), state.working, pendingPermission, pendingQuestion),
-            status = when {
-                !showWorkingStatus -> StatusMode.Idle
-                compaction == Compaction.Running -> StatusMode.Compacting
-                else -> statusMode(state.workingState, pendingPermission || pendingQuestion)
-            },
-            queued = state.queued.size,
-            working = state.working,
-            block = sendBlock(
-                ready,
-                draft.text.isNotBlank(),
-                pendingPermission,
-                pendingQuestion,
-                hasAttachments = attached.items.isNotEmpty(),
-                noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
-                attaching = attached.pending > 0,
-                tooLong = !fitsFrame(draft.text, attachmentBytes),
-                noPdfs = noPdfsModel != null && attached.items.any(::isPdf),
-            ),
-            onSend = {
-                val text = draft.text.toString()
-                // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
-                val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
-                val retryAttempt = if (retrying == null) restoredRetry else null
-                when (controller.submit(text, retrying, retryAttempt)) {
-                    Submitted.Sent -> {
-                        saveFailed = false
-                        restoredRetry = null
-                        firstTurnInComposer = null
-                        draft.clearText()
+    val tabletopClock = LocalTabletopClock.current
+    val workingTicking = state.working &&
+        compaction != Compaction.Running &&
+        !pendingPermission &&
+        !pendingQuestion &&
+        state.workingState != "waiting_for_tool_confirmation"
+    // Hoisted above Flat <-> Tabletop branches so folding mid-turn preserves elapsed working duration.
+    val workingStartedAtMs = rememberSaveable(controller.machineId, controller.sessionId, workingTicking) {
+        if (workingTicking) tabletopClock() else 0L
+    }.takeIf { it > 0L }
+
+    val currentCovered by rememberUpdatedState(covered)
+    val currentSiblingFocused by rememberUpdatedState(siblingFocused)
+    val currentNoImagesModel by rememberUpdatedState(noImagesModel)
+    val currentNoPdfsModel by rememberUpdatedState(noPdfsModel)
+    val currentAttachmentBytes by rememberUpdatedState(attachmentBytes)
+    val currentOnSpecHandoff by rememberUpdatedState(onSpecHandoff)
+    val currentOnUserTextEdit by rememberUpdatedState(onUserTextEdit)
+    val currentContext by rememberUpdatedState(context)
+
+    // Shared movable composer host so AskUserPrompt and PermissionPrompt state survive Flat <-> Tabletop transitions.
+    val renderComposer = remember(controller) {
+        movableContentOf { showStop: Boolean, showWorkingStatus: Boolean ->
+            val currentReady = status == ChatStatus.Ready
+            val currentPermission = state.pendingPermissions.firstOrNull()
+            val currentQuestion = state.pendingQuestions.firstOrNull()
+            val currentPendingPermission = currentPermission != null
+            val currentPendingQuestion = currentQuestion != null
+            val imagesBlockedModel = currentNoImagesModel
+            val pdfsBlockedModel = currentNoPdfsModel
+            Composer(
+                draft = draft,
+                prompt = composerPrompt(currentReady, state.transcript.isEmpty(), state.working, currentPendingPermission, currentPendingQuestion),
+                status = when {
+                    !showWorkingStatus -> StatusMode.Idle
+                    compaction == Compaction.Running -> StatusMode.Compacting
+                    else -> statusMode(state.workingState, currentPendingPermission || currentPendingQuestion)
+                },
+                queued = state.queued.size,
+                working = state.working,
+                block = sendBlock(
+                    currentReady,
+                    draft.text.isNotBlank(),
+                    currentPendingPermission,
+                    currentPendingQuestion,
+                    hasAttachments = attached.items.isNotEmpty(),
+                    noImages = imagesBlockedModel != null && attached.items.any { it is Attachment.Image },
+                    attaching = attached.pending > 0,
+                    tooLong = !fitsFrame(draft.text, currentAttachmentBytes),
+                    noPdfs = pdfsBlockedModel != null && attached.items.any(::isPdf),
+                ),
+                onSend = {
+                    val text = draft.text.toString()
+                    // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
+                    val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
+                    val retryAttempt = if (retrying == null) restoredRetry else null
+                    when (controller.submit(text, retrying, retryAttempt)) {
+                        Submitted.Sent -> {
+                            saveFailed = false
+                            restoredRetry = null
+                            firstTurnInComposer = null
+                            draft.clearText()
+                        }
+                        Submitted.OpenContext -> {
+                            saveFailed = false
+                            restoredRetry = null
+                            firstTurnInComposer = null
+                            draft.clearText()
+                            activeSheet = ChatSheet.Context
+                        }
+                        Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
+                        Submitted.SaveFailed -> saveFailed = true
+                        Submitted.NotSent -> {}
                     }
-                    Submitted.OpenContext -> {
-                        saveFailed = false
-                        restoredRetry = null
-                        firstTurnInComposer = null
-                        draft.clearText()
-                        activeSheet = ChatSheet.Context
+                },
+                onStop = controller::stop,
+                onUserEdit = currentOnUserTextEdit,
+                ready = currentReady,
+                showStop = showStop,
+                controls = {
+                    AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = controller::attachLater)
+                    val settings = state.settings
+                    if (settings != null) {
+                        ModelChip(
+                            settings,
+                            models,
+                            onOpen = { activeSheet = ChatSheet.Picker(ComposerPicker.Model) },
+                            onCycleEffort = controller::cycleReasoningEffort,
+                            modifier = Modifier.weight(1f, fill = false),
+                            enabled = currentReady,
+                        )
+                        SessionSettingsChip(settings, enabled = currentReady) { activeSheet = ChatSheet.Settings }
+                    } else if (status !is ChatStatus.Failed) {
+                        LoadingChips()
                     }
-                    Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
-                    Submitted.SaveFailed -> saveFailed = true
-                    Submitted.NotSent -> {}
-                }
-            },
-            onStop = controller::stop,
-            onUserEdit = onUserTextEdit,
-            ready = ready,
-            showStop = showStop,
-            controls = {
-                AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = controller::attachLater)
-                val settings = state.settings
-                if (settings != null) {
-                    ModelChip(
-                        settings,
-                        models,
-                        onOpen = { activeSheet = ChatSheet.Picker(ComposerPicker.Model) },
-                        onCycleEffort = controller::cycleReasoningEffort,
-                        modifier = Modifier.weight(1f, fill = false),
-                        enabled = ready,
-                    )
-                    SessionSettingsChip(settings, enabled = ready) { activeSheet = ChatSheet.Settings }
-                } else if (status !is ChatStatus.Failed) {
-                    LoadingChips()
-                }
-            },
-            answer = when {
-                permission != null -> {
-                    {
-                        val allowFocus = remember(permission.requestId) { permissionFocus.getOrPut(permission.requestId) { chatAutoFocus } }
-                        CompositionLocalProvider(
-                            LocalSurfaceFocus provides SurfaceFocus(
-                                covered = covered,
-                                autoFocusApprovals = allowFocus,
-                                siblingFocused = siblingFocused,
-                            ),
-                        ) {
-                            PermissionPrompt(
-                                permission,
-                                1,
-                                state.pendingPermissions.size,
-                                ready,
-                                newChatAllowed = onSpecHandoff != null,
+                },
+                answer = when {
+                    currentPermission != null -> {
+                        {
+                            val allowFocus = remember(currentPermission.requestId) {
+                                permissionFocus.getOrPut(currentPermission.requestId) { chatAutoFocusNow }
+                            }
+                            CompositionLocalProvider(
+                                LocalSurfaceFocus provides SurfaceFocus(
+                                    covered = currentCovered,
+                                    autoFocusApprovals = allowFocus,
+                                    siblingFocused = currentSiblingFocused,
+                                ),
                             ) {
-                                controller.answer(permission.requestId, it)
+                                PermissionPrompt(
+                                    currentPermission,
+                                    1,
+                                    state.pendingPermissions.size,
+                                    currentReady,
+                                    newChatAllowed = currentOnSpecHandoff != null,
+                                ) {
+                                    controller.answer(currentPermission.requestId, it)
+                                }
                             }
                         }
                     }
-                }
-                question != null -> {
-                    {
-                        CompositionLocalProvider(
-                            LocalSurfaceFocus provides SurfaceFocus(
-                                covered = covered,
-                                autoFocusApprovals = false,
-                                siblingFocused = siblingFocused,
-                            ),
-                        ) {
-                            AskUserPrompt(question, ready, onCancel = { activeSheet = ChatSheet.ExitQuestion(question.requestId) }) {
-                                controller.answer(question.requestId, it)
+                    currentQuestion != null -> {
+                        {
+                            CompositionLocalProvider(
+                                LocalSurfaceFocus provides SurfaceFocus(
+                                    covered = currentCovered,
+                                    autoFocusApprovals = false,
+                                    siblingFocused = currentSiblingFocused,
+                                ),
+                            ) {
+                                AskUserPrompt(currentQuestion, currentReady, onCancel = { activeSheet = ChatSheet.ExitQuestion(currentQuestion.requestId) }) {
+                                    controller.answer(currentQuestion.requestId, it)
+                                }
                             }
                         }
                     }
-                }
-                else -> null
-            },
-            attachments = if (attached.items.isEmpty() && attached.skipped == null) {
-                null
-            } else {
-                { AttachmentStrip(attached, noImagesModel, noPdfsModel, controller::removeAttachment) }
-            },
-            noImagesModel = noImagesModel,
-            hasAttachments = attached.items.isNotEmpty(),
-            noPdfsModel = noPdfsModel,
-            onPasteImages = { paste -> controller.attachLater({ paste.images.map { context.picked(it.uri, it.mimeType) } }, paste::release) },
-        )
+                    else -> null
+                },
+                attachments = if (attached.items.isEmpty() && attached.skipped == null) {
+                    null
+                } else {
+                    { AttachmentStrip(attached, imagesBlockedModel, pdfsBlockedModel, controller::removeAttachment) }
+                },
+                noImagesModel = imagesBlockedModel,
+                hasAttachments = attached.items.isNotEmpty(),
+                noPdfsModel = pdfsBlockedModel,
+                onPasteImages = { paste -> controller.attachLater({ paste.images.map { currentContext.picked(it.uri, it.mimeType) } }, paste::release) },
+            )
+        }
     }
 
     var chatFocused by remember { mutableStateOf(false) }
@@ -824,12 +856,15 @@ private fun ChatScreenBody(
                     when (view) {
                         TabletopView.Chat -> panel.close()
                         TabletopView.Changes -> panel.open(PanelTab.Changes)
+                        TabletopView.Files -> panel.open(PanelTab.Files)
                         TabletopView.Terminal -> panel.open(PanelTab.Terminal)
                     }
                 },
                 onTitleClick = { activeSheet = ChatSheet.Session(SessionSheet.Details) },
+                onMenuClick = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
                 working = state.working,
                 workingState = state.workingState,
+                workingStartedAtMs = workingStartedAtMs,
                 compacting = compaction == Compaction.Running,
                 hasPendingPrompt = pendingPermission || pendingQuestion,
                 ready = ready,
@@ -854,7 +889,7 @@ private fun ChatScreenBody(
                     }
                 },
                 bannersAboveComposer = renderBannersAboveComposer,
-                composer = { renderComposer(pendingPermission || pendingQuestion, false) },
+                composer = { showStopInComposer -> renderComposer(pendingPermission || pendingQuestion || showStopInComposer, false) },
             )
         } else {
         Column(

@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,17 +8,19 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -32,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -47,9 +51,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -80,19 +87,25 @@ internal const val TABLETOP_STOP_TAG = "tabletop stop"
 internal const val TABLETOP_PLAN_TAG = "tabletop plan"
 internal const val TABLETOP_CHANGES_TAG = "tabletop changes"
 
-/** The active surface in the top half of a tabletop chat (Fold-C and Fold-D). */
-internal enum class TabletopView { Chat, Changes, Terminal }
+internal val LocalTabletopClock = compositionLocalOf<() -> Long> { System::currentTimeMillis }
 
-internal fun tabletopViewFor(openTab: PanelTab?): TabletopView? = when (openTab) {
+/** The active surface in the top half of a tabletop chat (Fold-C and Fold-D). */
+internal enum class TabletopView { Chat, Changes, Files, Terminal }
+
+internal fun tabletopViewFor(openTab: PanelTab?): TabletopView = when (openTab) {
     null -> TabletopView.Chat
     PanelTab.Changes -> TabletopView.Changes
+    PanelTab.Files -> TabletopView.Files
     PanelTab.Terminal -> TabletopView.Terminal
-    PanelTab.Files -> null
 }
 
 private val TabletopDeckMaxWidth = 680.dp
 private val TabletopMinHalfHeight = 160.dp
+private val TabletopQuickStripMinDeckHeight = 180.dp
+private val TabletopMinComposerHeight = 124.dp
+private val TabletopMinBannerHeight = 28.dp
 private val TabletopMinSingleRowTitle = 140.dp
+private val TabletopMinSingleRowPlan = 120.dp
 private val QuickChipShape = RoundedCornerShape(8.dp)
 private val SwitchOuterRadius = 8.dp
 private val SwitchInnerShape = RoundedCornerShape(6.dp)
@@ -100,7 +113,7 @@ private val SwitchVisualHeight = 36.dp
 
 /**
  * Splits an active session across a horizontal fold hinge (artboards Fold-C and Fold-D):
- * top half holds the header bar, segmented Chat / Changes / Terminal switch, and active surface;
+ * top half holds the header bar, segmented Chat / Changes / Files / Terminal switch, and active surface;
  * bottom half holds quick-action chips (Stop, Plan, Changes) and the centered Composer or prompt.
  */
 @Composable
@@ -108,11 +121,13 @@ internal fun TabletopChatLayout(
     posture: FoldPosture.Tabletop,
     title: String?,
     subtitle: String?,
-    activeView: TabletopView?,
+    activeView: TabletopView,
     onSelectView: (TabletopView) -> Unit,
     onTitleClick: () -> Unit,
+    onMenuClick: () -> Unit,
     working: Boolean,
     workingState: String,
+    workingStartedAtMs: Long?,
     compacting: Boolean,
     hasPendingPrompt: Boolean,
     ready: Boolean,
@@ -127,11 +142,13 @@ internal fun TabletopChatLayout(
     statusBanner: @Composable () -> Unit,
     topContent: @Composable () -> Unit,
     bannersAboveComposer: @Composable ColumnScope.() -> Unit,
-    composer: @Composable () -> Unit,
+    composer: @Composable (showStopInComposer: Boolean) -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-    val bottomInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+    val imeInsets = WindowInsets.ime
+    val systemInsets = WindowInsets.safeDrawing.exclude(imeInsets)
+    val topInsets = systemInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    val bottomInsets = systemInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
 
     Box(
         Modifier
@@ -144,8 +161,11 @@ internal fun TabletopChatLayout(
         TabletopSplitLayout(
             hingeTopPx = posture.hingeTopPx,
             hingeHeightPx = posture.hingeHeightPx,
-            // Shrink the split above the soft keyboard so the fixed bottom slot never collapses around the composer.
-            modifier = Modifier.fillMaxSize().imePadding(),
+            imeInsets = imeInsets,
+            topInsets = topInsets,
+            backdropColor = colors.surface,
+            seamColor = colors.borderOuter,
+            modifier = Modifier.fillMaxSize(),
             top = {
                 Column(
                     Modifier
@@ -160,8 +180,10 @@ internal fun TabletopChatLayout(
                         activeView = activeView,
                         onSelectView = onSelectView,
                         onTitleClick = onTitleClick,
+                        onMenuClick = onMenuClick,
                         working = working,
                         workingState = workingState,
+                        workingStartedAtMs = workingStartedAtMs,
                         compacting = compacting,
                         hasPendingPrompt = hasPendingPrompt,
                     )
@@ -184,7 +206,7 @@ internal fun TabletopChatLayout(
                 val deckGlow = colors.accentFill.copy(alpha = if (colors.isDark) 0.09f else 0f)
                 Box(
                     Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .background(colors.surface)
                         .drawBehind {
                             if (deckGlow.alpha > 0f) {
@@ -204,29 +226,40 @@ internal fun TabletopChatLayout(
                 ) {
                     val hasChanges = diff != null && diff.unstagedFiles.isNotEmpty()
                     val showQuickStrip = !hasPendingPrompt && (working || plan != null || hasChanges)
-                    Column(
+                    BoxWithConstraints(
                         Modifier
                             .widthIn(max = TabletopDeckMaxWidth)
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .fillMaxWidth(),
                     ) {
-                        if (showQuickStrip) {
-                            TabletopQuickActions(
-                                working = working,
-                                ready = ready,
-                                onStop = onStop,
-                                plan = plan,
-                                onOpenPlan = onOpenPlan,
-                                diff = diff.takeIf { hasChanges },
-                                changesSelected = activeView == TabletopView.Changes,
-                                onOpenChanges = onOpenChanges,
-                            )
-                        }
-                        bannersAboveComposer()
-                        Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                            composer()
-                        }
+                        val compactDeck = maxHeight < TabletopQuickStripMinDeckHeight
+                        val showQuickActions = showQuickStrip && !compactDeck
+                        TabletopDeckLayout(
+                            modifier = Modifier.fillMaxWidth(),
+                            quickActions = {
+                                if (showQuickActions) {
+                                    TabletopQuickActions(
+                                        working = working,
+                                        ready = ready,
+                                        onStop = onStop,
+                                        plan = plan,
+                                        onOpenPlan = onOpenPlan,
+                                        diff = diff.takeIf { hasChanges },
+                                        changesSelected = activeView == TabletopView.Changes,
+                                        onOpenChanges = onOpenChanges,
+                                    )
+                                }
+                            },
+                            banners = {
+                                Column(
+                                    Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    content = bannersAboveComposer,
+                                )
+                            },
+                            composer = {
+                                composer(compactDeck && working)
+                            },
+                        )
                     }
                 }
             },
@@ -235,13 +268,18 @@ internal fun TabletopChatLayout(
 }
 
 /**
- * Splits available height into exact top / hinge / bottom slots using window-space hinge bounds,
- * clamping safely so neither half collapses on short viewports or off-center folds.
+ * Splits full window height into exact top / hinge / bottom slots anchored to window-space hinge bounds.
+ * When a tall IME leaves less than [TabletopMinHalfHeight] below the hinge, the top pane and physical
+ * hinge stay anchored while the bottom deck floats cleanly above the IME without changing composition slots.
  */
 @Composable
 private fun TabletopSplitLayout(
     hingeTopPx: Int,
     hingeHeightPx: Int,
+    imeInsets: WindowInsets,
+    topInsets: WindowInsets,
+    backdropColor: Color,
+    seamColor: Color,
     modifier: Modifier = Modifier,
     top: @Composable () -> Unit,
     hinge: @Composable () -> Unit,
@@ -251,7 +289,9 @@ private fun TabletopSplitLayout(
         content = {
             Box(Modifier.fillMaxSize()) { top() }
             Box(Modifier.fillMaxSize()) { hinge() }
-            Box(Modifier.fillMaxSize()) { bottom() }
+            Box(Modifier.fillMaxSize().background(backdropColor))
+            Box(Modifier.fillMaxWidth(), propagateMinConstraints = true) { bottom() }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(seamColor))
         },
         modifier = modifier,
     ) { measurables, constraints ->
@@ -264,16 +304,110 @@ private fun TabletopSplitLayout(
         val usablePx = (totalHeight - actualHingePx).coerceAtLeast(0)
         val minHalfPx = minOf(rawMinHalf, usablePx / 2)
         val topHeightPx = hingeTopPx.coerceIn(minHalfPx, (usablePx - minHalfPx).coerceAtLeast(minHalfPx))
+        val hingeBottomPx = topHeightPx + actualHingePx
         val bottomHeightPx = (usablePx - topHeightPx).coerceAtLeast(0)
+
+        val imeBottomPx = imeInsets.getBottom(this).coerceIn(0, totalHeight)
+        val topInsetPx = topInsets.getTop(this).coerceIn(0, totalHeight)
+        val aboveImePx = (totalHeight - imeBottomPx).coerceAtLeast(0)
+        val deckAboveImePx = aboveImePx - hingeBottomPx
+        val floatingAboveIme = imeBottomPx > 0 && deckAboveImePx < minHalfPx
 
         val topPlaceable = measurables[0].measure(Constraints.fixed(width, topHeightPx))
         val hingePlaceable = measurables[1].measure(Constraints.fixed(width, actualHingePx))
-        val bottomPlaceable = measurables[2].measure(Constraints.fixed(width, bottomHeightPx))
+        val backdropPlaceable = measurables[2].measure(Constraints.fixed(width, bottomHeightPx))
+        val bottomConstraints = if (floatingAboveIme) {
+            val maxOverlayHeight = (aboveImePx - topInsetPx).coerceAtLeast(0)
+            Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = maxOverlayHeight)
+        } else {
+            val dockedHeight = if (imeBottomPx > 0) deckAboveImePx.coerceAtLeast(0) else bottomHeightPx
+            Constraints.fixed(width, dockedHeight)
+        }
+        val bottomPlaceable = measurables[3].measure(bottomConstraints)
+        val seamPlaceable = if (floatingAboveIme) {
+            measurables[4].measure(Constraints.fixed(width, dividerPx))
+        } else {
+            measurables[4].measure(Constraints.fixed(0, 0))
+        }
 
         layout(width, totalHeight) {
             topPlaceable.placeRelative(0, 0)
             hingePlaceable.placeRelative(0, topHeightPx)
-            bottomPlaceable.placeRelative(0, topHeightPx + actualHingePx)
+            backdropPlaceable.placeRelative(0, hingeBottomPx)
+            val bottomY = if (floatingAboveIme) {
+                (aboveImePx - bottomPlaceable.height).coerceAtLeast(topInsetPx)
+            } else {
+                hingeBottomPx
+            }
+            bottomPlaceable.placeRelative(0, bottomY)
+            if (floatingAboveIme) {
+                seamPlaceable.placeRelative(0, bottomY)
+            }
+        }
+    }
+}
+
+/**
+ * Reserves usable height for [composer] before allocating space to [banners], so queued strips
+ * and suggestion menus never squeeze the composer or an active approval prompt off tight decks.
+ */
+@Composable
+private fun TabletopDeckLayout(
+    modifier: Modifier,
+    quickActions: @Composable () -> Unit,
+    banners: @Composable () -> Unit,
+    composer: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box(Modifier.fillMaxWidth()) { quickActions() }
+            Box(Modifier.fillMaxWidth()) { banners() }
+            Box(Modifier.fillMaxWidth()) { composer() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val hPadPx = (if (constraints.maxWidth < 600.dp.roundToPx()) 12.dp else 24.dp).roundToPx()
+        val vPadPx = 8.dp.roundToPx()
+        val gapPx = 8.dp.roundToPx()
+        val contentWidth = (constraints.maxWidth - 2 * hPadPx).coerceAtLeast(0)
+        val availableHeight = (constraints.maxHeight - 2 * vPadPx).coerceAtLeast(0)
+
+        val quickPlaceable = measurables[0].measure(
+            Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = availableHeight),
+        )
+        val hasQuick = quickPlaceable.height > 0
+        val quickGap = if (hasQuick) gapPx else 0
+        val belowQuick = (availableHeight - quickPlaceable.height - quickGap).coerceAtLeast(0)
+
+        val minComposerPx = minOf(belowQuick, TabletopMinComposerHeight.roundToPx())
+        val rawBannerBudget = (belowQuick - minComposerPx - gapPx).coerceAtLeast(0)
+        val bannerBudget = if (rawBannerBudget >= TabletopMinBannerHeight.roundToPx()) rawBannerBudget else 0
+        val bannerPlaceable = measurables[1].measure(
+            Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerBudget),
+        )
+        val showBanners = bannerBudget > 0 && bannerPlaceable.height > 0
+        val bannerH = if (showBanners) bannerPlaceable.height else 0
+        val bannerGap = if (showBanners) gapPx else 0
+
+        val composerBudget = (belowQuick - bannerH - bannerGap).coerceAtLeast(0)
+        val composerPlaceable = measurables[2].measure(
+            Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = composerBudget),
+        )
+
+        val totalHeight = (vPadPx * 2 + quickPlaceable.height + quickGap + bannerH + bannerGap + composerPlaceable.height)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        layout(constraints.maxWidth, totalHeight) {
+            var y = vPadPx
+            if (hasQuick) {
+                quickPlaceable.placeRelative(hPadPx, y)
+                y += quickPlaceable.height + gapPx
+            }
+            if (showBanners) {
+                bannerPlaceable.placeRelative(hPadPx, y)
+                y += bannerPlaceable.height + gapPx
+            }
+            composerPlaceable.placeRelative(hPadPx, y)
         }
     }
 }
@@ -296,11 +430,13 @@ private fun TabletopHinge(hingeHeightPx: Int) {
 private fun TabletopHeader(
     title: String?,
     subtitle: String?,
-    activeView: TabletopView?,
+    activeView: TabletopView,
     onSelectView: (TabletopView) -> Unit,
     onTitleClick: () -> Unit,
+    onMenuClick: () -> Unit,
     working: Boolean,
     workingState: String,
+    workingStartedAtMs: Long?,
     compacting: Boolean,
     hasPendingPrompt: Boolean,
 ) {
@@ -308,12 +444,13 @@ private fun TabletopHeader(
     val titleText = title ?: stringResource(R.string.chat_title_pending)
     val titleColor = if (title == null) colors.textTertiary else colors.textPrimary
     val detailsLabel = stringResource(R.string.session_details)
+    val menuLabel = stringResource(R.string.session_menu)
     val showStatus = working || compacting || hasPendingPrompt
     val onOpenSidebar = LocalSidebarToggle.current
 
     Column(Modifier.fillMaxWidth()) {
         TabletopHeaderRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     onOpenSidebar?.let { SidebarToggle(it) }
@@ -346,14 +483,34 @@ private fun TabletopHeader(
             switcher = {
                 TabletopViewSwitch(activeView = activeView, onSelectView = onSelectView)
             },
-            status = {
-                if (showStatus) {
-                    TabletopStatusBadge(
-                        working = working,
-                        workingState = workingState,
-                        compacting = compacting,
-                        hasPendingPrompt = hasPendingPrompt,
-                    )
+            trailing = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showStatus) {
+                        TabletopStatusBadge(
+                            working = working,
+                            workingState = workingState,
+                            workingStartedAtMs = workingStartedAtMs,
+                            compacting = compacting,
+                            hasPendingPrompt = hasPendingPrompt,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(role = Role.Button, onClickLabel = menuLabel, onClick = onMenuClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_ellipsis),
+                            contentDescription = menuLabel,
+                            modifier = Modifier.size(20.dp),
+                            colorFilter = ColorFilter.tint(colors.textSecondary),
+                        )
+                    }
                 }
             },
         )
@@ -362,21 +519,21 @@ private fun TabletopHeader(
 }
 
 /**
- * Keeps title, view switch, and status on one row at standard Fold sizes (matching Fold-C/Fold-D),
- * and wraps the switch onto a clean second row under large font scales so nothing clips or overlaps.
+ * Keeps title, view switch, and trailing status + menu on one row at standard Fold sizes (matching Fold-C/Fold-D),
+ * and wraps the switch onto a clean second row under narrow widths or large font scales so nothing clips or overlaps.
  */
 @Composable
 private fun TabletopHeaderRow(
     modifier: Modifier,
     title: @Composable () -> Unit,
     switcher: @Composable () -> Unit,
-    status: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
 ) {
     Layout(
         content = {
             Box { title() }
             Box { switcher() }
-            Box { status() }
+            Box { trailing() }
         },
         modifier = modifier,
     ) { measurables, constraints ->
@@ -384,38 +541,40 @@ private fun TabletopHeaderRow(
         val gapPx = 12.dp.roundToPx()
         val rowGapPx = 4.dp.roundToPx()
         val minTitlePx = (TabletopMinSingleRowTitle.toPx() * fontScale).roundToInt()
+        val minWrappedTitlePx = 64.dp.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
 
         val switchPlaceable = measurables[1].measure(loose)
-        val statusPlaceable = measurables[2].measure(loose)
-        val hasStatus = statusPlaceable.width > 0
-        val singleRowBudget = maxWidth - switchPlaceable.width - gapPx - (if (hasStatus) statusPlaceable.width + gapPx else 0)
+        val maxTrailingWidth = (maxWidth - minWrappedTitlePx - gapPx).coerceAtLeast(44.dp.roundToPx()).coerceAtMost(maxWidth)
+        val trailingPlaceable = measurables[2].measure(loose.copy(maxWidth = maxTrailingWidth))
+        val hasTrailing = trailingPlaceable.width > 0
+        val singleRowBudget = maxWidth - switchPlaceable.width - gapPx - (if (hasTrailing) trailingPlaceable.width + gapPx else 0)
 
         if (singleRowBudget >= minTitlePx) {
             val titlePlaceable = measurables[0].measure(loose.copy(maxWidth = singleRowBudget))
-            val height = maxOf(titlePlaceable.height, switchPlaceable.height, statusPlaceable.height)
+            val height = maxOf(titlePlaceable.height, switchPlaceable.height, trailingPlaceable.height)
             layout(maxWidth, height) {
                 titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
-                val statusX = maxWidth - statusPlaceable.width
-                val switchSpaceEnd = if (hasStatus) statusX - gapPx else maxWidth
+                val trailingX = maxWidth - trailingPlaceable.width
+                val switchSpaceEnd = if (hasTrailing) trailingX - gapPx else maxWidth
                 val centeredSwitchX = (maxWidth - switchPlaceable.width) / 2
                 val minSwitchX = titlePlaceable.width + gapPx
                 val maxSwitchX = (switchSpaceEnd - switchPlaceable.width).coerceAtLeast(minSwitchX)
                 val switchX = centeredSwitchX.coerceIn(minSwitchX, maxSwitchX)
                 switchPlaceable.placeRelative(switchX, (height - switchPlaceable.height) / 2)
-                if (hasStatus) {
-                    statusPlaceable.placeRelative(statusX, (height - statusPlaceable.height) / 2)
+                if (hasTrailing) {
+                    trailingPlaceable.placeRelative(trailingX, (height - trailingPlaceable.height) / 2)
                 }
             }
         } else {
-            val row1TitleBudget = (maxWidth - (if (hasStatus) statusPlaceable.width + gapPx else 0)).coerceAtLeast(0)
+            val row1TitleBudget = (maxWidth - (if (hasTrailing) trailingPlaceable.width + gapPx else 0)).coerceAtLeast(0)
             val titlePlaceable = measurables[0].measure(loose.copy(maxWidth = row1TitleBudget))
-            val row1Height = maxOf(titlePlaceable.height, statusPlaceable.height)
+            val row1Height = maxOf(titlePlaceable.height, trailingPlaceable.height)
             val totalHeight = row1Height + rowGapPx + switchPlaceable.height
             layout(maxWidth, totalHeight) {
                 titlePlaceable.placeRelative(0, (row1Height - titlePlaceable.height) / 2)
-                if (hasStatus) {
-                    statusPlaceable.placeRelative(maxWidth - statusPlaceable.width, (row1Height - statusPlaceable.height) / 2)
+                if (hasTrailing) {
+                    trailingPlaceable.placeRelative(maxWidth - trailingPlaceable.width, (row1Height - trailingPlaceable.height) / 2)
                 }
                 val switchX = ((maxWidth - switchPlaceable.width) / 2).coerceAtLeast(0)
                 switchPlaceable.placeRelative(switchX, row1Height + rowGapPx)
@@ -426,7 +585,7 @@ private fun TabletopHeaderRow(
 
 @Composable
 private fun TabletopViewSwitch(
-    activeView: TabletopView?,
+    activeView: TabletopView,
     onSelectView: (TabletopView) -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -434,6 +593,7 @@ private fun TabletopViewSwitch(
     val tabs = listOf(
         TabletopView.Chat to stringResource(R.string.tabletop_tab_chat),
         TabletopView.Changes to stringResource(R.string.panel_changes),
+        TabletopView.Files to stringResource(R.string.panel_files),
         TabletopView.Terminal to stringResource(R.string.panel_terminal),
     )
 
@@ -476,7 +636,7 @@ private fun TabletopViewSwitch(
                     modifier = Modifier
                         .heightIn(min = 30.dp)
                         .background(if (selected) colors.selected else Color.Transparent, SwitchInnerShape)
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
@@ -498,18 +658,23 @@ private fun TabletopViewSwitch(
 private fun TabletopStatusBadge(
     working: Boolean,
     workingState: String,
+    workingStartedAtMs: Long?,
     compacting: Boolean,
     hasPendingPrompt: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FactoryTheme.colors
     val animate = LocalAnimate.current
+    val clock = LocalTabletopClock.current
     val ticking = working && !compacting && !hasPendingPrompt && workingState != "waiting_for_tool_confirmation"
-    val start = remember(ticking) { if (ticking) System.currentTimeMillis() else 0L }
-    var elapsed by remember(ticking) { mutableLongStateOf(0L) }
+    val start = workingStartedAtMs ?: remember(ticking) { if (ticking) clock() else 0L }
+    var elapsed by remember(ticking, start) {
+        mutableLongStateOf(if (ticking && start > 0L) (clock() - start).coerceAtLeast(0L) else 0L)
+    }
     if (ticking && animate) {
-        LaunchedEffect(ticking) {
+        LaunchedEffect(ticking, start) {
             while (true) {
-                elapsed = System.currentTimeMillis() - start
+                elapsed = (clock() - start).coerceAtLeast(0L)
                 delay(1_000)
             }
         }
@@ -525,6 +690,7 @@ private fun TabletopStatusBadge(
         base
     }
     Row(
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -551,16 +717,10 @@ private fun TabletopQuickActions(
     onOpenChanges: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    Row(
+    TabletopQuickActionsLayout(
+        hasPlan = plan != null,
         modifier = Modifier.fillMaxWidth().testTag(TABLETOP_ACTIONS_TAG),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        stop = {
             if (working) {
                 val stopLabel = stringResource(R.string.chat_stop)
                 Row(
@@ -584,13 +744,14 @@ private fun TabletopQuickActions(
                     )
                 }
             }
+        },
+        plan = {
             if (plan != null) {
                 val done = plan.count { it.done }
                 val step = currentStep(plan)
                 val openPlanLabel = stringResource(R.string.tabletop_plan_open)
                 Row(
                     modifier = Modifier
-                        .weight(1f, fill = false)
                         .heightIn(min = 44.dp)
                         .background(colors.surfaceRaised, QuickChipShape)
                         .border(1.dp, colors.borderInner, QuickChipShape)
@@ -615,31 +776,126 @@ private fun TabletopQuickActions(
                     )
                 }
             }
+        },
+        changes = {
+            if (diff != null) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .background(if (changesSelected) colors.selected else colors.surfaceRaised, QuickChipShape)
+                        .border(1.dp, if (changesSelected) colors.borderStrong else colors.borderInner, QuickChipShape)
+                        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.panel_review_changes), onClick = onOpenChanges)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag(TABLETOP_CHANGES_TAG),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.panel_changes),
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BasicText(
+                        text = diffStat(diff.unstagedTotalAdditions, diff.unstagedTotalDeletions),
+                        style = FactoryTheme.type.mono,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        },
+    )
+}
+
+/**
+ * Keeps Stop and Plan on the left and Changes flush-right on one row when they fit comfortably,
+ * and wraps chips onto clean rows on narrow widths or large font scales so none clip or overlap.
+ */
+@Composable
+private fun TabletopQuickActionsLayout(
+    hasPlan: Boolean,
+    modifier: Modifier,
+    stop: @Composable () -> Unit,
+    plan: @Composable () -> Unit,
+    changes: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box { stop() }
+            Box { plan() }
+            Box { changes() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val gapPx = 8.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+
+        val stopP = measurables[0].measure(loose)
+        val changesP = measurables[2].measure(loose)
+        val hasStop = stopP.width > 0
+        val hasChanges = changesP.width > 0
+
+        val minPlanSingleRowPx = (TabletopMinSingleRowPlan.toPx() * fontScale).roundToInt().coerceAtMost(maxWidth)
+        val singleRowPlanBudget = maxWidth - (if (hasStop) stopP.width + gapPx else 0) - (if (hasChanges) changesP.width + gapPx else 0)
+        val fitsSingleRow = if (hasPlan) {
+            singleRowPlanBudget >= minPlanSingleRowPx
+        } else {
+            stopP.width + (if (hasStop && hasChanges) gapPx else 0) + changesP.width <= maxWidth
         }
-        if (diff != null) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 44.dp)
-                    .background(if (changesSelected) colors.selected else colors.surfaceRaised, QuickChipShape)
-                    .border(1.dp, if (changesSelected) colors.borderStrong else colors.borderInner, QuickChipShape)
-                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.panel_review_changes), onClick = onOpenChanges)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .testTag(TABLETOP_CHANGES_TAG),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText(
-                    text = stringResource(R.string.panel_changes),
-                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                BasicText(
-                    text = diffStat(diff.unstagedTotalAdditions, diff.unstagedTotalDeletions),
-                    style = FactoryTheme.type.mono,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+
+        if (fitsSingleRow) {
+            val planP = measurables[1].measure(loose.copy(maxWidth = singleRowPlanBudget.coerceAtLeast(0)))
+            val height = maxOf(stopP.height, planP.height, changesP.height)
+            layout(maxWidth, height) {
+                var x = 0
+                if (hasStop) {
+                    stopP.placeRelative(x, (height - stopP.height) / 2)
+                    x += stopP.width + gapPx
+                }
+                if (planP.width > 0) {
+                    planP.placeRelative(x, (height - planP.height) / 2)
+                }
+                if (hasChanges) {
+                    changesP.placeRelative(maxWidth - changesP.width, (height - changesP.height) / 2)
+                }
+            }
+        } else {
+            val row1PlanBudget = maxWidth - (if (hasStop) stopP.width + gapPx else 0)
+            val planMaxWidth = if (hasPlan && row1PlanBudget >= minPlanSingleRowPx) row1PlanBudget else maxWidth
+            val planP = measurables[1].measure(loose.copy(maxWidth = planMaxWidth.coerceAtLeast(0)))
+            val items = listOf(stopP, planP, changesP).filter { it.width > 0 }
+            val rows = mutableListOf<MutableList<Placeable>>()
+            var currentRow = mutableListOf<Placeable>()
+            var rowWidth = 0
+            for (item in items) {
+                val needed = if (currentRow.isEmpty()) item.width else gapPx + item.width
+                if (currentRow.isNotEmpty() && rowWidth + needed > maxWidth) {
+                    rows += currentRow
+                    currentRow = mutableListOf(item)
+                    rowWidth = item.width
+                } else {
+                    currentRow += item
+                    rowWidth += needed
+                }
+            }
+            if (currentRow.isNotEmpty()) rows += currentRow
+
+            val rowHeights = rows.map { row -> row.maxOf { it.height } }
+            val totalHeight = rowHeights.sum() + gapPx * (rows.size - 1).coerceAtLeast(0)
+            layout(maxWidth, totalHeight) {
+                var y = 0
+                rows.forEachIndexed { index, row ->
+                    val rowH = rowHeights[index]
+                    var x = 0
+                    row.forEach { placeable ->
+                        placeable.placeRelative(x, y + (rowH - placeable.height) / 2)
+                        x += placeable.width + gapPx
+                    }
+                    y += rowH + gapPx
+                }
             }
         }
     }
