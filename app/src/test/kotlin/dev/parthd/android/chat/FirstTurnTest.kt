@@ -3814,6 +3814,158 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aPostAddUnknownTurnTimesOutUnderPersistentLoadErrorsAndRetriesInChatScreenWithoutDuplicating(): Unit = runBlocking {
+        val holdAdd = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 150.milliseconds,
+        )
+        try {
+            assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+            dropping.awaitCalls("daemon.add_user_message", 1)
+            val addParams = dropping.calls.single { it.first == "daemon.add_user_message" }.second
+            val sessionId = addParams.getValue("sessionId").jsonPrimitive.content
+            val attempt = addParams.getValue("messageId").jsonPrimitive.content
+
+            connections.value = emptyMap()
+            firstConn.connection.close()
+            holdAdd.countDown()
+
+            val enteredUnknown = live.turns.await { turns ->
+                val phase = turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown
+                phase != null && !phase.resume && phase.created && phase.error == null
+            }.single()
+            assertEquals(attempt, enteredUnknown.attempt)
+
+            val failing = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
+            val failingConn = daemons.connect(failing)
+            connections.value = mapOf("box" to failingConn)
+            failing.awaitCalls("daemon.load_session", 1)
+
+            val timedOut = withTimeoutOrNull(2_000) {
+                live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+            }
+            val phase = timedOut?.singleOrNull()?.phase as? FirstTurnPhase.Unknown
+            assertEquals(
+                "post-add Unknown turn must time out after connected loadTimeout under persistent load_session errors",
+                FirstTurnPhase.Unknown(sessionId, created = true, resume = false, error = ChatSessions.START_CHECK_TIMEOUT),
+                phase,
+            )
+            assertEquals(0, failing.count("daemon.initialize_session"))
+            assertEquals(0, failing.count("daemon.add_user_message"))
+
+            val deliveredTranscript = """[{"id":"$attempt","role":"user","content":[{"type":"text","text":"$PROMPT"}]}]"""
+            val recovered = ScriptedDaemon(deliveredTranscript)
+            connections.value = mapOf("box" to daemons.connect(recovered))
+            val chat = live.open("box", sessionId)
+            JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+            compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitUntil(2_000) {
+                compose.onAllNodesWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Retry").assertIsDisplayed()
+            compose.onNodeWithText("Discard").assertIsDisplayed()
+
+            compose.onNodeWithText("Retry").performClick()
+            compose.waitForIdle()
+
+            assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+            assertEquals("retrying timed-out post-add Unknown must not create a new session", 0, recovered.count("daemon.initialize_session"))
+            assertEquals("retrying timed-out post-add Unknown must not resend the message", 0, recovered.count("daemon.add_user_message"))
+            live.close("box", sessionId)
+        } finally {
+            holdAdd.countDown()
+        }
+    }
+
+    @Test
+    fun aPostAddUnknownRetryOnNotFoundSettlesToRefusedWithoutAutoResending(): Unit = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Unknown("s1", created = true, resume = false))))
+        val failing = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
+        connections.value = mapOf("box" to daemons.connect(failing))
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 150.milliseconds,
+        )
+        showNewSession(live)
+        failing.awaitCalls("daemon.load_session", 1)
+
+        val timedOut = withTimeoutOrNull(2_000) {
+            live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+        }
+        assertEquals(
+            FirstTurnPhase.Unknown("s1", created = true, resume = false, error = ChatSessions.START_CHECK_TIMEOUT),
+            timedOut?.singleOrNull()?.phase,
+        )
+        compose.waitUntil(2_000) {
+            compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(ChatSessions.START_CHECK_TIMEOUT, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").assertIsDisplayed()
+
+        val empty = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(empty))
+        compose.onNodeWithText("Retry").performClick()
+        compose.waitForIdle()
+
+        val settled = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }.single()
+        assertEquals(FirstTurnPhase.Refused("s1", ChatSessions.NOT_SENT), settled.phase)
+        assertEquals(0, empty.count("daemon.initialize_session"))
+        assertEquals(0, empty.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aPostAddUnknownOfflineTimeDoesNotSpendConnectedBudget(): Unit = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Unknown("s1", created = true, resume = false))))
+        val failing = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
+        val flakyConn = daemons.connect(failing)
+        connections.value = mapOf("box" to flakyConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 500.milliseconds,
+            loadTimeout = 250.milliseconds,
+        )
+        failing.awaitCalls("daemon.load_session", 1)
+        delay(30)
+        connections.value = emptyMap()
+        flakyConn.connection.close()
+
+        val timedOutWhileOffline = withTimeoutOrNull(450) {
+            live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+        }
+        assertNull("offline time must not spend the post-add check budget", timedOutWhileOffline)
+
+        val deliveredTranscript = """[{"id":"a1","role":"user","content":[{"type":"text","text":"$PROMPT"}]}]"""
+        val recovered = ScriptedDaemon(deliveredTranscript)
+        connections.value = mapOf("box" to daemons.connect(recovered))
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+        assertEquals(0, recovered.count("daemon.initialize_session"))
+        assertEquals(0, recovered.count("daemon.add_user_message"))
+    }
+
+    @Test
     fun aReconnectLoadOverlappingReplacementTimeoutPreservesUnverifiedNotice(): Unit = runBlocking {
         val heldSend = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
