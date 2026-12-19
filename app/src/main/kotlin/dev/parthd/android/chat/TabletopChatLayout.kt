@@ -61,7 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.FoldPosture
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
+import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -80,10 +82,11 @@ internal const val TABLETOP_CHANGES_TAG = "tabletop changes"
 /** The active surface in the top half of a tabletop chat (Fold-C and Fold-D). */
 internal enum class TabletopView { Chat, Changes, Terminal }
 
-internal fun tabletopViewFor(openTab: PanelTab?): TabletopView = when (openTab) {
+internal fun tabletopViewFor(openTab: PanelTab?): TabletopView? = when (openTab) {
+    null -> TabletopView.Chat
     PanelTab.Changes -> TabletopView.Changes
     PanelTab.Terminal -> TabletopView.Terminal
-    else -> TabletopView.Chat
+    PanelTab.Files -> null
 }
 
 private val TabletopDeckMaxWidth = 680.dp
@@ -104,7 +107,7 @@ internal fun TabletopChatLayout(
     posture: FoldPosture.Tabletop,
     title: String?,
     subtitle: String?,
-    activeView: TabletopView,
+    activeView: TabletopView?,
     onSelectView: (TabletopView) -> Unit,
     onTitleClick: () -> Unit,
     working: Boolean,
@@ -292,7 +295,7 @@ private fun TabletopHinge(hingeHeightPx: Int) {
 private fun TabletopHeader(
     title: String?,
     subtitle: String?,
-    activeView: TabletopView,
+    activeView: TabletopView?,
     onSelectView: (TabletopView) -> Unit,
     onTitleClick: () -> Unit,
     working: Boolean,
@@ -305,33 +308,37 @@ private fun TabletopHeader(
     val titleColor = if (title == null) colors.textTertiary else colors.textPrimary
     val detailsLabel = stringResource(R.string.session_details)
     val showStatus = working || compacting || hasPendingPrompt
+    val onOpenSidebar = LocalSidebarToggle.current
 
     Column(Modifier.fillMaxWidth()) {
         TabletopHeaderRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             title = {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .clickable(role = Role.Button, onClickLabel = detailsLabel, onClick = onTitleClick),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        text = titleText,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = FactoryTheme.type.ui.copy(color = titleColor, fontWeight = FontWeight.Medium),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    onOpenSidebar?.let { SidebarToggle(it) }
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clickable(role = Role.Button, onClickLabel = detailsLabel, onClick = onTitleClick),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         BasicText(
-                            text = subtitle,
+                            text = titleText,
                             modifier = Modifier.weight(1f, fill = false),
-                            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                            style = FactoryTheme.type.ui.copy(color = titleColor, fontWeight = FontWeight.Medium),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (subtitle != null) {
+                            BasicText(
+                                text = subtitle,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             },
@@ -418,7 +425,7 @@ private fun TabletopHeaderRow(
 
 @Composable
 private fun TabletopViewSwitch(
-    activeView: TabletopView,
+    activeView: TabletopView?,
     onSelectView: (TabletopView) -> Unit,
 ) {
     val colors = FactoryTheme.colors

@@ -23,6 +23,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.TABLETOP_CHANGES_TAG
+import dev.parthd.android.chat.TABLETOP_HINGE_TAG
 import dev.parthd.android.chat.TABLETOP_PLAN_TAG
 import dev.parthd.android.chat.TABLETOP_STOP_TAG
 import dev.parthd.android.chat.TABLETOP_SWITCH_TAG
@@ -125,21 +126,34 @@ class TabletopLayoutGauntletTest {
             },
         ) {
             compose.waitUntil(5_000) { compose.onAllNodesWithTag(TABLETOP_CHANGES_TAG).fetchSemanticsNodes().isNotEmpty() }
+            val hingeTop = with(compose.density) { compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot.top.toDp() }
             val title = control("Tabletop title", compose.onNodeWithText("Fix queued discard on Stop"), minWidth = 40.dp, minHeight = 16.dp)
             val chatTab = control("Chat tab", compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
             val changesTab = control("Changes tab", compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
             val terminalTab = control("Terminal tab", compose.onNode(hasText("Terminal") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))), minWidth = 44.dp, minHeight = 44.dp)
             val status = control("Working status", compose.onNodeWithText("Working", substring = true), minWidth = 40.dp, minHeight = 14.dp)
             assertNoRowOverlap(title, chatTab, changesTab, terminalTab, status)
+            listOf(title, chatTab, changesTab, terminalTab, status).forEach { headerControl ->
+                check(headerControl.bounds.bottom <= hingeTop + 1.dp) {
+                    "${headerControl.label} crosses below hinge in ${profile.name}"
+                }
+            }
+            if (profile.name == "fold-portrait-673x841-font2x") {
+                check(chatTab.bounds.top >= title.bounds.bottom - 1.dp) {
+                    "Expected wrapped switch below title row in ${profile.name}"
+                }
+            }
 
             val stopChip = control("Stop chip", compose.onNodeWithTag(TABLETOP_STOP_TAG), minWidth = 44.dp, minHeight = 44.dp)
             val planChip = control("Plan chip", compose.onNodeWithTag(TABLETOP_PLAN_TAG), minWidth = 44.dp, minHeight = 44.dp)
             val changesChip = control("Changes chip", compose.onNodeWithTag(TABLETOP_CHANGES_TAG), minWidth = 44.dp, minHeight = 44.dp)
             assertNoRowOverlap(stopChip, planChip, changesChip)
+            assertNoRowOverlap(title, chatTab, status, stopChip, planChip, changesChip)
 
             val attach = control("Attach button", compose.onNode(hasContentDescription("Attach file")), minWidth = 36.dp, minHeight = 36.dp)
             val send = control("Send button", compose.onNode(hasContentDescription("Send")), minWidth = 36.dp, minHeight = 36.dp)
             assertNoRowOverlap(attach, send)
+            assertNoRowOverlap(stopChip, planChip, changesChip, attach, send)
         }
     }
 

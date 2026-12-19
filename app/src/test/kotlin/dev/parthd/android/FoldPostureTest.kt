@@ -1,15 +1,23 @@
 package dev.parthd.android
 
 import android.graphics.Rect
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w841dp-h673dp-xxhdpi")
 class FoldPostureTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun emptyLayoutInfoIsFlat() {
@@ -112,6 +120,32 @@ class FoldPostureTest {
             FoldPosture.Tabletop(hingeTopPx = 660, hingeBottomPx = 686),
             tabletopPostureOf((listOf(vertical, horizontal)), windowHeightPx = 1346),
         )
+    }
+
+    @Test
+    fun rememberFoldPostureCollectsWindowInfoTrackerAndReactsToLiveFeatures() {
+        val features = MutableStateFlow<List<DisplayFeature>>(emptyList())
+        var defaultPosture: FoldPosture? = null
+        var livePosture: FoldPosture? = null
+        var containerHeightPx = 0
+
+        compose.setContent {
+            containerHeightPx = LocalWindowInfo.current.containerSize.height
+            defaultPosture = rememberFoldPosture(compose.activity)
+            livePosture = rememberFoldPosture(compose.activity, displayFeatures = { features })
+        }
+        compose.waitForIdle()
+
+        assertEquals(FoldPosture.Flat, defaultPosture)
+        assertEquals(FoldPosture.Flat, livePosture)
+        val hingeY = containerHeightPx / 2
+        features.value = listOf(fakeFold(Rect(0, hingeY, 1000, hingeY + 20)))
+        compose.waitForIdle()
+        assertEquals(FoldPosture.Tabletop(hingeTopPx = hingeY, hingeBottomPx = hingeY + 20), livePosture)
+
+        features.value = listOf(fakeFold(Rect(0, hingeY, 1000, hingeY), state = FoldingFeature.State.FLAT))
+        compose.waitForIdle()
+        assertEquals(FoldPosture.Flat, livePosture)
     }
 
     private fun fakeFold(

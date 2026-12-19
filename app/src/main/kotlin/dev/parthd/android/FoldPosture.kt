@@ -11,6 +11,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 /** The fold posture of the current window. Defaults to [Flat] on non-foldables and in tests. */
 @Immutable
@@ -50,9 +52,14 @@ internal fun tabletopPostureOf(displayFeatures: List<DisplayFeature>, windowHeig
 
 /** Collects [WindowInfoTracker.windowLayoutInfo] for [activity] and maps it to [FoldPosture]. */
 @Composable
-internal fun rememberFoldPosture(activity: Activity): FoldPosture {
+internal fun rememberFoldPosture(
+    activity: Activity,
+    displayFeatures: (Activity) -> Flow<List<DisplayFeature>> = { act ->
+        WindowInfoTracker.getOrCreate(act).windowLayoutInfo(act).map { it.displayFeatures }
+    },
+): FoldPosture {
     val windowHeightPx = LocalWindowInfo.current.containerSize.height
-    val layoutInfoFlow = remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }
-    val layoutInfo by layoutInfoFlow.collectAsStateWithLifecycle(initialValue = null)
-    return tabletopPostureOf(layoutInfo?.displayFeatures.orEmpty(), windowHeightPx)
+    val featuresFlow = remember(activity, displayFeatures) { displayFeatures(activity) }
+    val features by featuresFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    return tabletopPostureOf(features, windowHeightPx)
 }

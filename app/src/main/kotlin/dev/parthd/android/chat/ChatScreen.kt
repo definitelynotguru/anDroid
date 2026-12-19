@@ -460,7 +460,7 @@ private fun ChatScreenBody(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
     val changesVisible = panel.shown == PanelTab.Changes
-    val filesVisible = tabletop == null && panel.shown == PanelTab.Files
+    val filesVisible = panel.shown == PanelTab.Files
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
     // Keying Changes separately from posture avoids re-fetching a full diff on fold/unfold.
     LifecycleStartEffect(changesVisible) {
@@ -811,8 +811,8 @@ private fun ChatScreenBody(
         LaunchedEffect(covered) { if (covered && chatFocused) focusManager.clearFocus() }
         if (tabletop != null) {
             val activeView = tabletopViewFor(openTab)
-            DisposableEffect(activeView) {
-                if (activeView == TabletopView.Chat) panelFocused = false
+            DisposableEffect(openTab) {
+                if (openTab == null) panelFocused = false
                 onDispose { panelFocused = false }
             }
             TabletopChatLayout(
@@ -842,18 +842,15 @@ private fun ChatScreenBody(
                     panel.open(PanelTab.Changes)
                 },
                 covered = covered,
-                onTopPaneFocusChanged = { focused -> panelFocused = activeView != TabletopView.Chat && focused },
+                onTopPaneFocusChanged = { focused -> panelFocused = openTab != null && focused },
                 onDeckFocusChanged = { chatFocused = it },
                 statusBanner = { StatusBanner(status, onRetry = controller::retry) },
                 topContent = {
-                    when (activeView) {
-                        TabletopView.Chat -> renderTranscript()
-                        TabletopView.Changes -> CompositionLocalProvider(
+                    when (openTab) {
+                        null -> renderTranscript()
+                        PanelTab.Changes, PanelTab.Terminal, PanelTab.Files -> CompositionLocalProvider(
                             LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
-                        ) { renderPane(PanelTab.Changes) }
-                        TabletopView.Terminal -> CompositionLocalProvider(
-                            LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
-                        ) { renderPane(PanelTab.Terminal) }
+                        ) { renderPane(openTab) }
                     }
                 },
                 bannersAboveComposer = renderBannersAboveComposer,
@@ -1035,6 +1032,9 @@ private fun ChatScreenBody(
             }
         }
         BottomSheet(shownSheet == ChatSheet.Context, onDismiss = { if (activeSheet == ChatSheet.Context) activeSheet = null }) { ContextSheet(contextUsage) }
+        LaunchedEffect(activeSheet, activePlan) {
+            if (activeSheet == ChatSheet.Plan && activePlan == null) activeSheet = null
+        }
         BottomSheet(shownSheet == ChatSheet.Plan && activePlan != null, onDismiss = { if (activeSheet == ChatSheet.Plan) activeSheet = null }) {
             activePlan?.let { plan ->
                 val done = plan.count { it.done }

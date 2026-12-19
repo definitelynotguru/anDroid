@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -257,12 +258,30 @@ class TabletopChatTest {
         compose.waitForIdle()
         compose.onNodeWithText("Trace stop flow").assertIsDisplayed()
         compose.onNodeWithText("Update SPEC").assertIsDisplayed()
-        // Tabletop controls underneath are hidden from TalkBack while the sheet covers them.
+        // Tabletop root is marked HideFromAccessibility while the sheet covers it.
         assertEquals(0, compose.onAllNodesWithTag(TABLETOP_TOP_PANE_TAG).fetchSemanticsNodes().size)
+        assertTrue(compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HideFromAccessibility)).fetchSemanticsNodes().isNotEmpty())
 
-        // Back dismisses the Plan sheet and restores tabletop semantics.
+        // Back dismisses the Plan sheet and clears HideFromAccessibility.
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
+        compose.onNodeWithTag(TABLETOP_TOP_PANE_TAG).assertIsDisplayed()
+        assertTrue(compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HideFromAccessibility)).fetchSemanticsNodes().isEmpty())
+
+        // Reopen Plan sheet, complete all steps and end the turn -> activeSheet clears so a later turn does not reopen the sheet.
+        compose.onNodeWithTag(TABLETOP_PLAN_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Trace stop flow").assertIsDisplayed()
+        daemon.notify("""{"type":"create_message","message":{"id":"a2","role":"assistant","content":[{"type":"tool_use","id":"todo-2","name":"TodoWrite","input":{"todos":"1. [completed] Trace stop flow\n2. [completed] Run the chat tests\n3. [completed] Update SPEC"}}]}}""")
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        runBlocking { chat.state.await { !it.working && it.plan?.all { s -> s.done } == true } }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Trace stop flow").fetchSemanticsNodes().size)
+
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"executing_tool"}""")
+        runBlocking { chat.state.await { it.working } }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Trace stop flow").fetchSemanticsNodes().size)
         compose.onNodeWithTag(TABLETOP_TOP_PANE_TAG).assertIsDisplayed()
     }
 
@@ -347,10 +366,11 @@ class TabletopChatTest {
     }
 
     @Test
-    fun foldingWithFilesShownRestoresFilesOnUnfoldAndBackClosesPanelFirst() {
+    fun foldingWithFilesShownKeepsEditorReachablePreservesUnsavedDraftAndBackClosesEditorThenPanel() {
         val (_, chat) = openChat(
             extraAnswers = mapOf(
                 "daemon.list_files" to """{"files":["README.md"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"content":"hello\n","byteLength":6,"encoding":"utf8","fingerprint":"fp-1","isBinary":false}""",
             ),
         )
         var posture by mutableStateOf<FoldPosture>(FoldPosture.Flat)
@@ -369,30 +389,48 @@ class TabletopChatTest {
         }
         compose.waitForIdle()
 
-        // Open Files panel in Flat posture.
+        // Open Files panel, open README.md, enter Edit mode, and type unsaved text.
         compose.onNodeWithContentDescription("Show panel").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Files").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("README.md").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("README.md").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Edit").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Edit").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag(PANEL_TAG))).performTextInput("unsaved ")
+        compose.waitForIdle()
 
-        // Fold to Tabletop: Files maps to Chat in the top switch.
+        // Fold to Tabletop: Files editor stays reachable in the top half with unsaved text & enabled Save.
         posture = FoldPosture.Tabletop(1, 1)
         compose.waitForIdle()
-        compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
+        compose.onNode(hasText("unsaved ", substring = true) and hasAnyAncestor(hasTestTag(TABLETOP_TOP_PANE_TAG))).assertIsDisplayed()
+        compose.onNode(hasText("Save") and hasAnyAncestor(hasTestTag(TABLETOP_TOP_PANE_TAG))).assertIsDisplayed().assertIsEnabled()
 
-        // Unfold back to Flat: PANEL_TAG and the Files tab come back intact.
+        // Unfold back to Flat: PANEL_TAG and the Files editor draft stay intact with Save enabled.
         posture = FoldPosture.Flat
         compose.waitForIdle()
         compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
-        compose.onNode(hasText("Files") and hasAnyAncestor(hasTestTag(PANEL_TAG))).assertIsDisplayed()
+        compose.onNode(hasText("unsaved ", substring = true) and hasAnyAncestor(hasTestTag(PANEL_TAG))).assertIsDisplayed()
+        compose.onNode(hasText("Save") and hasAnyAncestor(hasTestTag(PANEL_TAG))).assertIsDisplayed().assertIsEnabled()
 
-        // Fold again with Files shown: one Back closes the panel without leaving the session.
+        // Fold again: Back prompts to save/discard editor changes; Discard closes the editor, then Back closes the file viewer and panel without leaving the session.
         posture = FoldPosture.Tabletop(1, 1)
         compose.waitForIdle()
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
         assertEquals(0, leftSession)
+
+        // Back in file viewer returns to the Files tree, then Back closes the Files panel to Chat.
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(0, leftSession)
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(0, leftSession)
+        compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
 
         // Unfolding now confirms the panel was closed rather than stranded open.
         posture = FoldPosture.Flat
@@ -401,8 +439,9 @@ class TabletopChatTest {
     }
 
     @Test
-    fun foldingWithChangesShownDoesNotRefetchFullGitDiff() {
-        val (daemon, chat) = openChat()
+    fun foldingWithChangesShownPreservesScopeErrorAndDoesNotRefetchFullGitDiff() {
+        val diffWithCommitted = """{"success":true,"data":{"diff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/ChatController.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9,"committedFiles":[{"path":"app/FoldPosture.kt","additions":12,"deletions":0,"status":"added"}],"committedTotalAdditions":12,"committedTotalDeletions":0}}"""
+        val (daemon, chat) = openChat(gitDiff = diffWithCommitted)
         var posture by mutableStateOf<FoldPosture>(FoldPosture.Flat)
 
         compose.setContent {
@@ -428,16 +467,66 @@ class TabletopChatTest {
         }
         compose.waitUntil(5_000) { fullDiffCalls() == 1 }
 
-        // Fold to Tabletop and unfold back to Flat: Changes stays active with no extra full diff fetch.
+        // Pick Committed scope and trigger a failing refresh so an error banner with Retry shows.
+        compose.onNodeWithText("1 Uncommitted Change").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Committed", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("1 Committed Change").assertIsDisplayed()
+
+        daemon.failing = setOf("daemon.get_git_diff")
+        chat.changes.refresh(manual = true)
+        compose.waitUntil(5_000) { chat.changes.state.value.error != null }
+        compose.waitForIdle()
+        val callsBeforeFold = fullDiffCalls()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+
+        // Fold to Tabletop and unfold back to Flat: scope, error banner, and fetch count all stay intact.
         posture = FoldPosture.Tabletop(1, 1)
         compose.waitForIdle()
         compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
-        assertEquals(1, fullDiffCalls())
+        compose.onNodeWithText("1 Committed Change").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        assertEquals(callsBeforeFold, fullDiffCalls())
 
         posture = FoldPosture.Flat
         compose.waitForIdle()
         compose.onNodeWithTag(PANEL_TAG).assertIsDisplayed()
-        assertEquals(1, fullDiffCalls())
+        compose.onNodeWithText("1 Committed Change").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        assertEquals(callsBeforeFold, fullDiffCalls())
+    }
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp-xxhdpi")
+    fun mediumTabletopKeepsSidebarDrawerToggleReachable() {
+        val (_, chat) = openChat()
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 420.dp.roundToPx() }
+            val router = androidx.compose.runtime.remember {
+                NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Fix queued discard on Stop")))))
+            }
+            val sidebarState = androidx.compose.runtime.remember { SidebarState() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(673.dp, 841.dp)) {
+                        AdaptiveNav(
+                            router = router,
+                            sidebarState = sidebarState,
+                            sidebar = { BasicText("Drawer Sidebar") },
+                            home = { BasicText("Home") },
+                            screen = { ChatScreen(chat, "Fix queued discard on Stop", onBack = {}) },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // On Medium (non-docked) tabletop, the sidebar toggle stays visible and opens the drawer.
+        compose.onNodeWithContentDescription("Toggle sidebar").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Drawer Sidebar").assertIsDisplayed()
     }
 
     @Test
