@@ -609,6 +609,60 @@ class SessionSearchTest {
         assertEquals(visibleTitle, afterRetry)
     }
 
+    @Test
+    fun daemonAndHostedHitsNeverFabricateMatchCount() = runBlocking {
+        val cappedHits = (1..SessionSearch.LIMIT_HITS_PER_SESSION).joinToString(",") { i ->
+            """{"docId":"d$i","kind":"message_text","messageRole":"user","snippets":["hit <mark>token</mark> $i"]}"""
+        }
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                SEARCH to """{"query":"token","sessions":[""" +
+                    """{"sessionId":"tool-only","title":"Tool only","updatedAt":4000,"hits":[""" +
+                    """{"docId":"t1","kind":"tool_use","messageRole":"assistant","snippets":["tool token call"]},""" +
+                    """{"docId":"t2","kind":"tool_result","messageRole":"user","snippets":["raw token output"]}""" +
+                    """]},""" +
+                    """{"sessionId":"spoken","title":"Spoken hits","updatedAt":3000,"hits":[""" +
+                    """{"docId":"s1","kind":"message_text","messageRole":"user","snippets":["  ","first <mark>token</mark>","second <mark>token</mark>"]},""" +
+                    """{"docId":"s2","kind":"tool_use","messageRole":"assistant","snippets":["ignored tool hit"]}""" +
+                    """]},""" +
+                    """{"sessionId":"capped","title":"Many hits","updatedAt":2000,"hits":[$cappedHits]}""" +
+                    """]}""",
+            ),
+        )
+        val search = search("cachyos" to daemon)
+        search.search("token")
+        val matches = search.done { it.matches.size == 3 }.matches.associateBy { it.sessionId }
+        val requestParams = daemon.calls.first { it.first == SEARCH }.second
+        assertEquals(SessionSearch.LIMIT_HITS_PER_SESSION, requestParams["limitHitsPerSession"]?.jsonPrimitive?.content?.toInt())
+        assertEquals(null, matches.getValue("tool-only").matchCount)
+        assertEquals(null, matches.getValue("tool-only").snippet)
+        assertEquals(null, matches.getValue("spoken").matchCount)
+        assertEquals("first token", matches.getValue("spoken").snippet?.text)
+        assertEquals(null, matches.getValue("capped").matchCount)
+
+        val hosted = object : HostedSessionSearch {
+            override suspend fun search(query: String, limit: Int): SearchSessionsResult = SearchSessionsResult(
+                query = query,
+                sessions = listOf(
+                    SessionSearchResult(
+                        sessionId = "cloud-1",
+                        title = "Hosted",
+                        updatedAt = 5000.0,
+                        hits = listOf(dev.parthd.protocol.SessionSearchHit("h1", "message_text", messageRole = "user", snippets = listOf("a <mark>token</mark>"))),
+                    ),
+                ),
+            )
+
+            override suspend fun hostOf(sessionId: String): SessionHost = SessionHost(computerId = "cloud-box")
+        }
+        val cloudMachine = Machine("cloud-box", "Cloud", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY)
+        val cloudSearch = SessionSearch(scope = scope, connections = MutableStateFlow(emptyMap()), machines = MutableStateFlow(listOf(cloudMachine)), hosted = hosted)
+        cloudSearch.search("token")
+        val cloudMatch = cloudSearch.done { it.matches.size == 1 }.matches.single()
+        assertEquals(null, cloudMatch.matchCount)
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }

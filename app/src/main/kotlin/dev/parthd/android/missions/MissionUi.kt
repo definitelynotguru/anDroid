@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -22,8 +25,10 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionState
@@ -49,27 +54,105 @@ internal fun StateChip(state: MissionState, modifier: Modifier = Modifier) {
     )
 }
 
-/** Desktop's header while a resume waits on the orchestrator: Resuming, tinted as running. */
+/** Segmented feature progress bar matching Factory Desktop Mission Control rows. */
 @Composable
-internal fun ResumingChip(modifier: Modifier = Modifier) {
+internal fun SegmentedFeatureProgress(completed: Int, total: Int, modifier: Modifier = Modifier) {
     val colors = FactoryTheme.colors
-    BasicText(
-        text = stringResource(R.string.mission_resuming),
-        modifier = modifier
-            .border(1.dp, colors.borderInner, FactoryTheme.shapes.control)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        style = FactoryTheme.type.label.copy(color = colors.accentText),
-        maxLines = 1,
-    )
+    val segmentShape = RoundedCornerShape(2.dp)
+    val segments = when {
+        total <= 0 -> 4
+        total <= 12 -> total
+        else -> 12
+    }
+    val filled = when {
+        total <= 0 -> 0
+        total <= 12 -> completed.coerceIn(0, total)
+        else -> ((completed.coerceIn(0, total).toFloat() / total) * segments).toInt().coerceIn(0, segments)
+    }
+    Row(
+        modifier = modifier.height(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(segments) { index ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(if (index < filled) colors.textSecondary else colors.borderInner.copy(alpha = 0.55f), segmentShape),
+            )
+        }
+    }
 }
 
-/** Completed over total features, in desktop's progress green. */
+/** Continuous feature progress bar for the Mission detail status strip. */
 @Composable
 internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Modifier) {
     val colors = FactoryTheme.colors
     val fraction = if (total > 0) (completed.toFloat() / total).coerceIn(0f, 1f) else 0f
-    Box(modifier.height(4.dp).background(colors.borderOuter, FactoryTheme.shapes.control)) {
-        if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(colors.successFill, FactoryTheme.shapes.control))
+    val shape = RoundedCornerShape(2.dp)
+    Box(modifier.height(4.dp).background(colors.borderInner.copy(alpha = 0.55f), shape)) {
+        if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(colors.textSecondary, shape))
+    }
+}
+
+/** High-contrast filter pill for Mission Control (inverted solid fill when selected). */
+@Composable
+internal fun MissionFilterPill(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .heightIn(min = 40.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = text,
+            modifier = Modifier
+                .background(if (selected) colors.textPrimary else colors.page, shape)
+                .then(if (selected) Modifier else Modifier.border(1.dp, colors.borderInner, shape))
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            style = FactoryTheme.type.ui.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) colors.page else colors.textSecondary,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+/** Dot + uppercase mono status label for Mission Detail's status strip. */
+@Composable
+internal fun MissionStatusBadge(state: MissionState, resuming: Boolean, modifier: Modifier = Modifier) {
+    val colors = FactoryTheme.colors
+    val rawLabel = if (resuming) stringResource(R.string.mission_resuming) else stateLabel(state)
+    val label = rawLabel?.uppercase() ?: return
+    val (dotColor, textColor) = when {
+        resuming -> colors.accentFill to colors.accentText
+        state == MissionState.Completed -> colors.successFill to colors.successText
+        state == MissionState.Paused -> colors.textTertiary to colors.textSecondary
+        state == MissionState.AwaitingInput || state == MissionState.Running || state == MissionState.OrchestratorTurn ->
+            colors.accentFill to colors.accentText
+        else -> colors.textTertiary to colors.textSecondary
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+        BasicText(
+            text = label,
+            style = FactoryTheme.type.mono.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.6.sp,
+                color = textColor,
+            ),
+            maxLines = 1,
+        )
     }
 }
 

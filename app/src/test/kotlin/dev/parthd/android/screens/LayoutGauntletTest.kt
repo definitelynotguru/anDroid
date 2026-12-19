@@ -32,6 +32,8 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
@@ -516,30 +518,24 @@ class LayoutGauntletTest {
             },
         ) {
             val topControls = listOf(
-                control("Back", compose.onNode(hasContentDescription("Back")), minWidth = 36.dp, minHeight = 36.dp),
-                control("Title", compose.onNodeWithText("All Sessions"), minWidth = 40.dp, minHeight = 14.dp),
+                control("Search field", compose.onNode(hasSetTextAction()), minWidth = 100.dp, minHeight = 36.dp),
+                control("Cancel", compose.onNodeWithText("Cancel"), minWidth = 36.dp, minHeight = 36.dp),
             )
             assertNoRowOverlap(topControls)
 
-            val alls = compose.onAllNodesWithText("All")
-            assertEquals("expected Machine, Status, and Activity All chips in ${profile.name}", 3, alls.fetchSemanticsNodes().size)
-            for (idx in 0 until 3) {
-                control("Filter row $idx All chip", alls[idx], minWidth = 24.dp, minHeight = 36.dp)
-            }
-
-            val scrollRows = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
-            assertEquals("expected 3 scrollable filter rows in ${profile.name}", 3, scrollRows.fetchSemanticsNodes().size)
-            val activityRange = scrollRows[2].fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
-            if (profile.width <= 360.dp) {
-                assertTrue("Activity filter row should scroll on narrow/large-font viewport ${profile.name}", activityRange.maxValue() > 0f)
-            }
-            assertHorizontallyInViewport("Activity scroll row", scrollRows[2], minWidth = 100.dp, minHeight = 36.dp)
-
-            val statusChips = listOf(
-                control("Status All", alls[1], minWidth = 24.dp, minHeight = 36.dp),
-                control("Status Working", compose.onAllNodesWithText("Working")[0], minWidth = 36.dp, minHeight = 36.dp),
+            val scopeTabs = listOf(
+                control("Scope All", compose.onAllNodesWithText("All", substring = true)[0], minWidth = 24.dp, minHeight = 32.dp),
+                control("Scope Sessions", compose.onAllNodesWithText("Sessions", substring = true)[0], minWidth = 36.dp, minHeight = 32.dp),
             )
-            assertNoRowOverlap(statusChips)
+            assertNoRowOverlap(scopeTabs)
+
+            val lookBackControls = listOf(
+                control("Look back 7d", compose.onNodeWithText("7d"), minWidth = 24.dp, minHeight = 28.dp),
+                control("Look back 30d", compose.onNodeWithText("30d"), minWidth = 24.dp, minHeight = 28.dp),
+                control("Look back 90d", compose.onNodeWithText("90d"), minWidth = 24.dp, minHeight = 28.dp),
+                control("Look back All", compose.onAllNodesWithText("All").onLast(), minWidth = 24.dp, minHeight = 28.dp),
+            )
+            assertNoRowOverlap(lookBackControls)
         }
     }
 
