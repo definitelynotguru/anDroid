@@ -610,32 +610,7 @@ class SessionSearchTest {
     }
 
     @Test
-    fun matchCountCountsSpokenSnippetsAndFloorsToolOnlyHitsAtOne() = runBlocking {
-        val mixed = ScriptedDaemon(
-            "[]",
-            answers = mapOf(
-                SEARCH to """{"query":"token","sessions":[""" +
-                    """{"sessionId":"tool-only","title":"Tool only","updatedAt":2000,"hits":[""" +
-                    """{"docId":"d1","kind":"tool_use","messageRole":"assistant","snippets":["tool token call"]},""" +
-                    """{"docId":"d2","kind":"tool_result","messageRole":"user","snippets":["raw token output"]}""" +
-                    """]},""" +
-                    """{"sessionId":"spoken","title":"Spoken hits","updatedAt":3000,"hits":[""" +
-                    """{"docId":"d3","kind":"message_text","messageRole":"user","snippets":["first <mark>token</mark>","  ","second <mark>token</mark>"]},""" +
-                    """{"docId":"d4","kind":"tool_use","messageRole":"assistant","snippets":["ignored tool hit"]}""" +
-                    """]}]}""",
-            ),
-        )
-        val search = search("cachyos" to mixed)
-        search.search("token")
-        val matches = search.done { it.matches.size == 2 }.matches.associateBy { it.sessionId }
-        assertEquals(1, matches.getValue("tool-only").matchCount)
-        assertEquals(null, matches.getValue("tool-only").snippet)
-        assertEquals(2, matches.getValue("spoken").matchCount)
-        assertTrue(matches.getValue("spoken").snippet != null)
-    }
-
-    @Test
-    fun truncatedDaemonHitsAndHostedSearchLeaveMatchCountNull() = runBlocking {
+    fun daemonAndHostedHitsNeverFabricateMatchCount() = runBlocking {
         val cappedHits = (1..SessionSearch.LIMIT_HITS_PER_SESSION).joinToString(",") { i ->
             """{"docId":"d$i","kind":"message_text","messageRole":"user","snippets":["hit <mark>token</mark> $i"]}"""
         }
@@ -643,18 +618,28 @@ class SessionSearchTest {
             "[]",
             answers = mapOf(
                 SEARCH to """{"query":"token","sessions":[""" +
-                    """{"sessionId":"capped","title":"Many hits","updatedAt":2000,"hits":[$cappedHits]},""" +
-                    """{"sessionId":"exact","title":"Few hits","updatedAt":1000,"hits":[{"docId":"e1","kind":"message_text","messageRole":"user","snippets":["one <mark>token</mark>"]}]}""" +
+                    """{"sessionId":"tool-only","title":"Tool only","updatedAt":4000,"hits":[""" +
+                    """{"docId":"t1","kind":"tool_use","messageRole":"assistant","snippets":["tool token call"]},""" +
+                    """{"docId":"t2","kind":"tool_result","messageRole":"user","snippets":["raw token output"]}""" +
+                    """]},""" +
+                    """{"sessionId":"spoken","title":"Spoken hits","updatedAt":3000,"hits":[""" +
+                    """{"docId":"s1","kind":"message_text","messageRole":"user","snippets":["  ","first <mark>token</mark>","second <mark>token</mark>"]},""" +
+                    """{"docId":"s2","kind":"tool_use","messageRole":"assistant","snippets":["ignored tool hit"]}""" +
+                    """]},""" +
+                    """{"sessionId":"capped","title":"Many hits","updatedAt":2000,"hits":[$cappedHits]}""" +
                     """]}""",
             ),
         )
         val search = search("cachyos" to daemon)
         search.search("token")
-        val matches = search.done { it.matches.size == 2 }.matches.associateBy { it.sessionId }
+        val matches = search.done { it.matches.size == 3 }.matches.associateBy { it.sessionId }
         val requestParams = daemon.calls.first { it.first == SEARCH }.second
         assertEquals(SessionSearch.LIMIT_HITS_PER_SESSION, requestParams["limitHitsPerSession"]?.jsonPrimitive?.content?.toInt())
+        assertEquals(null, matches.getValue("tool-only").matchCount)
+        assertEquals(null, matches.getValue("tool-only").snippet)
+        assertEquals(null, matches.getValue("spoken").matchCount)
+        assertEquals("first token", matches.getValue("spoken").snippet?.text)
         assertEquals(null, matches.getValue("capped").matchCount)
-        assertEquals(1, matches.getValue("exact").matchCount)
 
         val hosted = object : HostedSessionSearch {
             override suspend fun search(query: String, limit: Int): SearchSessionsResult = SearchSessionsResult(

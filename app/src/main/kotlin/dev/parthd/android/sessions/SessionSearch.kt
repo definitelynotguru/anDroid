@@ -43,7 +43,7 @@ data class SearchMatch(
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
     val snippet: Snippet?,
-    /** Exact spoken match count for this session when the backend did not truncate hits, else null. */
+    /** Exact occurrence count for this session when supplied by the backend, else null. */
     val matchCount: Int? = null,
 )
 
@@ -398,7 +398,7 @@ class SessionSearch(
     private suspend fun searchOne(machineId: String, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = LIMIT_HITS_PER_SESSION, contextChars = CONTEXT_CHARS)
         val started = System.nanoTime()
-        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it, hitLimit = LIMIT_HITS_PER_SESSION) }.also { found ->
+        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
             debug.record(Category.Sessions, "search_sessions ok", machine = machineId, data = buildJsonObject {
                 put("sessions", found.size)
                 put("ms", (System.nanoTime() - started) / 1_000_000)
@@ -421,7 +421,7 @@ class SessionSearch(
         return try {
             val sessions = withTimeout(timeout) { hosted.search(text, HOSTED_LIMIT).sessions }
             val found = coroutineScope {
-                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { match("", session, hitLimit = null) to it } } }.awaitAll()
+                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { match("", session) to it } } }.awaitAll()
             }.filterNotNull()
             if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
             Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT).also { answer ->
@@ -454,25 +454,18 @@ class SessionSearch(
         null
     }
 
-    private fun match(machineId: String, session: SessionSearchResult, hitLimit: Int?): SearchMatch {
-        val spoken = session.hits.filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
-        val truncated = hitLimit == null || session.hits.size >= hitLimit
-        val matchCount = if (truncated) {
-            null
-        } else {
-            spoken.sumOf { hit -> hit.snippets.count { it.isNotBlank() } }.coerceAtLeast(1)
-        }
-        return SearchMatch(
-            machineId = machineId,
-            sessionId = session.sessionId,
-            title = session.title?.takeIf { it.isNotBlank() },
-            updatedAt = session.updatedAt?.toLong(),
-            snippet = spoken
-                .firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }
-                ?.let(::snippetOf),
-            matchCount = matchCount,
-        )
-    }
+    private fun match(machineId: String, session: SessionSearchResult): SearchMatch = SearchMatch(
+        machineId = machineId,
+        sessionId = session.sessionId,
+        title = session.title?.takeIf { it.isNotBlank() },
+        updatedAt = session.updatedAt?.toLong(),
+        snippet = session.hits
+            .asSequence()
+            .filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
+            .flatMap { it.snippets.asSequence() }
+            .firstOrNull { it.isNotBlank() }
+            ?.let(::snippetOf),
+    )
 
     companion object {
         /** A hit in what the user or the droid wrote. `tool_use` and `tool_result` hits hold escaped JSON and raw tool output. */

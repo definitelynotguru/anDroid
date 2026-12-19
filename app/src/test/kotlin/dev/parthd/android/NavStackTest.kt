@@ -1,6 +1,11 @@
 package dev.parthd.android
 
 import androidx.compose.runtime.saveable.SaverScope
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -452,5 +457,22 @@ class NavStackTest {
         val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Automations, Screen.Settings, Screen.SettingsGeneral, Screen.SettingsAppearance, Screen.Missions, mission, s1))
         val saved = with(NavRouter.Saver) { SaverScope { true }.save(NavRouter(stack)) }!!
         assertEquals(stack, NavRouter.Saver.restore(saved)?.stack)
+    }
+
+    @Test
+    fun openConnectionSettingsOpensMachineSheetWhenListedAndFallsBackToSettings() {
+        val machines = listOf(
+            MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Offline),
+        )
+        val sheets = HomeSheets()
+        val router = NavRouter(NavStack(listOf(s1)))
+
+        openConnectionSettings("box", machines, sheets::show) { router.requestPush(Screen.Settings) }
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+        assertEquals(NavStack(listOf(s1)), router.stack)
+
+        openConnectionSettings("missing", machines, sheets::show) { router.requestPush(Screen.Settings) }
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+        assertEquals(NavStack(listOf(s1, Screen.Settings)), router.stack)
     }
 }

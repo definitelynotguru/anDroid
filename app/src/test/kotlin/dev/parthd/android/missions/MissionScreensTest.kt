@@ -2,28 +2,41 @@ package dev.parthd.android.missions
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasScrollToNodeAction
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
@@ -400,5 +413,105 @@ class MissionScreensTest {
         compose.onNode(roleTab and hasText("Files")).performClick()
         compose.onNode(roleTab and hasText("Files")).assertIsSelected()
         compose.onNode(roleTab and hasText("Mission")).assertIsNotSelected()
+    }
+
+    @Test
+    fun chatDraftSurvivesSwitchingToChangesFilesAndBackToChat() {
+        var activeTab by mutableStateOf(MissionTab.Chat)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = "o1",
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = activeTab,
+                        onTab = { activeTab = it },
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {
+                            val draft = rememberTextFieldState()
+                            BasicTextField(state = draft, modifier = Modifier.testTag("mission-chat-draft"))
+                        },
+                    )
+                }
+            }
+        }
+        val roleTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        compose.onNodeWithTag("mission-chat-draft").performTextInput("keep this draft")
+        compose.onNodeWithTag("mission-chat-draft").assertTextEquals("keep this draft")
+
+        compose.onNode(roleTab and hasText("Changes")).performClick()
+        compose.onNode(roleTab and hasText("Files")).performClick()
+        compose.onNode(roleTab and hasText("Mission")).performClick()
+        compose.onNode(roleTab and hasText("Chat")).performClick()
+
+        compose.onNodeWithTag("mission-chat-draft").assertTextEquals("keep this draft")
+    }
+
+    @Test
+    fun orchestratorModelRowIsNonClickableWhileWorkerAndValidatorOpenMissionSettings() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val controls = MissionControls("box", "o1", MutableStateFlow(emptyMap()), scope)
+            val models = listOf(
+                ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
+                ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),
+            )
+            val settings = SessionSettings(
+                modelId = "m1",
+                reasoningEffort = "high",
+                missionSettings = MissionSettings(
+                    workerModel = "m2",
+                    workerReasoningEffort = "medium",
+                    validationWorkerModel = "m1",
+                    validationWorkerReasoningEffort = "low",
+                ),
+            )
+            compose.setContent {
+                FactoryTheme {
+                    Box(Modifier.size(400.dp, 800.dp)) {
+                        MissionContent(
+                            orchestratorId = "o1",
+                            title = "Checkout",
+                            mission = mission,
+                            listed = null,
+                            status = ChatStatus.Ready,
+                            nowMs = 0,
+                            tab = MissionTab.Mission,
+                            onTab = {},
+                            waitOf = { null },
+                            onBack = {},
+                            onRetry = {},
+                            onPause = {},
+                            onResume = { true },
+                            onOpenWorker = {},
+                            chat = {},
+                            controls = controls,
+                            models = models,
+                            sessionSettings = settings,
+                        )
+                    }
+                }
+            }
+            compose.onNodeWithText("Orchestrator").assert(hasClickAction().not())
+            compose.onNodeWithText("Orchestrator").performClick()
+            assertEquals(0, compose.onAllNodesWithText("Mission settings").fetchSemanticsNodes().size)
+
+            compose.onNodeWithText("Worker").assert(hasClickAction())
+            compose.onNodeWithText("Validator").assert(hasClickAction())
+
+            compose.onNodeWithText("Worker").performClick()
+            compose.onNodeWithText("Mission settings").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
     }
 }

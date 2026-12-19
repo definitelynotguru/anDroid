@@ -1193,6 +1193,7 @@ private fun LookBackBar(selected: LookBackWindow, onSelect: (LookBackWindow) -> 
                 )
                 Box(
                     modifier = Modifier
+                        .widthIn(min = 44.dp)
                         .heightIn(min = 44.dp)
                         .background(if (active) colors.textPrimary else colors.page, shape)
                         .then(if (active) Modifier else Modifier.border(1.dp, colors.borderInner, shape))

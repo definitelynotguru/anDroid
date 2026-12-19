@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -911,10 +912,14 @@ class AllSessionsScreenTest {
     @Test
     fun lookBackChipsMeetMinimum44dpTouchTarget() {
         show()
-        compose.onNodeWithText("7d").assertHeightIsAtLeast(44.dp)
-        compose.onNodeWithText("30d").assertHeightIsAtLeast(44.dp)
-        compose.onNodeWithText("90d").assertHeightIsAtLeast(44.dp)
-        compose.onAllNodesWithText("All")[compose.onAllNodesWithText("All").fetchSemanticsNodes().lastIndex].assertHeightIsAtLeast(44.dp)
+        listOf("7d", "30d", "90d").forEach { label ->
+            compose.onNodeWithText(label)
+                .assertWidthIsAtLeast(44.dp)
+                .assertHeightIsAtLeast(44.dp)
+        }
+        compose.onAllNodesWithText("All")[compose.onAllNodesWithText("All").fetchSemanticsNodes().lastIndex]
+            .assertWidthIsAtLeast(44.dp)
+            .assertHeightIsAtLeast(44.dp)
     }
 
     @Test

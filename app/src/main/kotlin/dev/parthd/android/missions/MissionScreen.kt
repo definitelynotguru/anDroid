@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -424,6 +425,8 @@ private fun MissionContentBody(
     val shownMissionSettings = liveSettings ?: sessionSettings?.missionSettings
     val parentFocus = LocalSurfaceFocus.current
     val sheetOpen = controls != null && sheet != null
+    // Keeps each tab's saveable state (including the Chat composer draft) while switching tabs.
+    val tabState = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || sheetOpen, autoFocusApprovals = false)) {
             Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
@@ -489,33 +492,37 @@ private fun MissionContentBody(
                 }
                 MissionTabs(visibleTabs, tab, waiting, onTab)
                 if (tab == MissionTab.Chat) {
-                    Box(Modifier.fillMaxWidth().weight(1f)) { chat() }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        tabState.SaveableStateProvider(MissionTab.Chat.name) { chat() }
+                    }
                     return@Column
                 }
                 StatusBanner(status, onRetry, onReconnect)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    when (tab) {
-                        MissionTab.Mission -> MissionOverviewPane(
-                            mission = mission,
-                            orchestratorId = orchestratorId,
-                            completed = completed,
-                            total = total,
-                            sessionSettings = sessionSettings,
-                            missionSettings = shownMissionSettings,
-                            models = models,
-                            onEditModels = if (controls != null) { { sheet = MissionSheet.Settings } } else null,
-                        )
-                        MissionTab.Changes -> changes?.invoke() ?: EmptyPane(stringResource(R.string.mission_changes_unavailable))
-                        MissionTab.Files -> files?.invoke() ?: EmptyPane(stringResource(R.string.mission_files_unavailable))
-                        MissionTab.Workers -> WorkersPane(
-                            workers,
-                            waitOf,
-                            onOpenWorker,
-                            stopping = stopping,
-                            stopFailures = stopFailures,
-                            onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
-                        )
-                        MissionTab.Chat -> {}
+                    tabState.SaveableStateProvider(tab.name) {
+                        when (tab) {
+                            MissionTab.Mission -> MissionOverviewPane(
+                                mission = mission,
+                                orchestratorId = orchestratorId,
+                                completed = completed,
+                                total = total,
+                                sessionSettings = sessionSettings,
+                                missionSettings = shownMissionSettings,
+                                models = models,
+                                onEditModels = if (controls != null) { { sheet = MissionSheet.Settings } } else null,
+                            )
+                            MissionTab.Changes -> changes?.invoke() ?: EmptyPane(stringResource(R.string.mission_changes_unavailable))
+                            MissionTab.Files -> files?.invoke() ?: EmptyPane(stringResource(R.string.mission_files_unavailable))
+                            MissionTab.Workers -> WorkersPane(
+                                workers,
+                                waitOf,
+                                onOpenWorker,
+                                stopping = stopping,
+                                stopFailures = stopFailures,
+                                onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
+                            )
+                            MissionTab.Chat -> {}
+                        }
                     }
                 }
             }
@@ -758,6 +765,7 @@ private data class RoleModelSpec(
     val roleRes: Int,
     val modelId: String,
     val effort: String?,
+    val editable: Boolean,
 )
 
 @Composable
@@ -777,13 +785,13 @@ private fun MissionOverviewPane(
     val roleSpecs = remember(sessionSettings, missionSettings) {
         buildList {
             sessionSettings?.modelId?.takeIf { it.isNotBlank() }?.let {
-                add(RoleModelSpec(R.string.mission_role_orchestrator, it, sessionSettings.reasoningEffort))
+                add(RoleModelSpec(R.string.mission_role_orchestrator, it, sessionSettings.reasoningEffort, editable = false))
             }
             missionSettings?.workerModel?.takeIf { it.isNotBlank() }?.let {
-                add(RoleModelSpec(R.string.mission_role_worker, it, missionSettings.workerReasoningEffort))
+                add(RoleModelSpec(R.string.mission_role_worker, it, missionSettings.workerReasoningEffort, editable = true))
             }
             missionSettings?.validationWorkerModel?.takeIf { it.isNotBlank() }?.let {
-                add(RoleModelSpec(R.string.mission_role_validator, it, missionSettings.validationWorkerReasoningEffort))
+                add(RoleModelSpec(R.string.mission_role_validator, it, missionSettings.validationWorkerReasoningEffort, editable = true))
             }
         }
     }
@@ -799,7 +807,7 @@ private fun MissionOverviewPane(
                         style = FactoryTheme.type.caption.copy(fontSize = 13.sp, color = colors.textTertiary),
                     )
                     roleSpecs.forEach { spec ->
-                        ModelRoleRow(spec, models, onEditModels)
+                        ModelRoleRow(spec, models, onEditModels.takeIf { spec.editable })
                     }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
