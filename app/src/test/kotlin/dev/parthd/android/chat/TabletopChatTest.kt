@@ -93,6 +93,9 @@ class TabletopChatTest {
         workingState: String = "idle",
         gitDiff: String = DIFF,
         extraAnswers: Map<String, String> = emptyMap(),
+        firstTurns: MutableStateFlow<List<FirstTurn>> = MutableStateFlow(emptyList()),
+        onRetryFirstTurn: (attempt: String, text: String, attachments: List<Attachment>) -> RetryStart = { _, _, _ -> RetryStart.NotReady },
+        onDiscardFirstTurn: (attempt: String) -> Boolean = { true },
     ): Pair<ScriptedDaemon, ChatController> {
         val answers = mapOf(
             "daemon.load_session" to """{"session":{"messages":$messagesJson,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"$workingState","isAgentLoopInProgress":${workingState != "idle"}}""",
@@ -102,7 +105,17 @@ class TabletopChatTest {
         ) + extraAnswers
         val daemon = ScriptedDaemon(messagesJson, gitDiff = gitDiff, answers = answers)
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf("box" to connection)),
+            syntheticCredentials,
+            broker,
+            scope,
+            firstTurns = firstTurns,
+            onRetryFirstTurn = onRetryFirstTurn,
+            onDiscardFirstTurn = onDiscardFirstTurn,
+        ).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.state.await { it.settings != null }
@@ -599,16 +612,15 @@ class TabletopChatTest {
     }
 
     @Test
-    fun tabletopSplitClampsMinimumHalfHeightAndRendersPhysicalHingeGap() {
+    fun tabletopSplitPreservesExactReportedHingeBoundsWithoutRelocation() {
         val (_, chat) = openChat()
-        var postureMode by mutableStateOf("clamped")
+        var postureMode by mutableStateOf("asymmetric")
 
         compose.setContent {
             val density = LocalDensity.current
             val posture = with(density) {
-                if (postureMode == "clamped") {
-                    val edgePx = 620.dp.roundToPx()
-                    FoldPosture.Tabletop(hingeTopPx = edgePx, hingeBottomPx = edgePx)
+                if (postureMode == "asymmetric") {
+                    FoldPosture.Tabletop(hingeTopPx = 433.dp.roundToPx(), hingeBottomPx = 453.dp.roundToPx())
                 } else {
                     FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 356.dp.roundToPx())
                 }
@@ -624,25 +636,32 @@ class TabletopChatTest {
         compose.waitForIdle()
 
         val density = compose.density.density
-        val clampedBottom = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
-        assertTrue(
-            "Expected bottom pane >= 160dp when hinge is near bottom edge, got ${clampedBottom.height / density}dp",
-            clampedBottom.height / density >= 159.5f,
-        )
+        val asymHinge = compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot
+        val asymTop = compose.onNodeWithTag(TABLETOP_TOP_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        val asymBottom = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        assertEquals("Asymmetric physical hinge top must not be relocated", 433f, asymHinge.top / density, 1f)
+        assertEquals("Asymmetric physical hinge bottom must not be relocated", 453f, asymHinge.bottom / density, 1f)
+        assertEquals(433f, asymTop.height / density, 1f)
+        assertEquals(220f, asymBottom.height / density, 1f)
 
         postureMode = "physical"
         compose.waitForIdle()
         val topBounds = compose.onNodeWithTag(TABLETOP_TOP_PANE_TAG).fetchSemanticsNode().boundsInRoot
         val hingeBounds = compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot
         val bottomBounds = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        assertEquals(316f, hingeBounds.top / density, 1f)
+        assertEquals(356f, hingeBounds.bottom / density, 1f)
         assertEquals(40f, hingeBounds.height / density, 1f)
         assertTrue(topBounds.bottom <= hingeBounds.top + 1f)
         assertTrue(bottomBounds.top >= hingeBounds.bottom - 1f)
     }
 
     @Test
-    fun tabletopSoftKeyboardKeepsPhysicalHingeLockedAndComposerVisibleAboveIme() {
-        val (_, chat) = openChat(workingState = "executing_tool")
+    fun tabletopSoftKeyboardKeepsPhysicalHingeLockedAndFloatingDeckWhollyAboveHinge() {
+        val (daemon, chat) = openChat(
+            workingState = "executing_tool",
+            extraAnswers = mapOf("daemon.add_user_message" to """{"success":true}"""),
+        )
 
         compose.setContent {
             val density = LocalDensity.current
@@ -676,17 +695,29 @@ class TabletopChatTest {
 
         val density = compose.density.density
         val hingeBounds = compose.onNodeWithTag(TABLETOP_HINGE_TAG).fetchSemanticsNode().boundsInRoot
+        val deckBounds = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
         assertEquals("Physical hinge top must stay at 316dp under IME", 316f, hingeBounds.top / density, 1f)
         assertEquals("Physical hinge bottom must stay at 356dp under IME", 356f, hingeBounds.bottom / density, 1f)
-
-        val sendBounds = compose.onNodeWithContentDescription("Send").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val inputBounds = compose.onNode(hasSetTextAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue("Send button collapsed under IME: height=${sendBounds.height}", sendBounds.height > 0f)
-        assertTrue("Composer input collapsed under IME: height=${inputBounds.height}", inputBounds.height > 0f)
         assertTrue(
-            "Send button bottom (${sendBounds.bottom}) must sit above IME top (${viewportHeightPx - imeHeightPx})",
-            sendBounds.bottom <= (viewportHeightPx - imeHeightPx) + 2f,
+            "Floating deck bottom (${deckBounds.bottom / density}dp) must sit wholly above hinge top (${hingeBounds.top / density}dp)",
+            deckBounds.bottom <= hingeBounds.top + 1f,
         )
+        assertTrue(
+            "Floating deck bottom (${deckBounds.bottom}) must sit above IME top (${viewportHeightPx - imeHeightPx})",
+            deckBounds.bottom <= (viewportHeightPx - imeHeightPx) + 1f,
+        )
+
+        val inputNode = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        inputNode.performTextInput("Follow-up under IME")
+        compose.waitForIdle()
+        val sendNode = compose.onNodeWithContentDescription("Send").assertIsDisplayed()
+        val sendBounds = sendNode.fetchSemanticsNode().boundsInRoot
+        val inputBounds = inputNode.fetchSemanticsNode().boundsInRoot
+        assertTrue("Send button collapsed under IME: height=${sendBounds.height}", sendBounds.height / density >= 36f)
+        assertTrue("Composer input collapsed under IME: height=${inputBounds.height}", inputBounds.height / density >= 36f)
+        assertTrue("Send button must stay above physical hinge", sendBounds.bottom <= hingeBounds.top + 1f)
+        sendNode.performClick()
+        compose.waitUntil(5_000) { daemon.calls.any { it.first == "daemon.add_user_message" } }
     }
 
     @Test
@@ -776,16 +807,21 @@ class TabletopChatTest {
     }
 
     @Test
-    fun tightTabletopDeckWithQueuedMessagesKeepsComposerAndApprovalUsable() {
-        val queuedLoad = """{"session":{"messages":$MESSAGES,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"executing_tool","isAgentLoopInProgress":true,"queuedMessages":[{"id":"q1","text":"First queued follow-up message"},{"id":"q2","text":"Second queued follow-up message"},{"id":"q3","text":"Third queued follow-up message"},{"id":"q4","text":"Fourth queued follow-up message"}]}"""
+    fun minimumTabletopDeckKeepsPlanQueuedMessagesComposerAndApprovalsUsable() {
+        val planMessages = """[
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"todo-1","name":"TodoWrite","input":{"todos":"1. [completed] Reproduce Stop drop\n2. [in_progress] Run the chat tests"}}]},
+            {"id":"r1","role":"user","content":[{"type":"tool_result","tool_use_id":"todo-1","content":"ok"}]}
+        ]"""
+        val queuedLoad = """{"session":{"messages":$planMessages,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"executing_tool","isAgentLoopInProgress":true,"queuedMessages":[{"id":"q1","text":"First queued follow-up message"},{"id":"q2","text":"Second queued follow-up message"},{"id":"q3","text":"Third queued follow-up message"},{"id":"q4","text":"Fourth queued follow-up message"}]}"""
         val (_, chat) = openChat(
+            messagesJson = planMessages,
             workingState = "executing_tool",
             extraAnswers = mapOf("daemon.load_session" to queuedLoad),
         )
-        runBlocking { chat.state.await { it.queued.size == 4 } }
+        runBlocking { chat.state.await { it.queued.size == 4 && it.plan != null } }
 
         compose.setContent {
-            val hingePx = with(LocalDensity.current) { 513.dp.roundToPx() }
+            val hingePx = with(LocalDensity.current) { 452.dp.roundToPx() }
             FactoryTheme(dark = true) {
                 CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
                     Box(Modifier.size(841.dp, 673.dp)) {
@@ -798,20 +834,24 @@ class TabletopChatTest {
 
         val density = compose.density.density
         val bottomPane = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
-        assertEquals(160f, bottomPane.height / density, 2f)
+        assertEquals(220f, bottomPane.height / density, 2f)
+
+        // (a) Plan chip, Stop chip, QueuedStrip (all 4 messages scrollable), input, and Send stay visible/reachable.
+        compose.onNodeWithTag(TABLETOP_PLAN_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(TABLETOP_STOP_TAG).assertIsDisplayed()
+        compose.onNodeWithText("First queued follow-up message").assertIsDisplayed()
+        compose.onNodeWithText("Fourth queued follow-up message").performScrollTo().assertIsDisplayed()
 
         val inputNode = compose.onNode(hasSetTextAction()).assertIsDisplayed()
         inputNode.performTextInput("Queued follow-up")
         compose.waitForIdle()
         val inputBounds = inputNode.fetchSemanticsNode().boundsInRoot
         val sendBounds = compose.onNodeWithContentDescription("Send").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val stopBounds = compose.onNodeWithContentDescription("Stop agent").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue("Composer input must remain usable on 160dp deck: ${inputBounds.height / density}dp", inputBounds.height / density >= 36f)
-        assertTrue("Send button must remain clickable on 160dp deck: ${sendBounds.height / density}dp", sendBounds.height / density >= 36f)
-        assertTrue("Stop button must remain clickable on 160dp deck: ${stopBounds.height / density}dp", stopBounds.height / density >= 36f)
-        assertTrue("Send button must sit inside 160dp bottom pane", sendBounds.bottom <= bottomPane.bottom + 1f)
+        assertTrue("Composer input must remain usable on 220dp deck: ${inputBounds.height / density}dp", inputBounds.height / density >= 36f)
+        assertTrue("Send button must remain clickable on 220dp deck: ${sendBounds.height / density}dp", sendBounds.height / density >= 36f)
+        assertTrue("Send button must sit inside 220dp bottom pane", sendBounds.bottom <= bottomPane.bottom + 1f)
 
-        // With an approval prompt arriving on the same tight 160dp deck + 4 queued messages, answer controls stay clickable.
+        // (b1) PermissionPrompt on the same 220dp deck + 4 queued messages keeps approval option clickable.
         val request = PermissionRequest(
             SESSION,
             "perm-tight-deck",
@@ -836,7 +876,7 @@ class TabletopChatTest {
             compose.waitForIdle()
             val allowNode = compose.onNodeWithText("Yes, allow").performScrollTo()
             val allowBounds = allowNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue("Approval option must have clickable height on 160dp deck: ${allowBounds.height / density}dp", allowBounds.height / density >= 20f)
+            assertTrue("Approval option must have clickable height on 220dp deck: ${allowBounds.height / density}dp", allowBounds.height / density >= 20f)
             allowNode.performClick()
             t.join(5_000)
             assertEquals("proceed_once", answered?.selectedOption)
@@ -846,6 +886,113 @@ class TabletopChatTest {
                 t.join(2_000)
             }
         }
+
+        // (b2) SpecApproval on the 220dp deck keeps Approve Spec -> Confirm visible and clickable.
+        val specRequest = PermissionRequest(
+            SESSION,
+            "spec-tight-deck",
+            listOf(
+                ToolConfirmation(
+                    ToolUse("t-spec", "ExitSpecMode", JsonObject(emptyMap())),
+                    "exit_spec_mode",
+                    ConfirmationDetails(
+                        "exit_spec_mode",
+                        plan = "## Rollout plan\n\n- Step 1\n- Step 2\n- Step 3",
+                    ),
+                ),
+            ),
+            listOf(
+                PermissionOption("", "proceed_once"),
+                PermissionOption("", "proceed_auto_run_medium"),
+                PermissionOption("", "cancel"),
+            ),
+        )
+        var specAnswered: PermissionAnswer? = null
+        val specThread = Thread {
+            specAnswered = runBlocking { broker.handlersFor("box").onPermission(specRequest) }
+        }.apply { start() }
+        try {
+            runBlocking { chat.state.await { it.pendingPermissions.any { p -> p.requestId == "spec-tight-deck" } } }
+            compose.waitForIdle()
+            compose.onNodeWithText("Approve Spec").performScrollTo().assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            val confirmNode = compose.onNodeWithText("Confirm").performScrollTo().assertIsDisplayed()
+            val confirmBounds = confirmNode.fetchSemanticsNode().boundsInRoot
+            assertTrue("Spec Confirm button must remain clickable on 220dp deck: ${confirmBounds.height / density}dp", confirmBounds.height / density >= 36f)
+            assertTrue("Spec Confirm button must sit inside 220dp bottom pane", confirmBounds.bottom <= bottomPane.bottom + 1f)
+            confirmNode.performClick()
+            specThread.join(5_000)
+            assertEquals("proceed_auto_run_medium", specAnswered?.selectedOption)
+        } finally {
+            if (specThread.isAlive) {
+                broker.answer("box", "spec-tight-deck", PermissionAnswer("cancel"))
+                specThread.join(2_000)
+            }
+        }
+    }
+
+    @Test
+    fun minimumTabletopDeckKeepsRefusedFirstTurnRetryAndDiscardReachable() {
+        val turns = MutableStateFlow<List<FirstTurn>>(emptyList())
+        var retriedAttempt: String? = null
+        var discardedAttempt: String? = null
+        val (_, chat) = openChat(
+            messagesJson = "[]",
+            firstTurns = turns,
+            onRetryFirstTurn = { attempt, _, _ ->
+                retriedAttempt = attempt
+                RetryStart.Started
+            },
+            onDiscardFirstTurn = { attempt ->
+                discardedAttempt = attempt
+                turns.value = emptyList()
+                true
+            },
+        )
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 452.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "New session", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Put text in the composer first so the refused first turn renders as the separate Retry/Discard recovery banner.
+        compose.onNode(hasSetTextAction()).performTextInput("Current draft text")
+        compose.waitForIdle()
+        turns.value = listOf(
+            FirstTurn(
+                attempt = "attempt-1",
+                text = "Original refused first-turn prompt",
+                machineId = "box",
+                cwd = "/workspace/anDroid",
+                phase = FirstTurnPhase.Refused(SESSION, "Daemon temporarily busy"),
+            ),
+        )
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val bottomPane = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        assertEquals(220f, bottomPane.height / density, 2f)
+
+        val retryNode = compose.onNodeWithText("Retry").performScrollTo().assertIsDisplayed()
+        val retryBounds = retryNode.fetchSemanticsNode().boundsInRoot
+        assertTrue("Retry button must be clickable on 220dp deck: ${retryBounds.height / density}dp", retryBounds.height / density >= 36f)
+        retryNode.performClick()
+        compose.waitForIdle()
+        assertEquals("attempt-1", retriedAttempt)
+
+        val discardNode = compose.onNodeWithText("Discard").performScrollTo().assertIsDisplayed()
+        val discardBounds = discardNode.fetchSemanticsNode().boundsInRoot
+        assertTrue("Discard button must be clickable on 220dp deck: ${discardBounds.height / density}dp", discardBounds.height / density >= 36f)
+        discardNode.performClick()
+        compose.waitForIdle()
+        assertEquals("attempt-1", discardedAttempt)
     }
 
     @Test
@@ -912,6 +1059,62 @@ class TabletopChatTest {
         posture = FoldPosture.Tabletop(1, 1)
         compose.waitForIdle()
         compose.onNodeWithText("Working · 32s").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabletopWorkingDurationPreservesStartTimeAcrossApprovalPause() {
+        val (_, chat) = openChat(workingState = "executing_tool")
+        var nowMs = 10_000L
+
+        compose.setContent {
+            val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(
+                    LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx),
+                    LocalTabletopClock provides { nowMs },
+                ) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Pause for a permission prompt at 15s, approve at 25s: elapsed continues from 10_000L (25s), not reset to 0s.
+        nowMs = 25_000L
+        val request = PermissionRequest(
+            SESSION,
+            "perm-duration-pause",
+            listOf(
+                ToolConfirmation(
+                    ToolUse("t1", "Execute", JsonObject(mapOf("summary" to JsonPrimitive("Run tests"), "command" to JsonPrimitive("./gradlew test")))),
+                    "execute",
+                    ConfirmationDetails("execute", impactLevel = "medium"),
+                ),
+            ),
+            listOf(
+                PermissionOption("Yes, allow", "proceed_once"),
+                PermissionOption("No, cancel", "cancel"),
+            ),
+        )
+        val t = Thread { runBlocking { broker.handlersFor("box").onPermission(request) } }.apply { start() }
+        try {
+            runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+            compose.waitForIdle()
+            compose.onNodeWithText("Waiting for you").assertIsDisplayed()
+
+            nowMs = 35_000L
+            compose.onNodeWithText("Yes, allow").performScrollTo().performClick()
+            t.join(5_000)
+            compose.waitForIdle()
+            compose.onNodeWithText("Working · 25s").assertIsDisplayed()
+        } finally {
+            if (t.isAlive) {
+                broker.answer("box", "perm-duration-pause", PermissionAnswer("cancel"))
+                t.join(2_000)
+            }
+        }
     }
 
     @Test

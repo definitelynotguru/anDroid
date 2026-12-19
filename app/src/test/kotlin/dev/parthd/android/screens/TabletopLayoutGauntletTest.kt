@@ -148,10 +148,13 @@ class TabletopLayoutGauntletTest {
                 }
             }
 
-            val stopChip = control("Stop chip", compose.onNodeWithTag(TABLETOP_STOP_TAG), minWidth = 44.dp, minHeight = 44.dp)
-            val planChip = control("Plan chip", compose.onNodeWithTag(TABLETOP_PLAN_TAG), minWidth = 44.dp, minHeight = 44.dp)
-            val changesChip = control("Changes chip", compose.onNodeWithTag(TABLETOP_CHANGES_TAG), minWidth = 44.dp, minHeight = 44.dp)
+            val stopChip = control("Stop chip", compose.onNodeWithTag(TABLETOP_STOP_TAG), minWidth = 44.dp, minHeight = 44.dp, scrollTo = true)
+            val planChip = control("Plan chip", compose.onNodeWithTag(TABLETOP_PLAN_TAG), minWidth = 44.dp, minHeight = 44.dp, scrollTo = true)
+            val changesChip = control("Changes chip", compose.onNodeWithTag(TABLETOP_CHANGES_TAG), minWidth = 44.dp, minHeight = 44.dp, scrollTo = true)
             assertNoRowOverlap(stopChip, planChip, changesChip)
+            check(kotlin.math.abs((stopChip.bounds.top - planChip.bounds.top).value) <= 2f && kotlin.math.abs((stopChip.bounds.top - changesChip.bounds.top).value) <= 2f) {
+                "Quick actions must stay on a single row in ${profile.name}: stop=${stopChip.bounds}, plan=${planChip.bounds}, changes=${changesChip.bounds}"
+            }
             assertNoRowOverlap(title, chatTab, status, menuButton, stopChip, planChip, changesChip)
 
             val attach = control("Attach button", compose.onNode(hasContentDescription("Attach file")), minWidth = 36.dp, minHeight = 36.dp)

@@ -359,6 +359,7 @@ internal fun PermissionPrompt(
         }
         BoxWithConstraints(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
             val bounded = constraints.hasBoundedHeight
+            val pinSpecApproval = !bounded || maxHeight >= SPEC_PINNED_MIN_HEIGHT
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -383,11 +384,11 @@ internal fun PermissionPrompt(
                 }
                 SegmentDivider()
                 val offer = specOffer(request, newChatAllowed)
-                if (offer != null) {
+                if (offer != null && pinSpecApproval) {
                     PendingToolsPanel(request, if (bounded) Modifier.weight(1f, fill = false) else Modifier)
                     SegmentDivider()
                     if (!online) OfflineNote()
-                    SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
+                    SpecApprovalBar(offer, enabled = online && !sent, bounded = bounded, scrollableChoices = true, onAnswer = send)
                 } else {
                     // One bounded scroll holds both tool previews and choices so short screens never squeeze out details or clip options.
                     Column(
@@ -399,8 +400,12 @@ internal fun PermissionPrompt(
                         PendingToolsContent(request)
                         SegmentDivider()
                         if (!online) OfflineNote()
-                        PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
-                        if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                        if (offer != null) {
+                            SpecApprovalBar(offer, enabled = online && !sent, bounded = false, scrollableChoices = false, onAnswer = send)
+                        } else {
+                            PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
+                            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                        }
                     }
                 }
             }
@@ -409,6 +414,7 @@ internal fun PermissionPrompt(
 }
 
 private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
+private val SPEC_PINNED_MIN_HEIGHT = 220.dp
 
 /**
  * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
@@ -418,7 +424,13 @@ private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
  * sends `cancel`, which keeps the session in spec mode.
  */
 @Composable
-private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+private fun SpecApprovalBar(
+    offer: SpecOffer,
+    enabled: Boolean,
+    bounded: Boolean,
+    scrollableChoices: Boolean,
+    onAnswer: (PermissionAnswer) -> Unit,
+) {
     val colors = FactoryTheme.colors
     var approving by rememberSaveable { mutableStateOf(false) }
     var target by rememberSaveable(offer) { mutableStateOf(offer.defaultTarget) }
@@ -439,7 +451,17 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
                 style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             )
             // The choices scroll, so the title and Confirm stay on screen above the plan panel on a short phone.
-            Column(Modifier.fillMaxWidth().heightIn(max = SPEC_CHOICES_MAX_HEIGHT).verticalScroll(rememberScrollState())) {
+            Column(
+                (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                    .fillMaxWidth()
+                    .then(
+                        if (scrollableChoices) {
+                            Modifier.heightIn(max = SPEC_CHOICES_MAX_HEIGHT).verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
                 if (offer.thisChat.isNotEmpty() && offer.newChat.isNotEmpty()) {
                     SpecLabel(stringResource(R.string.chat_spec_continue_in))
                     Column(Modifier.selectableGroup().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

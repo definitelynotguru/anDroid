@@ -2,8 +2,10 @@ package dev.parthd.android
 
 import android.graphics.Rect
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,6 +146,47 @@ class FoldPostureTest {
         assertEquals(FoldPosture.Tabletop(hingeTopPx = hingeY, hingeBottomPx = hingeY + 20), livePosture)
 
         features.value = listOf(fakeFold(Rect(0, hingeY, 1000, hingeY), state = FoldingFeature.State.FLAT))
+        compose.waitForIdle()
+        assertEquals(FoldPosture.Flat, livePosture)
+    }
+
+    @Test
+    fun offCenterHingeBelowMinimumHalfHeightFallsBackToFlatInsteadOfRelocating() {
+        // 673dp window at xxhdpi (3px/dp = 2019px), minHalfPx = 220dp (660px).
+        val windowPx = 673 * 3
+        val minHalfPx = 220 * 3
+
+        val nearBottom = fakeFold(Rect(0, 620 * 3, 841 * 3, 640 * 3))
+        assertEquals(FoldPosture.Flat, tabletopPostureOf(listOf(nearBottom), windowHeightPx = windowPx, minHalfPx = minHalfPx))
+
+        val nearTop = fakeFold(Rect(0, 100 * 3, 841 * 3, 120 * 3))
+        assertEquals(FoldPosture.Flat, tabletopPostureOf(listOf(nearTop), windowHeightPx = windowPx, minHalfPx = minHalfPx))
+
+        val tinyWindow = fakeFold(Rect(0, 190 * 3, 841 * 3, 210 * 3))
+        assertEquals(FoldPosture.Flat, tabletopPostureOf(listOf(tinyWindow), windowHeightPx = 400 * 3, minHalfPx = minHalfPx))
+
+        // Exact 220dp on both halves still enters Tabletop with exact physical bounds preserved.
+        val exactBoundary = fakeFold(Rect(0, 220 * 3, 841 * 3, 240 * 3))
+        assertEquals(
+            FoldPosture.Tabletop(hingeTopPx = 220 * 3, hingeBottomPx = 240 * 3),
+            tabletopPostureOf(listOf(exactBoundary), windowHeightPx = 460 * 3, minHalfPx = minHalfPx),
+        )
+    }
+
+    @Test
+    fun rememberFoldPostureReturnsFlatForOffCenterPhysicalHinge() {
+        val features = MutableStateFlow<List<DisplayFeature>>(emptyList())
+        var livePosture: FoldPosture? = null
+        var offCenterRect = Rect()
+
+        compose.setContent {
+            val density = LocalDensity.current
+            offCenterRect = with(density) { Rect(0, 620.dp.roundToPx(), 841.dp.roundToPx(), 640.dp.roundToPx()) }
+            livePosture = rememberFoldPosture(compose.activity, displayFeatures = { features })
+        }
+        compose.waitForIdle()
+
+        features.value = listOf(fakeFold(offCenterRect))
         compose.waitForIdle()
         assertEquals(FoldPosture.Flat, livePosture)
     }

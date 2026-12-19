@@ -562,7 +562,7 @@ private fun ChatScreenBody(
         }
     }
 
-    val renderBannersAboveComposer: @Composable ColumnScope.() -> Unit = {
+    val renderBannersAboveComposer: @Composable ColumnScope.(scrollableQueued: Boolean) -> Unit = { scrollableQueued ->
         if (startingNewChat) {
             BasicText(
                 stringResource(R.string.chat_spec_starting_new_chat),
@@ -679,7 +679,7 @@ private fun ChatScreenBody(
                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
             )
         }
-        if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
+        if (state.queued.isNotEmpty()) QueuedStrip(state.queued, scrollable = scrollableQueued)
         if (permission == null && question == null) {
             SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
             MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
@@ -687,14 +687,9 @@ private fun ChatScreenBody(
     }
 
     val tabletopClock = LocalTabletopClock.current
-    val workingTicking = state.working &&
-        compaction != Compaction.Running &&
-        !pendingPermission &&
-        !pendingQuestion &&
-        state.workingState != "waiting_for_tool_confirmation"
-    // Hoisted above Flat <-> Tabletop branches so folding mid-turn preserves elapsed working duration.
-    val workingStartedAtMs = rememberSaveable(controller.machineId, controller.sessionId, workingTicking) {
-        if (workingTicking) tabletopClock() else 0L
+    // Hoisted above Flat <-> Tabletop branches and keyed on working so folding mid-turn and approval pauses preserve elapsed duration.
+    val workingStartedAtMs = rememberSaveable(controller.machineId, controller.sessionId, state.working) {
+        if (state.working) tabletopClock() else 0L
     }.takeIf { it > 0L }
 
     val currentCovered by rememberUpdatedState(covered)
@@ -867,6 +862,7 @@ private fun ChatScreenBody(
                 workingStartedAtMs = workingStartedAtMs,
                 compacting = compaction == Compaction.Running,
                 hasPendingPrompt = pendingPermission || pendingQuestion,
+                hasQueued = state.queued.isNotEmpty(),
                 ready = ready,
                 onStop = controller::stop,
                 plan = activePlan,
@@ -888,8 +884,8 @@ private fun ChatScreenBody(
                         ) { renderPane(openTab) }
                     }
                 },
-                bannersAboveComposer = renderBannersAboveComposer,
-                composer = { showStopInComposer -> renderComposer(pendingPermission || pendingQuestion || showStopInComposer, false) },
+                bannersAboveComposer = { renderBannersAboveComposer(false) },
+                composer = { renderComposer(pendingPermission || pendingQuestion, false) },
             )
         } else {
         Column(
@@ -930,7 +926,7 @@ private fun ChatScreenBody(
                 }
                 // An open strip and a spec's panel together can push the approval buttons off a short screen.
                 if (!pendingPermission && !pendingQuestion) activePlan?.let { PlanStrip(it) }
-                renderBannersAboveComposer()
+                renderBannersAboveComposer(true)
                 renderComposer(true, true)
                 Spacer(Modifier.height(4.dp))
             }
@@ -1507,15 +1503,22 @@ private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
 @Composable
-internal fun QueuedStrip(queued: List<QueuedMessage>) {
+internal fun QueuedStrip(queued: List<QueuedMessage>, scrollable: Boolean = true) {
     val colors = FactoryTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = QUEUED_STRIP_MAX_HEIGHT)
             .background(colors.surface, FactoryTheme.shapes.surface)
             .border(1.dp, colors.borderOuter, FactoryTheme.shapes.surface)
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier
+                        .heightIn(max = QUEUED_STRIP_MAX_HEIGHT)
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
