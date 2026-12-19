@@ -180,12 +180,14 @@ internal fun filterMatches(
     lookBack: LookBackWindow = LookBackWindow.All,
     project: String? = null,
     sortBy: SessionSortBy = SessionSortBy.Recent,
+    machine: String? = null,
 ): List<SearchMatch> {
     val listed = known.associateBy { it.machineId to it.id }
     val filtered = matches
         .map { match -> Triple(match, listed[match.machineId to match.sessionId], matchTime(match, listed[match.machineId to match.sessionId])) }
-        .filter { (_, session, at) ->
-            (status == null || session?.status == status) &&
+        .filter { (match, session, at) ->
+            (machine == null || match.machineId == machine) &&
+                (status == null || session?.status == status) &&
                 (project == null || session?.cwd?.let(::lastSegment) == project) &&
                 (activity.isEmpty() || (at != null && ageBucket(nowMillis, at) in activity)) &&
                 (lookBack == LookBackWindow.All || (at != null && matchesLookBack(nowMillis, at, lookBack)))
@@ -338,7 +340,7 @@ fun AllSessionsScreen(
     val cloudOnlySet = remember(searchResults, machines) {
         searchResults?.let { cloudOnly(it, machines) }.orEmpty()
     }
-    val shownMatches = remember(searchResults, known, cloudOnlySet, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy) {
+    val shownMatches = remember(searchResults, known, cloudOnlySet, machineFilter, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy) {
         if (searchResults == null) {
             emptyList()
         } else {
@@ -351,6 +353,7 @@ fun AllSessionsScreen(
                 lookBack,
                 projectFilter,
                 sortBy,
+                machineFilter,
             )
         }
     }

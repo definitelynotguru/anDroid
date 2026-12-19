@@ -282,8 +282,9 @@ private fun ChatScreenBody(
         }
     }
     var activeSheet by rememberSaveable(stateSaver = ChatSheet.Saver) { mutableStateOf<ChatSheet?>(null) }
-    val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+    val fileLeaving by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
+    val asking = !embedded && fileLeaving
     val shownSheet = if (asking) null else activeSheet
     val window = currentWindowClass()
     val openTab = panel.shown
@@ -429,9 +430,11 @@ private fun ChatScreenBody(
         }
     }
     val leaveFor: (SessionExit) -> Unit = { if (files.requestLeave(it)) exitTo(it) }
-    LaunchedEffect(files) {
-        files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
-            if (go) files.takeLeave()?.let { exitTo(it) }
+    if (!embedded) {
+        LaunchedEffect(files) {
+            files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+                if (go) files.takeLeave()?.let { exitTo(it) }
+            }
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
@@ -1092,14 +1095,16 @@ private fun ChatScreenBody(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
-        LeaveWithEditSheet(
-            files,
-            onStay = {
-                leaveHost?.cancel()
-                panel.open(PanelTab.Files)
-                closeRewind()
-            },
-        )
+        if (!embedded) {
+            LeaveWithEditSheet(
+                files,
+                onStay = {
+                    leaveHost?.cancel()
+                    panel.open(PanelTab.Files)
+                    closeRewind()
+                },
+            )
+        }
     }
 }
 

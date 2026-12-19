@@ -456,6 +456,7 @@ class MissionControlsScreenTest {
             answers = mapOf(
                 "daemon.list_files" to """{"files":["README.md"],"totalFiles":1,"truncated":false}""",
                 "daemon.get_workspace_file_content" to """{"content":"hello\n","byteLength":6,"fingerprint":"fp1"}""",
+                "daemon.get_context_breakdown" to """{"modelId":"m1","modelDisplayName":"Model One","contextBudget":200000,"usedTokens":84000,"freeTokens":116000,"categories":[{"name":"System prompt","tokens":84000,"colorKey":"system"}]}""",
             ),
         )
         val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
@@ -479,9 +480,11 @@ class MissionControlsScreenTest {
             }
         }
 
-        // Mission with 0 features shows en dash instead of 0/0.
+        // Mission with 0 features shows en dash instead of 0/0, and MissionScreen loads context usage for the USAGE metric.
         compose.onNodeWithText("–").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("0/0").fetchSemanticsNodes().size)
+        awaitCondition("USAGE metric 42%") { compose.onAllNodesWithText("42%").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("42%").assertIsDisplayed()
 
         // Open README.md on the Files tab and make an unsaved edit.
         compose.onNodeWithText("Files").performScrollTo().performClick()
@@ -508,9 +511,12 @@ class MissionControlsScreenTest {
         compose.onAllNodesWithText("Cancel").onLast().performClick()
         awaitCondition("Leave prompt dismissed again") { compose.onAllNodesWithText("Discard").fetchSemanticsNodes().isEmpty() }
 
-        // Header Back arrow prompts for leaving the mission, and Discard lets onBack run.
+        // Switching to the Chat tab with an unsaved edit still shows only MissionScreen's single prompt (no duplicate from embedded ChatScreen).
+        compose.onNodeWithText("Chat").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithContentDescription("Back").performClick()
         awaitCondition("Leave session prompt") { compose.onAllNodesWithText("Save changes before leaving this session?").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, compose.onAllNodesWithText("Discard").fetchSemanticsNodes().size)
         assertEquals(0, backed)
         compose.onNodeWithText("Discard").performClick()
         awaitCondition("onBack called after Discard") { backed == 1 }

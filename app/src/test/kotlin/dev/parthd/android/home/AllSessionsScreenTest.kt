@@ -821,5 +821,17 @@ class AllSessionsScreenTest {
 
         compose.onNodeWithText("CACHYOS").assertIsDisplayed()
         compose.onNodeWithText("AEVUM").assertIsDisplayed()
+
+        // Computer filter immediately scopes search matches to the picked machine.
+        assertEquals(
+            listOf("s1"),
+            filterMatches(results.matches, emptyList(), status = null, machine = "cachyos").map { it.sessionId },
+        )
+        openFilters()
+        compose.onAllNodesWithText("Computer")[0].performClick()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("cachyos")).performClick()
+        closeFilters()
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Deploy").fetchSemanticsNodes().size)
     }
 }

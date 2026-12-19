@@ -168,6 +168,9 @@ private fun MissionScreenBody(
             value = System.currentTimeMillis()
         }
     }
+    LaunchedEffect(controller, status, state.working) {
+        if (status == ChatStatus.Ready && !state.working) controller.loadContext()
+    }
     val usagePercent = remember(contextUsage) {
         val loaded = (contextUsage as? ContextUsage.Loaded)?.breakdown
         if (loaded != null && loaded.contextBudget > 0L) {
@@ -198,8 +201,13 @@ private fun MissionScreenBody(
     }
     LaunchedEffect(files) {
         files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
-            if (go && files.takeLeave() == SessionExit.Leave) {
-                if (leaveHost?.hasPending == true) leaveHost.proceed() else currentOnBack()
+            if (!go) return@collect
+            when (val exit = files.takeLeave()) {
+                SessionExit.Leave -> if (leaveHost?.hasPending == true) leaveHost.proceed() else currentOnBack()
+                is SessionExit.Fork -> controller.fork(exit.title)
+                SessionExit.Archive -> controller.archive()
+                is SessionExit.Rewind -> controller.rewind(exit.message)
+                is SessionExit.RewoundTo, null -> Unit
             }
         }
     }
