@@ -145,6 +145,8 @@ internal fun Sidebar(
     workstreams: CloudState<List<Workstream>>? = null,
     onWorkstream: (Workstream) -> Unit = {},
     selectedWorkstream: String? = null,
+    onAutomations: () -> Unit = {},
+    selectedAutomations: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
     var more by rememberSaveable { mutableStateOf(false) }
@@ -167,6 +169,7 @@ internal fun Sidebar(
     val navRows = @Composable {
         Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
             NavRow(R.drawable.ic_plus, stringResource(R.string.sidebar_new_session), onNewSession)
+            NavRow(R.drawable.ic_arrow_right_left, stringResource(R.string.sidebar_automations), onAutomations, selected = selectedAutomations)
             NavRow(R.drawable.ic_search, stringResource(R.string.sidebar_search), onSearch)
             NavRow(
                 R.drawable.ic_ellipsis,
@@ -375,16 +378,22 @@ private fun NavRow(
     label: String,
     onClick: () -> Unit,
     dim: Boolean = false,
+    selected: Boolean = false,
     expanded: Boolean? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
-    val tint = if (dim) colors.textTertiary else colors.textSecondary
+    val tint = when {
+        selected -> colors.textPrimary
+        dim -> colors.textTertiary
+        else -> colors.textSecondary
+    }
     val state = expanded?.let { stringResource(if (it) R.string.sidebar_expanded else R.string.sidebar_collapsed) }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
+            .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.surface).semantics { this.selected = true } else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .then(if (state != null) Modifier.semantics { stateDescription = state } else Modifier)
             .padding(horizontal = 10.dp),

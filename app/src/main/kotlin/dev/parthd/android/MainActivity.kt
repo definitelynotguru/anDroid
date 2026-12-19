@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.automations.AutomationsScreen
 import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.Forked
@@ -262,10 +263,13 @@ class MainActivity : ComponentActivity() {
                                     session.machines.refresh()
                                     session.sessions.refresh()
                                     session.workstreams.refresh()
+                                    session.automations.refresh()
                                 },
                                 workstreams = sidebarWorkstreams(session.workstreams),
                                 onWorkstream = { fromHome(Screen.Workstream(it.id, it.title.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
                                 selectedWorkstream = (router.top as? Screen.Workstream)?.id,
+                                onAutomations = { fromHome(Screen.Automations) },
+                                selectedAutomations = router.top == Screen.Automations,
                             )
                         },
                         home = {
@@ -375,6 +379,16 @@ class MainActivity : ComponentActivity() {
                                         onRetry = session.search::retry,
                                         onBack = { router.requestClose(screen) },
                                         onOpen = { machineId, sessionId, title -> router.requestPush(Screen.Session(OpenSession(machineId, sessionId, title))) },
+                                    )
+                                }
+                                Screen.Automations -> saved.SaveableStateProvider("automations") {
+                                    val automations = session.automations.collectShown()
+                                    val automationsRefreshing by session.automations.refreshing.collectAsStateWithLifecycle(session.automations.isRefreshing)
+                                    AutomationsScreen(
+                                        state = automations,
+                                        refreshing = automationsRefreshing,
+                                        onRefresh = session.automations::refresh,
+                                        onOpenWeb = { openInCustomTab(it) },
                                     )
                                 }
                                 Screen.Inbox -> saved.SaveableStateProvider("inbox") {
