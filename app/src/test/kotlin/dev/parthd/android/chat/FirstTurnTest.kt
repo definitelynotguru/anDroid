@@ -3968,6 +3968,64 @@ class FirstTurnTest {
     }
 
     @Test
+    fun unansweredRetryWithAttachmentRestoresAttachmentAfterPostAddReconcileTimeout(): Unit = runBlocking {
+        val dropOnAdd = ScriptedDaemon("[]")
+        val holdAdd = CountDownLatch(1)
+        dropOnAdd.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropOnAdd)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 150.milliseconds,
+        )
+        val chat = live.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        dropOnAdd.awaitCalls("daemon.add_user_message", 1)
+
+        // Drop the socket so add_user_message is unanswered, then let post-add reconciliation time out.
+        firstConn.connection.close()
+        holdAdd.countDown()
+        val failingLoad = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
+        val failingConn = daemons.connect(failingLoad)
+        connections.value = mapOf("box" to failingConn)
+
+        val timedOut = live.turns.await { turns ->
+            (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null
+        }.single()
+        assertEquals(
+            FirstTurnPhase.Unknown("s1", created = true, resume = false, error = ChatSessions.START_CHECK_TIMEOUT),
+            timedOut.phase,
+        )
+        assertTrue("attachment stays held until reconciliation confirms NotFound", chat.draft.value.items.isEmpty())
+
+        val healthy = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(healthy))
+        failingConn.connection.close()
+
+        live.retryUnknown("a1")
+        val settled = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }.single()
+        assertEquals(FirstTurnPhase.Refused("s1", ChatSessions.NOT_SENT), settled.phase)
+        val restored = withTimeoutOrNull(2_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals(
+            "attachment must return to composer after post-add timeout and Retry -> NotFound",
+            listOf("notes.txt"),
+            restored?.items?.map { it.name },
+        )
+        assertEquals(0, healthy.count("daemon.add_user_message"))
+    }
+
+    @Test
     fun aReconnectLoadOverlappingReplacementTimeoutPreservesUnverifiedNotice(): Unit = runBlocking {
         val heldSend = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
