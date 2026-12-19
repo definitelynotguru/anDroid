@@ -545,7 +545,7 @@ private fun ChatScreenBody(
                         style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
                     )
                 } else {
-                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
+                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer, offline = status != ChatStatus.Ready)
                 }
             }
             Column(
@@ -677,7 +677,7 @@ private fun ChatScreenBody(
                         style = FactoryTheme.type.caption.copy(color = colors.errorText),
                     )
                 }
-                if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
+                if (state.queued.isNotEmpty()) QueuedStrip(state.queued, offline = status != ChatStatus.Ready)
                 val ready = status == ChatStatus.Ready
                 val permission = state.pendingPermissions.firstOrNull()
                 val question = state.pendingQuestions.firstOrNull()
@@ -1520,7 +1520,7 @@ internal fun UnreachableComputerCard(
 }
 
 @Composable
-internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null) {
+internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null, offline: Boolean = false) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var follow by rememberSaveable { mutableStateOf(true) }
@@ -1558,7 +1558,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
                 }
             }
         }
-        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
+        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind, offline) }
     }
 }
 
@@ -1580,7 +1580,7 @@ private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
 @Composable
-internal fun QueuedStrip(queued: List<QueuedMessage>) {
+internal fun QueuedStrip(queued: List<QueuedMessage>, offline: Boolean = false) {
     val colors = FactoryTheme.colors
     val bubbleShape = RoundedCornerShape(10.dp)
     val dashColor = colors.borderStrong
@@ -1637,7 +1637,7 @@ internal fun QueuedStrip(queued: List<QueuedMessage>) {
                         colorFilter = ColorFilter.tint(colors.textTertiary),
                     )
                     BasicText(
-                        text = stringResource(R.string.chat_queued_offline),
+                        text = stringResource(if (offline) R.string.chat_queued_offline else R.string.chat_queued_online),
                         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

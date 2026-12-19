@@ -834,4 +834,32 @@ class AllSessionsScreenTest {
         compose.onNodeWithText("Fix CI").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Deploy").fetchSemanticsNodes().size)
     }
+
+    @Test
+    fun projectFilterNarrowsSessionsAndSearchMatches() {
+        val alphaSession = SessionSummary("s-a", "cachyos", "Alpha work", SessionStatus.Idle, "/work/alpha", 300)
+        val betaSession = SessionSummary("s-b", "cachyos", "Beta work", SessionStatus.Idle, "/work/beta", 200)
+        val both = listOf(alphaSession, betaSession)
+        assertEquals(
+            listOf("s-a"),
+            filterSessions(both, machineId = null, status = null, project = "alpha").map { it.id },
+        )
+        val matches = listOf(
+            SearchMatch("cachyos", "s-a", "Alpha work", 300_000, snippetOf("hit")),
+            SearchMatch("cachyos", "s-b", "Beta work", 200_000, snippetOf("hit")),
+        )
+        assertEquals(
+            listOf("s-a"),
+            filterMatches(matches, both, status = null, project = "alpha").map { it.sessionId },
+        )
+
+        show(sessions = SessionsState.Loaded(groupProjects(both, emptyMap())))
+        openFilters()
+        compose.onNodeWithText("Project").performClick()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("alpha")).performClick()
+        closeFilters()
+
+        compose.onNodeWithText("Alpha work").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Beta work").fetchSemanticsNodes().size)
+    }
 }

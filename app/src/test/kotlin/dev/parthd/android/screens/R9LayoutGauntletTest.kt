@@ -57,6 +57,8 @@ import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.android.ui.theme.FactoryTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -272,10 +274,10 @@ class R9LayoutGauntletTest {
             Column(Modifier.fillMaxSize()) {
                 StatusBanner(ChatStatus.Connecting, onRetry = {}, onReconnect = {})
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    Transcript(items, showWorking = false, workingState = "idle")
+                    Transcript(items, showWorking = false, workingState = "idle", offline = true)
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    QueuedStrip(listOf(QueuedMessage("q1", "Run the full test suite once back online.")))
+                    QueuedStrip(listOf(QueuedMessage("q1", "Run the full test suite once back online.")), offline = true)
                     Composer(
                         draft = draft,
                         prompt = ComposerPrompt.WaitingForSession,
@@ -296,8 +298,28 @@ class R9LayoutGauntletTest {
                 control("Retry now", compose.onNodeWithText("Retry now"), minWidth = 44.dp, minHeight = 32.dp),
             )
             assertNoRowOverlap(bannerControls)
-            control("Queue placeholder", compose.onNodeWithText("Queue a message…"), minWidth = 60.dp, minHeight = 16.dp)
+            control("Waiting placeholder", compose.onNodeWithText("Waiting for session…"), minWidth = 60.dp, minHeight = 16.dp)
+            assertEquals(2, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
         }
+    }
+
+    @Test
+    fun onlinePendingBubbleAndQueuedStripUseNeutralQueuedCaption() {
+        val items = listOf(
+            TranscriptItem.UserMessage("u1", "Check lint status.", pending = true),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        Transcript(items, showWorking = true, workingState = "streaming", offline = false)
+                    }
+                    QueuedStrip(listOf(QueuedMessage("q1", "Then run tests.")), offline = false)
+                }
+            }
+        }
+        assertEquals(2, compose.onAllNodesWithText("Queued").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
     }
 
     @Test

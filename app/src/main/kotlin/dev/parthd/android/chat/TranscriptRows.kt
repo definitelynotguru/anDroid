@@ -114,10 +114,10 @@ internal fun toolIcon(name: String): Int = when (name) {
 }
 
 @Composable
-fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null) {
+fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null, offline: Boolean = false) {
     val colors = FactoryTheme.colors
     when (item) {
-        is TranscriptItem.UserMessage -> UserMessage(item, rewind)
+        is TranscriptItem.UserMessage -> UserMessage(item, rewind, offline)
         is TranscriptItem.AssistantText -> SelectionContainer {
             Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
         }
@@ -163,7 +163,7 @@ private val UserBubbleShape = RoundedCornerShape(8.dp)
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) {
+private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?, offline: Boolean) {
     val colors = FactoryTheme.colors
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
@@ -212,7 +212,7 @@ private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) 
                         colorFilter = ColorFilter.tint(colors.textTertiary),
                     )
                     BasicText(
-                        text = stringResource(R.string.chat_queued_offline),
+                        text = stringResource(if (offline) R.string.chat_queued_offline else R.string.chat_queued_online),
                         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

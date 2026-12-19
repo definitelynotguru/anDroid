@@ -356,4 +356,25 @@ class MissionScreensTest {
         list.performScrollToNode(hasText("No progress entries yet"))
         compose.onNodeWithText("No progress entries yet").assertIsDisplayed()
     }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp")
+    fun missionRowsRenderShortPathFormattedTimestampAndRelativeAgeFallback() {
+        val realTimeSec = 1_700_000_500L
+        val rows = listOf(
+            MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 1_700_000_000L, realTimeSec, null, workingDirectory = "/home/dev/projects/shop"),
+            MissionRow("o2", "box", "Workstation", "Fresh", MissionState.Paused, "app", 0, 0, 0L, 0L, null, workingDirectory = "/work/app"),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+                }
+            }
+        }
+        compose.onNodeWithText("~/projects/shop · Workstation").assertIsDisplayed()
+        compose.onNodeWithText(missionTimestamp(realTimeSec)).assertIsDisplayed()
+        compose.onNodeWithText("/work/app · Workstation").assertIsDisplayed()
+        compose.onNodeWithText("–").assertIsDisplayed()
+    }
 }

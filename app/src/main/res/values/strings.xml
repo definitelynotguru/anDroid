@@ -75,7 +75,7 @@
     <string name="chat_placeholder_new">What would you like to work on?</string>
     <string name="chat_placeholder">Type your message…</string>
     <string name="chat_placeholder_follow_up">Send follow-up</string>
-    <string name="chat_placeholder_waiting">Queue a message…</string>
+    <string name="chat_placeholder_waiting">Waiting for session…</string>
     <string name="chat_placeholder_select_option">Select an option…</string>
     <string name="chat_placeholder_questionnaire">Respond to the questionnaire above…</string>
     <string name="chat_send">Send</string>
@@ -239,6 +239,7 @@
     <string name="plan_step_pending">Pending</string>
     <string name="chat_connecting">Offline. Reconnecting…</string>
     <string name="chat_retry_now">Retry now</string>
+    <string name="chat_queued_online">Queued</string>
     <string name="chat_queued_offline">Queued. Sends when you\'re back online</string>
     <string name="cant_reach_title">Can\'t reach your computer</string>
     <string name="cant_reach_body_machine">anDroid lost the desktop daemon on %1$s. Check that Factory is running there and that both devices can see each other.</string>
