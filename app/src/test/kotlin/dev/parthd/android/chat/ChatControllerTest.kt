@@ -678,6 +678,48 @@ class ChatControllerTest {
         chat.close()
     }
 
+    @Test
+    fun aGitActionCancelledBeforeItStartsLeavesGitActionsRunnable() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
+            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
+            "unstagedTotalAdditions":1,"pullRequestStatus":{"state":"none"}}}"""
+        val queueNew = AtomicBoolean(false)
+        val queued = ConcurrentLinkedQueue<Runnable>()
+        val switchable = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (queueNew.get()) queued.add(block) else Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val parentScope = CoroutineScope(SupervisorJob() + switchable)
+        try {
+            val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, parentScope)
+            chat.status.await { it == ChatStatus.Ready }
+            chat.changes.state.await { it.diff != null }
+
+            val chatJob = parentScope.coroutineContext.job.children.single()
+            val before = chatJob.children.toSet()
+            queueNew.set(true)
+            assertTrue(chat.runGitAction(GitAction.Commit))
+            val launched = (chatJob.children.toSet() - before).single()
+            launched.cancel()
+            queueNew.set(false)
+            while (true) {
+                val next = queued.poll() ?: break
+                next.run()
+            }
+
+            assertTrue(chat.runGitAction(GitAction.Commit))
+            withTimeout(5_000) {
+                while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10)
+            }
+            chat.close()
+        } finally {
+            queueNew.set(false)
+            parentScope.cancel()
+        }
+    }
+
     private suspend fun gitReady(daemon: ScriptedDaemon, pullRequest: String = """{"state":"none"}""", remote: String = "git@github.com:owner/repo.git"): ChatController {
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
             "remoteUrl":"$remote","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],

@@ -24,6 +24,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -347,6 +348,29 @@ class RewindTest {
         assertTrue(daemon.calls.none { it.first == ARCHIVE })
         compacting.countDown()
         chat.compaction.await { it is Compaction.Done }
+    }
+
+    @Test
+    fun aCancelledRewindResetsRunningToIdle() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val dedicatedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
+            val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, dedicatedScope)
+            chat.status.await { it == ChatStatus.Ready }
+            chat.state.await { it.items.isNotEmpty() }
+
+            assertTrue(chat.rewind(chat.second()))
+            assertEquals(Rewind.Running, chat.rewind.value)
+            dedicatedScope.cancel()
+            held.countDown()
+            dedicatedScope.coroutineContext.job.join()
+            assertEquals(Rewind.Idle, chat.rewind.value)
+        } finally {
+            held.countDown()
+            dedicatedScope.cancel()
+        }
     }
 
     @Test

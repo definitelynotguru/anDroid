@@ -13,6 +13,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
@@ -153,5 +156,32 @@ class HeldTest {
         assertEquals(1, closes.get())
         assertFalse(gate.close())
         assertEquals(1, closes.get())
+    }
+
+    @Test
+    fun createCloseGateConcurrentCloseAndOnCreatedClosesExactlyOnce() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(200) {
+                val closes = AtomicInteger()
+                val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+                val barrier = CyclicBarrier(2)
+                val createdFuture = pool.submit<Boolean> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    gate.onCreated()
+                }
+                val closeFuture = pool.submit<Boolean> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    gate.close()
+                }
+                val createdReturn = createdFuture.get(5, TimeUnit.SECONDS)
+                val closeReturn = closeFuture.get(5, TimeUnit.SECONDS)
+                assertEquals(1, closes.get())
+                assertEquals(createdReturn, closeReturn)
+                assertFalse(gate.isCreated)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

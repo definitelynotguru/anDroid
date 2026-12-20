@@ -668,7 +668,8 @@ class ChatController internal constructor(
         val stretch = readyStretch()
         if (message.pending || stretch == null || session.value.working || _compaction.value == Compaction.Running) return false
         if (_rewind.getAndUpdate { if (it == Rewind.Running) it else Rewind.Running } == Rewind.Running) return false
-        scope.launchHeld(Hold.once { _rewind.compareAndSet(Rewind.Running, Rewind.Idle) }) {
+        val settled = AtomicBoolean(false)
+        scope.launchHeld(Hold.once { if (!settled.get()) _rewind.compareAndSet(Rewind.Running, Rewind.Idle) }) {
             try {
                 val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
                 val created = stretch.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
@@ -679,12 +680,14 @@ class ChatController internal constructor(
                         ?.takeIf { it.success }
                         ?.let { onArchived(it.archivedAt) }
                 }
+                settled.set(true)
                 _rewind.value = Rewind.Idle
                 _rewinds.send(Rewound(created, message.text))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "execute_rewind failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                settled.set(true)
                 _rewind.value = Rewind.Failed(describe(e))
             }
         }

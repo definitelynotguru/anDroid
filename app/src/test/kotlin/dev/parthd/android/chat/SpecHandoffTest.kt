@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import kotlinx.coroutines.job
+import java.util.concurrent.atomic.AtomicBoolean
 
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
@@ -125,6 +128,32 @@ class SpecHandoffTest {
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun sendWhenReadyClosesItsHoldWhenCancelledBeforeSettling() = runBlocking {
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val released = AtomicBoolean(false)
+        val settled = AtomicBoolean(false)
+        try {
+            val chat = ChatController(
+                "box",
+                SESSION,
+                MutableStateFlow(emptyMap()),
+                syntheticCredentials,
+                broker,
+                parentScope,
+            )
+            chat.sendWhenReady("Implement the approved spec", Hold.once { released.set(true) }) {
+                settled.set(true)
+            }
+            parentScope.cancel()
+            parentScope.coroutineContext.job.join()
+            assertTrue(released.get())
+            assertFalse(settled.get())
+        } finally {
+            parentScope.cancel()
+        }
     }
 
     @Test
