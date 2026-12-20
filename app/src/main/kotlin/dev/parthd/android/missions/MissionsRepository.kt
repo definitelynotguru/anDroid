@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
 import dev.parthd.android.SessionKey
 import dev.parthd.android.debug.Category
@@ -175,7 +176,7 @@ class MissionsRepository(
     fun show(): () -> Unit {
         ask()
         shown.update { it + 1 }
-        return { shown.update { it - 1 } }
+        return Hold.once { shown.update { it - 1 } }::close
     }
 
     private suspend fun follow(id: MachineId, stretch: ReadyStretch) {

@@ -166,6 +166,7 @@ internal object PanelDraftSpills {
 
     @Volatile
     internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    @Suppress("DetachedCoroutineScope") // Process-lifetime singleton scope so draft spill writes survive Activity recreation.
     private val ioScope = CoroutineScope(SupervisorJob())
     private val ioLock = Any()
     internal val inFlightWrites = ConcurrentHashMap<String, Job>()

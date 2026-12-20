@@ -1,0 +1,157 @@
+package dev.parthd.android
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+
+class HeldTest {
+
+    @Test
+    fun holdRunsItsReleaseActionAtMostOnce() {
+        val count = AtomicInteger()
+        val hold = Hold.once { count.incrementAndGet() }
+
+        hold.close()
+        hold.close()
+        hold.use {}
+
+        assertEquals(1, count.get())
+    }
+
+    @Test
+    fun launchHeldReleasesOnNormalCompletion() = runBlocking {
+        val released = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val job = scope.launchHeld(Hold.once { released.incrementAndGet() }) {}
+            job.join()
+            assertEquals(1, released.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun launchHeldReleasesImmediatelyWhenScopeIsAlreadyCancelled() {
+        val released = AtomicInteger()
+        val ran = AtomicBoolean(false)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).apply { cancel() }
+
+        scope.launchHeld(Hold.once { released.incrementAndGet() }) {
+            ran.set(true)
+        }
+
+        assertFalse(ran.get())
+        assertEquals(1, released.get())
+    }
+
+    @Test
+    fun launchHeldReleasesWhenCancelledBeforeStarting() = runBlocking {
+        val queued = ArrayDeque<Runnable>()
+        val manual = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queued.addLast(block)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + manual)
+        val released = AtomicInteger()
+        val ran = AtomicBoolean(false)
+        try {
+            val job = scope.launchHeld(Hold.once { released.incrementAndGet() }) {
+                ran.set(true)
+            }
+            job.cancel()
+            while (queued.isNotEmpty()) queued.removeFirst().run()
+            assertFalse(ran.get())
+            assertEquals(1, released.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun launchHeldReleasesWhenCancelledMidFlight() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val released = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val job = scope.launchHeld(Hold.once { released.countDown() }) {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+            started.await()
+            job.cancel()
+            job.join()
+            assertEquals(0L, released.count)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun createCloseGateClosesOnceWhenClosedAfterCreate() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+
+        assertFalse(gate.isCreated)
+        assertTrue(gate.onCreated())
+        assertTrue(gate.isCreated)
+        assertEquals(0, closes.get())
+
+        assertTrue(gate.close())
+        assertEquals(1, closes.get())
+
+        assertFalse(gate.close())
+        assertEquals(1, closes.get())
+    }
+
+    @Test
+    fun createCloseGateDefersRemoteCloseUntilInFlightCreateCompletes() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+
+        assertFalse(gate.close())
+        assertEquals(0, closes.get())
+
+        assertFalse(gate.onCreated())
+        assertEquals(1, closes.get())
+
+        assertFalse(gate.close())
+        assertEquals(1, closes.get())
+    }
+
+    @Test
+    fun createCloseGateNeverClosesWhenInFlightCreateFailsAfterClose() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+
+        assertFalse(gate.close())
+        assertFalse(gate.close())
+        assertEquals(0, closes.get())
+    }
+
+    @Test
+    fun createCloseGateAlreadyCreatedClosesOnce() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = true) { closes.incrementAndGet() }
+
+        assertTrue(gate.isCreated)
+        assertTrue(gate.close())
+        assertEquals(1, closes.get())
+        assertFalse(gate.close())
+        assertEquals(1, closes.get())
+    }
+}

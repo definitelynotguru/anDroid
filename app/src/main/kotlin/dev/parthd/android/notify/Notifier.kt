@@ -13,7 +13,9 @@ import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import dev.parthd.android.launchHeld
 import dev.parthd.android.MainActivity
 import dev.parthd.android.RequestKey
 import dev.parthd.android.SessionKey
@@ -198,9 +200,8 @@ class Notifier(
             sent.update { it + 1 }
             if (foreground.value) tracker.start()
         }
-        ownScope.launch {
+        ownScope.launchHeld(Hold.once { sent.update { it - 1 } }) {
             delay(localTurnMillis)
-            sent.update { it - 1 }
         }
     }
 

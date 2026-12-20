@@ -3,6 +3,7 @@ package dev.parthd.android.chat.terminal
 import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import dev.parthd.android.CreateCloseGate
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -404,16 +405,12 @@ class TerminalController(
     private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
         @Volatile private var sink: RemoteIO.Sink? = null
 
-        /** True once the daemon has the PTY: created here, or listed by the daemon. Guarded by `this`. */
-        private var created = existing
-
-        /** The tab closed. A create still in flight then closes the PTY it made. Guarded by `this`. */
-        private var stopped = false
+        private val gate = CreateCloseGate(alreadyCreated = existing) { closeRemote() }
 
         /** The PTY's writer and resize loop, cancelled when the tab closes. */
         @Volatile private var job: Job? = null
 
-        val isCreated: Boolean get() = synchronized(this) { created }
+        val isCreated: Boolean get() = gate.isCreated
 
         private val writes = Channel<String>(Channel.UNLIMITED)
         private val sizes = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -449,14 +446,7 @@ class TerminalController(
                         closed(-1)
                         return@launch
                     }
-                    val orphaned = synchronized(this@DaemonTerminal) {
-                        created = true
-                        stopped
-                    }
-                    if (orphaned) {
-                        closeRemote()
-                        return@launch
-                    }
+                    if (!gate.onCreated()) return@launch
                 }
                 launch {
                     // Keys typed while a write is out go together in the next one, so typing waits one round trip, not one per key.
@@ -504,14 +494,7 @@ class TerminalController(
             writes.close()
             // Ends the session on the phone too, which stops its writer thread and lets the transcript go.
             sink?.onClosed(-1)
-            val made = synchronized(this) {
-                stopped = true
-                created
-            }
-            // Before the create answers, the start closes the PTY itself once it exists.
-            if (!made) return
-            job?.cancel()
-            closeRemote()
+            if (gate.close()) job?.cancel()
         }
 
         fun detach() {

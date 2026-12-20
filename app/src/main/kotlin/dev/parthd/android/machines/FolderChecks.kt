@@ -1,7 +1,9 @@
 package dev.parthd.android.machines
 
 import dev.parthd.android.FolderKey
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import dev.parthd.android.launchHeld
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -15,7 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -55,19 +56,15 @@ class FolderChecks(
             paths.map { FolderKey(machineId, it) }.filter(inFlight::add)
         }
         if (fresh.isEmpty()) return
-        scope.launch {
-            try {
-                for (key in fresh) {
-                    // A daemon without the call fails every path the same way, so the rest wait for the next opening.
-                    val exists = folderExists(stretch, key.path, debug) ?: break
-                    // Released before the answer is published, so an opening that reacts to it can ask again.
-                    synchronized(inFlight) {
-                        inFlight.remove(key)
-                        if (!closed) _known.update { it + (key to exists) }
-                    }
+        scope.launchHeld(Hold.once { synchronized(inFlight) { inFlight.removeAll(fresh.toSet()) } }) {
+            for (key in fresh) {
+                // A daemon without the call fails every path the same way, so the rest wait for the next opening.
+                val exists = folderExists(stretch, key.path, debug) ?: break
+                // Released before the answer is published, so an opening that reacts to it can ask again.
+                synchronized(inFlight) {
+                    inFlight.remove(key)
+                    if (!closed) _known.update { it + (key to exists) }
                 }
-            } finally {
-                synchronized(inFlight) { inFlight.removeAll(fresh.toSet()) }
             }
         }
     }

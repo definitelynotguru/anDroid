@@ -9,15 +9,18 @@ import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.hasMediaType
 import androidx.core.os.BundleCompat
+import dev.parthd.android.Hold
 
 /** A picture pasted into the input. [mimeType] is the paste's own image type, for a provider that gives none. */
 class PastedImage(val uri: Uri, val mimeType: String?)
 
 /** The pictures of one paste, and [grant], the keyboard's read access to them, held until [release]. */
-class PastedImages(val images: List<PastedImage>, internal val grant: InputContentInfo?) {
-    fun release() {
-        grant?.releasePermission()
-    }
+class PastedImages(val images: List<PastedImage>, internal val grant: InputContentInfo?) : AutoCloseable {
+    private val hold = Hold.once { grant?.releasePermission() }
+
+    fun release() = close()
+
+    override fun close() = hold.close()
 }
 
 /** Compose puts a keyboard's [InputContentInfo] here; dropping it lets its finalizer revoke the read grant. */
