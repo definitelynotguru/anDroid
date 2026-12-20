@@ -48,6 +48,7 @@ import dev.parthd.protocol.truncateCodePoints
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RenameSessionParams
+import dev.parthd.protocol.NotFoundKind
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.callOutcome
 import dev.parthd.protocol.runRpcOutcome
@@ -1293,7 +1294,7 @@ class ChatController internal constructor(
             is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                 val message = describe(loadOutcome)
                 recordOutcomeFailure("load_session", debug, loadOutcome)
-                val gone = loadOutcome is RpcOutcome.NotFound
+                val gone = loadOutcome is RpcOutcome.NotFound && loadOutcome.kind == NotFoundKind.Entity
                 val unreachable = loadOutcome is RpcOutcome.Transient && (loadOutcome.cause as? Exception)?.let(::isUnreachableLoadError) == true
                 val handle = synchronized(settingsLock) {
                     stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
@@ -2425,7 +2426,8 @@ class ChatSessions(
             is RpcOutcome.Ok -> initOutcome.value
             is RpcOutcome.NotFound -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                settleTurn(turn.attempt) { FirstTurnPhase.Failed(missingFolderMessage(turn.cwd)) }
+                val reason = if (initOutcome.kind == NotFoundKind.Directory) missingFolderMessage(turn.cwd) else describe(initOutcome)
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason) }
                 return
             }
             is RpcOutcome.AuthRejected -> {
@@ -2643,7 +2645,11 @@ class ChatSessions(
                 forceRefresh = false
                 when (val pollOutcome = runRpcOutcome { checkDelivered(stretch, key.sessionId, credential.bearer, messageId) }) {
                     is RpcOutcome.Ok -> return PollOutcome.Checked(pollOutcome.value)
-                    is RpcOutcome.NotFound -> return PollOutcome.Checked(DeliveryCheck.SessionGone)
+                    is RpcOutcome.NotFound -> {
+                        if (pollOutcome.kind == NotFoundKind.Entity) return PollOutcome.Checked(DeliveryCheck.SessionGone)
+                        debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("message", describe(pollOutcome)) })
+                        delay(reconcileRetry)
+                    }
                     is RpcOutcome.AuthRejected -> {
                         debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(pollOutcome)) })
                         forceRefresh = true

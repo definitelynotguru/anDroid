@@ -204,7 +204,7 @@ internal fun GeneralScreen(
                         shown.refused?.let { refusal ->
                             val reason = when (refusal) {
                                 is Refusal.Refused -> refusal.message
-                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine.machine.name)
+                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine?.machine?.name.orEmpty())
                             }
                             BasicText(
                                 stringResource(R.string.settings_default_refused, fieldName(refusal.field), reason).trim(),

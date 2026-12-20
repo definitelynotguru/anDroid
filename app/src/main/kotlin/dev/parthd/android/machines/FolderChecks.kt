@@ -8,6 +8,7 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.NotFoundKind
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.WorkingDirectoryParams
@@ -78,7 +79,16 @@ class FolderChecks(
 internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: DebugLog): Boolean? =
     when (val outcome = stretch.callOutcome(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))) {
         is RpcOutcome.Ok -> outcome.value.isValid || outcome.value.error?.value != DaemonError.DIRECTORY_NOT_FOUND
-        is RpcOutcome.NotFound -> false
+        is RpcOutcome.NotFound -> if (outcome.kind == NotFoundKind.Directory) {
+            false
+        } else {
+            debug.record(
+                Category.Sessions,
+                "validate_working_directory failed",
+                data = buildJsonObject { put("message", outcome.describeFailure()) },
+            )
+            null
+        }
         is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
             debug.record(
                 Category.Sessions,

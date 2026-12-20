@@ -7,9 +7,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 
 /** Discriminated outcome of a daemon RPC or Factory REST call. */
+enum class NotFoundKind { Entity, Directory }
+
 sealed interface RpcOutcome<out T> {
     data class Ok<T>(val value: T) : RpcOutcome<T>
-    data class NotFound(val detail: String? = null) : RpcOutcome<Nothing>
+    data class NotFound(val detail: String? = null, val kind: NotFoundKind = NotFoundKind.Entity) : RpcOutcome<Nothing>
     data class AuthRejected(val detail: String? = null) : RpcOutcome<Nothing>
     data class Refused(val code: Int? = null, val detail: String? = null) : RpcOutcome<Nothing>
     data class Transient(val cause: Throwable) : RpcOutcome<Nothing>
@@ -19,15 +21,15 @@ fun classifyDaemonFailure(t: Throwable): RpcOutcome<Nothing> {
     if (t is CancellationException && t !is TimeoutCancellationException) throw t
     return when (t) {
         is DaemonError -> when {
-            t.code == DaemonError.ENTITY_NOT_FOUND -> RpcOutcome.NotFound(t.message)
+            t.code == DaemonError.ENTITY_NOT_FOUND -> RpcOutcome.NotFound(t.message, NotFoundKind.Entity)
             t.code == DaemonError.INVALID_PARAMS && t.message.contains(DaemonError.DIRECTORY_NOT_FOUND, ignoreCase = true) ->
-                RpcOutcome.NotFound(t.message)
+                RpcOutcome.NotFound(t.message, NotFoundKind.Directory)
             t.code == DaemonError.AUTHENTICATION_ERROR -> RpcOutcome.AuthRejected(t.message)
             else -> RpcOutcome.Refused(t.code, t.message)
         }
         is FactoryRestException -> when (t.status) {
             401, 403 -> RpcOutcome.AuthRejected(t.message)
-            404 -> RpcOutcome.NotFound(t.message)
+            404 -> RpcOutcome.NotFound(t.message, NotFoundKind.Entity)
             else -> RpcOutcome.Refused(t.status, t.message)
         }
         is NotConnectedException,

@@ -264,6 +264,77 @@ class SilentCatchDetectorTest {
         ).expectClean()
     }
 
+    @Test
+    fun flagsSwallowedCancellationThroughInlineForEachLambda() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.sessions
+
+                class BatchLoader {
+                    var failed: String? = null
+
+                    suspend fun loadAll(items: List<String>) {
+                        items.forEach { item ->
+                            try {
+                                failed = item
+                            } catch (e: Exception) {
+                                failed = e.message
+                            }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/sessions/BatchLoader.kt:10: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                        } catch (e: Exception) {
+                          ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun respectsSuppressSilentBroadCatch() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.debug
+
+                class Journal {
+                    @Suppress("SilentBroadCatch")
+                    fun record(): String? = try {
+                        "ok"
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun ignoresSilentBroadCatchOutsideAppPackage() {
+        check(
+            kotlin(
+                """
+                package com.example
+
+                class ExternalHelper {
+                    fun parse(): String? = try {
+                        "x"
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
     private companion object {
         val precompiledStubsJar: TestFile = run {
             val path = System.getProperty("lint.test.stubs.jar")

@@ -293,6 +293,24 @@ class FilesTabTest {
     }
 
     @Test
+    fun disconnectingAfterLoadingKeepsCachedSearchAndTreeVisible() {
+        openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("src/hello.kt")
+
+        disconnect()
+        compose.waitForIdle()
+        compose.onNodeWithText("src/hello.kt").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Offline. Reconnect to see files.").fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextReplacement("")
+        compose.waitForIdle()
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Offline. Reconnect to see files.").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun leavingTheTabAndComingStraightBackListsAgain() {
         val daemon = openFiles()
         awaitText("README.md")

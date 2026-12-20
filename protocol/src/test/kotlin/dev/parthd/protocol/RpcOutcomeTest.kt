@@ -16,12 +16,12 @@ import org.junit.Test
 class RpcOutcomeTest {
 
     @Test
-    fun classifiesDaemonEntityNotFoundAndDirectoryNotFoundAsNotFound() {
+    fun classifiesDaemonEntityNotFoundAndDirectoryNotFoundWithDistinctKinds() {
         val sessionMissing = classifyDaemonFailure(DaemonError(DaemonError.ENTITY_NOT_FOUND, "session missing"))
-        assertEquals(RpcOutcome.NotFound("session missing"), sessionMissing)
+        assertEquals(RpcOutcome.NotFound("session missing", NotFoundKind.Entity), sessionMissing)
 
         val dirMissing = classifyDaemonFailure(DaemonError(DaemonError.INVALID_PARAMS, "Directory not found: /tmp/gone"))
-        assertEquals(RpcOutcome.NotFound("Directory not found: /tmp/gone"), dirMissing)
+        assertEquals(RpcOutcome.NotFound("Directory not found: /tmp/gone", NotFoundKind.Directory), dirMissing)
     }
 
     @Test

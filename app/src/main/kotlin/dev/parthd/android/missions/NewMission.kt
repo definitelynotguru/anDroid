@@ -14,6 +14,7 @@ import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.MissionReadiness
 import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.NotFoundKind
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionTag
@@ -113,7 +114,8 @@ class MissionCreator(
                     is RpcOutcome.Ok -> outcome.value.warning
                     is RpcOutcome.NotFound -> {
                         debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(outcome)) })
-                        return@launchWork NewMissionState.Failed(missingFolderMessage(clean.cwd))
+                        if (outcome.kind == NotFoundKind.Directory) return@launchWork NewMissionState.Failed(missingFolderMessage(clean.cwd))
+                        null
                     }
                     is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                         debug.record(
@@ -217,7 +219,8 @@ class MissionCreator(
             is RpcOutcome.Ok -> outcome.value
             is RpcOutcome.NotFound -> {
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(outcome)) })
-                return NewMissionState.Failed(missingFolderMessage(draft.cwd))
+                val reason = if (outcome.kind == NotFoundKind.Directory) missingFolderMessage(draft.cwd) else describe(outcome)
+                return NewMissionState.Failed(reason)
             }
             is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                 debug.record(

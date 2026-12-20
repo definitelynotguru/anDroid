@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.Loadable
 import dev.parthd.android.MachineId
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
@@ -1012,6 +1013,42 @@ class ChatControllerTest {
 
         assertEquals(null, daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
         assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        chat.close()
+    }
+
+    @Test
+    fun aFailedDiffRefreshKeepsThePreviousDiffWithRefreshError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+
+        daemon.errors = mapOf("daemon.get_git_diff" to """{"code":-32000,"message":"diff refresh refused"}""")
+        chat.changes.refresh()
+        val after = chat.changes.state.await { !it.loading && it.error != null }
+
+        assertTrue(after.body is Loadable.Content)
+        assertEquals(listOf("a.kt"), after.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        assertEquals("diff refresh refused", after.error)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedDirectGitCommitClearsCommittingAndSetsCommitError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        daemon.errors = mapOf("daemon.git_commit" to """{"code":-32000,"message":"nothing to commit"}""")
+        chat.changes.commit("Fix it")
+        val after = chat.changes.state.await { !it.committing && it.commitError != null }
+
+        assertEquals("nothing to commit", after.commitError)
         chat.close()
     }
 
