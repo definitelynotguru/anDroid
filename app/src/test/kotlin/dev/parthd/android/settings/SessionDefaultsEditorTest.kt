@@ -297,6 +297,64 @@ class SessionDefaultsEditorTest {
     }
 
     @Test
+    fun aFailedAutoReloadIsNotRepeatedOnSameStretchAndReloadsOnNewStretch() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 3)
+        val connections = MutableStateFlow(mapOf(MachineId("a") to first))
+        val editor = SessionDefaultsEditor(scope, connections)
+        editor.load(MachineId("a"))
+        val before = editor.state.await { it[MachineId("a")] is MachineDefaults.Loaded }[MachineId("a")] as MachineDefaults.Loaded
+
+        daemon.failing = setOf("daemon.get_default_settings")
+        checkNotNull(daemon.socket).close(1000, null)
+        val second = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== first } }!!
+        connections.value = mapOf(MachineId("a") to second)
+        editor.state.await { (it[MachineId("a")] as? MachineDefaults.Loaded)?.refreshFailed != null }
+        val readsAfterFailure = daemon.calls.count { it.first == "daemon.get_default_settings" }
+
+        val other = daemons.connect(ScriptedDaemon("[]"))
+        connections.value = mapOf(MachineId("a") to second, MachineId("b") to other)
+        editor.load(MachineId("b"))
+        editor.state.await { it[MachineId("b")] is MachineDefaults.Loaded }
+        connections.value = mapOf(MachineId("a") to second)
+        editor.state.await { (it[MachineId("b")] as? MachineDefaults.Loaded)?.live == false }
+        assertEquals(readsAfterFailure, daemon.calls.count { it.first == "daemon.get_default_settings" })
+
+        daemon.failing = emptySet()
+        daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+        checkNotNull(daemon.socket).close(1000, null)
+        val third = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== second } }!!
+        connections.value = mapOf(MachineId("a") to third)
+
+        val recovered = editor.state.await {
+            (it[MachineId("a")] as? MachineDefaults.Loaded)?.let { loaded ->
+                loaded.source !== before.source && loaded.live && loaded.refreshFailed == null
+            } == true
+        }[MachineId("a")] as MachineDefaults.Loaded
+        assertEquals("low", recovered.settings.autonomyLevel)
+        assertEquals(readsAfterFailure + 1, daemon.calls.count { it.first == "daemon.get_default_settings" })
+    }
+
+    @Test
+    fun aFirstLoadDuringDropRecoversAutomaticallyWhenTheReplacementStretchArrives() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf(MachineId("a") to first))
+        val editor = SessionDefaultsEditor(scope, connections)
+
+        checkNotNull(daemon.socket).close(1000, null)
+        withTimeout(10_000) { first.connection.readyStretch.first { it !== first && !first.isActive } }
+        editor.load(MachineId("a"))
+        assertEquals(MachineDefaults.Loading, editor.state.value[MachineId("a")])
+
+        val second = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== first } }!!
+        connections.value = mapOf(MachineId("a") to second)
+        val loaded = editor.state.await { it[MachineId("a")] is MachineDefaults.Loaded }[MachineId("a")] as MachineDefaults.Loaded
+        assertTrue(loaded.live)
+        assertEquals("m1", loaded.settings.modelId)
+    }
+
+    @Test
     fun aSuccessfulWriteAcrossASameConnectionReconnectReloadsFromTheNewStretch() = runBlocking {
         val dispatcher = GatedDispatcher(Dispatchers.Default)
         val editorScope = CoroutineScope(SupervisorJob() + dispatcher)

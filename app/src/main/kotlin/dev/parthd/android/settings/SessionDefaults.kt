@@ -129,18 +129,18 @@ class SessionDefaultsEditor(
     private fun startLoad(machineId: MachineId, refreshLive: Boolean) {
         val current = holder.value
         if (current.closed) return
-        val stretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive) ?: return
+        val initialStretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
         val shown = current.entries[machineId]
         // A write that is out answers with the defaults itself.
         if (shown is MachineDefaults.Loaded && shown.saving != null) return
         if (current.reading[machineId]?.let { holds(it, closed = false) } == true) return
-        if (!refreshLive && !needsAutoReload(current, machineId, stretch)) return
-        val existing = if (refreshLive) (shown as? MachineDefaults.Loaded)?.source?.takeIf { holds(it, closed = false) } else null
+        if (!refreshLive && (initialStretch == null || !needsAutoReload(current, machineId, initialStretch))) return
+        val existing = if (refreshLive && initialStretch != null) (shown as? MachineDefaults.Loaded)?.source?.takeIf { holds(it, closed = false) } else null
         val source: Source = if (existing != null && existing.ticket != null) {
             var admitted = false
             existing.ticket.commit { core ->
                 val curShown = core.entries[machineId]
-                if (core.closed || (curShown is MachineDefaults.Loaded && curShown.saving != null) || core.reading[machineId]?.let { holds(it, false) } == true) {
+                if (core.closed || !holds(existing, false) || (curShown is MachineDefaults.Loaded && curShown.saving != null) || core.reading[machineId]?.let { holds(it, false) } == true) {
                     core
                 } else {
                     admitted = true
@@ -151,27 +151,38 @@ class SessionDefaultsEditor(
             existing
         } else {
             var created: Source? = null
+            var chosen: ReadyStretch? = null
             holder.beginKeyIfWithTicket(
                 key = machineId,
                 predicate = { core ->
+                    val active = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
                     val curShown = core.entries[machineId]
-                    !core.closed &&
-                        connections.value[machineId] === stretch &&
-                        stretch.isActive &&
+                    val admit = !core.closed &&
                         (curShown !is MachineDefaults.Loaded || curShown.saving == null) &&
                         core.reading[machineId]?.let { holds(it, false) } != true &&
-                        (refreshLive || needsAutoReload(core, machineId, stretch))
+                        if (active != null) {
+                            refreshLive || needsAutoReload(core, machineId, active)
+                        } else {
+                            refreshLive && curShown == null
+                        }
+                    if (admit) chosen = active
+                    admit
                 },
             ) { core, ticket ->
+                val active = chosen
                 val curShown = core.entries[machineId]
-                val next = Source(machineId, stretch, ticket)
-                created = next
                 val entries = if (curShown !is MachineDefaults.Loaded) core.entries + (machineId to MachineDefaults.Loading) else core.entries
-                core.copy(
-                    entries = entries,
-                    reading = core.reading + (machineId to next),
-                    failedRefresh = core.failedRefresh - machineId,
-                )
+                if (active == null) {
+                    core.copy(entries = entries, failedRefresh = core.failedRefresh - machineId)
+                } else {
+                    val next = Source(machineId, active, ticket)
+                    created = next
+                    core.copy(
+                        entries = entries,
+                        reading = core.reading + (machineId to next),
+                        failedRefresh = core.failedRefresh - machineId,
+                    )
+                }
             }
             created ?: return
         }
