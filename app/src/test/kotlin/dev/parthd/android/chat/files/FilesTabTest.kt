@@ -1,6 +1,8 @@
 package dev.parthd.android.chat.files
 
+import dev.parthd.android.Loadable
 import dev.parthd.android.MachineId
+import dev.parthd.android.dataOrNull
 
 import android.app.Activity
 import android.app.Application
@@ -193,7 +195,7 @@ class FilesTabTest {
         val folder = MutableStateFlow<String?>(null)
         val controller = FilesController(SESSION, { connection }, MutableStateFlow(true), scope, folder = folder)
         controller.show(true)
-        runBlocking { controller.state.await { it.tree != null } }
+        runBlocking { controller.state.await { it.listing.dataOrNull != null } }
         compose.setContent { FactoryTheme { FilesPane(controller, GitMarks.None) } }
         awaitText("Files")
         compose.onNodeWithText("Files").assertIsDisplayed()
@@ -1847,7 +1849,7 @@ class FilesTabTest {
         compose.waitForIdle()
         assertEquals(1, compose.onAllNodesWithText("foo").fetchSemanticsNodes().size)
         assertTrue(compose.onAllNodesWithText("b.txt").fetchSemanticsNodes().isEmpty())
-        assertEquals(setOf("foo", "top.txt"), chat.files.state.value.tree?.files)
+        assertEquals(setOf("foo", "top.txt"), chat.files.state.value.listing.dataOrNull?.tree?.files)
     }
 
     @Test
@@ -1882,7 +1884,7 @@ class FilesTabTest {
         scheduler.advanceTimeBy(FilesController.SEARCH_DELAY_MS + 100L)
         scheduler.runCurrent()
         compose.waitForIdle()
-        assertFalse(chat.files.state.value.searchFailed)
+        assertFalse(chat.files.state.value.search is Loadable.Failed)
         assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
         assertEquals(0, calls(daemon, "daemon.search_files").size)
         reconnect(daemon)

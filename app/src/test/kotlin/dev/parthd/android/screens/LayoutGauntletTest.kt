@@ -68,8 +68,11 @@ import dev.parthd.android.chat.SessionDefaults
 import dev.parthd.android.chat.SettingsChips
 import dev.parthd.android.chat.StatusMode
 import dev.parthd.android.chat.await
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.DiffContent
+import dev.parthd.android.dataOrNull
 import dev.parthd.android.chat.changes.scopesOf
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
 import dev.parthd.android.chat.files.FILE_SEARCH_TAG
@@ -688,7 +691,7 @@ class LayoutGauntletTest {
             unstagedTotalDeletions = 1,
             pullRequestStatus = PullRequestStatus("none"),
         )
-        val changesState = ChangesState(diff = diff, scopes = scopesOf(diff))
+        val changesState = ChangesState(body = Loadable.Content(DiffContent.Available(diff, scopesOf(diff))))
         compose.runLayoutGauntlet(
             content = {
                 ChangesPane(
@@ -755,7 +758,7 @@ class LayoutGauntletTest {
         )
         cleanups += { controller.close() }
         controller.show(true)
-        runBlocking { controller.state.await { it.tree != null } }
+        runBlocking { controller.state.await { it.listing.dataOrNull != null } }
 
         val marks = GitMarks(
             listOf(

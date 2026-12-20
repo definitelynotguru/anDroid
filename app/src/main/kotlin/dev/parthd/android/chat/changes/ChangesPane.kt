@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import dev.parthd.android.Loadable
 import dev.parthd.android.R
 import dev.parthd.android.chat.diff.DiffRow
 import dev.parthd.android.chat.diff.FileDiff
@@ -192,7 +193,7 @@ private fun scopeStats(diff: GitDiff, scope: DiffScope): Triple<Int, Int, Int> =
 }
 
 @Composable
-private fun unavailableText(state: ChangesState): String = state.unavailableMessage ?: when (state.unavailableReason) {
+private fun unavailableText(unavailable: DiffContent.Unavailable): String = unavailable.message ?: when (unavailable.reason) {
     "missing_session_cwd" -> stringResource(R.string.diff_unavailable_missing_cwd)
     "not_git_repository" -> stringResource(R.string.diff_unavailable_not_git)
     "git_not_available" -> stringResource(R.string.diff_unavailable_no_git)
@@ -288,27 +289,23 @@ fun ChangesPane(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
             }
         }
-        if (diff != null && state.error != null) {
+        val refreshError = state.error
+        if (diff != null && refreshError != null) {
             Row(
                 Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicText(state.error, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                BasicText(refreshError, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                 FactoryButton(stringResource(R.string.retry), onRefresh, style = ButtonStyle.Text)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            when {
-                state.unavailable -> Notice(stringResource(R.string.diff_unavailable), unavailableText(state), onRetry = onRefresh)
-                diff == null && state.error != null -> Notice(stringResource(R.string.diff_unavailable), state.error, onRetry = onRefresh)
-                diff == null -> Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner()
-                    BasicText(stringResource(R.string.diff_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
-                }
-                else -> ScopeBody(
+        val renderContent: @Composable (DiffContent) -> Unit = { content ->
+            when (content) {
+                is DiffContent.Unavailable -> Notice(stringResource(R.string.diff_unavailable), unavailableText(content), onRetry = onRefresh)
+                is DiffContent.Available -> ScopeBody(
                     state = state,
-                    diff = diff,
+                    diff = content.diff,
                     scope = scope,
                     visibleFiles = visibleFiles,
                     working = working,
@@ -325,6 +322,18 @@ fun ChangesPane(
                         }
                     },
                 )
+            }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when (val body = state.body) {
+                Loadable.Loading -> Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spinner()
+                    BasicText(stringResource(R.string.diff_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                }
+                is Loadable.Offline -> body.cached?.let { renderContent(it) }
+                    ?: Notice(stringResource(R.string.diff_unavailable), stringResource(R.string.diff_unavailable_unknown), onRetry = onRefresh)
+                is Loadable.Failed -> Notice(stringResource(R.string.diff_unavailable), body.message ?: stringResource(R.string.diff_unavailable_unknown), onRetry = onRefresh)
+                is Loadable.Content -> renderContent(body.data)
             }
         }
     }

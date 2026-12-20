@@ -165,7 +165,7 @@ internal fun GeneralScreen(
     val shown = machineId?.let { defaults[it] }
     val loaded = shown as? MachineDefaults.Loaded
     val live = reachable && loaded?.live == true
-    val editable = live && loaded != null && loaded.saving == null
+    val editable = live && loaded?.saving == null
     // Holds the id of the source whose values it opened on, so no other computer or connection, restored or not, gets its pick.
     @Suppress("UnkeyedEntityState")
     var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
@@ -193,31 +193,32 @@ internal fun GeneralScreen(
                 }
                 if (machine == null) Caption(stringResource(R.string.account_no_computers))
                 if (machine != null && !reachable) Caption(stringResource(R.string.settings_defaults_offline, machine.machine.name))
-                when {
-                    loaded != null -> {
+                when (shown) {
+                    is MachineDefaults.Loaded -> {
                         Column {
                             for (field in DefaultField.entries) {
-                                val opens = editable && !loaded.managed(field) && hasChoices(field, loaded)
-                                DefaultRow(field, loaded, onClick = if (opens) { { open = loaded.source.id to field } } else null)
+                                val opens = editable && !shown.managed(field) && hasChoices(field, shown)
+                                DefaultRow(field, shown, onClick = if (opens) { { open = shown.source.id to field } } else null)
                             }
                         }
-                        loaded.refused?.let { refusal ->
+                        shown.refused?.let { refusal ->
                             val reason = when (refusal) {
                                 is Refusal.Refused -> refusal.message
-                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine?.machine?.name.orEmpty())
+                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine.machine.name)
                             }
                             BasicText(
                                 stringResource(R.string.settings_default_refused, fieldName(refusal.field), reason).trim(),
                                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
                             )
                         }
-                        if (reachable) loaded.refreshFailed?.let { FailedRead(it) { onLoad(machineId) } }
+                        if (reachable) shown.refreshFailed?.let { FailedRead(it) { onLoad(machineId) } }
                     }
-                    !reachable -> {}
-                    shown is MachineDefaults.Failed -> FailedRead(shown.message) { onLoad(machineId) }
-                    else -> Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner()
-                        Caption(stringResource(R.string.settings_defaults_loading))
+                    is MachineDefaults.Failed -> if (reachable) FailedRead(shown.message) { onLoad(machineId) }
+                    MachineDefaults.Loading, null -> if (reachable) {
+                        Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner()
+                            Caption(stringResource(R.string.settings_defaults_loading))
+                        }
                     }
                 }
             }

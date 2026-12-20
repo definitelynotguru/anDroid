@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
@@ -219,8 +220,8 @@ class FilesLiveTest {
         }
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         compose.showPanel("Files")
-        awaitUntil("the first listing", LOAD_MS) { chat.files.state.value.let { it.tree != null || it.listFailed } }
-        assertEquals(false, chat.files.state.value.listFailed)
+        awaitUntil("the first listing", LOAD_MS) { chat.files.state.value.listing.let { it is Loadable.Content || it is Loadable.Failed } }
+        assertEquals(false, chat.files.state.value.listing is Loadable.Failed)
         return live to sessionId
     }
 

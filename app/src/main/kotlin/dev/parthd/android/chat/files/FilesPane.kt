@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.Loadable
 import dev.parthd.android.R
 import dev.parthd.android.chat.diff.languageForPath
 import dev.parthd.android.ui.components.BottomSheet
@@ -139,41 +140,64 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
     Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
         FileSearchField(controller)
     }
-    val tree = state.tree
     Box(Modifier.fillMaxWidth().weight(1f)) {
-        when {
-            state.query.isNotBlank() -> SearchResults(state, onPick = controller::pick, onRetry = controller::retry)
-            state.offline && (tree == null || state.listFailed) -> Message(stringResource(R.string.files_offline_list))
-            state.listFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Message(stringResource(R.string.files_list_failed))
-                FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
-            }
-            tree == null -> Spinner(Modifier.align(Alignment.Center))
-            tree.files.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Message(stringResource(R.string.files_empty))
-                if (!state.showHidden) FactoryButton(stringResource(R.string.files_show_hidden), { controller.showHidden(true) }, style = ButtonStyle.Text)
-            }
-            else -> {
-                val rows = remember(tree, state.expanded) { tree.rows(state.expanded) }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    if (state.truncated) {
-                        // Workspace paths never start with a slash, so this key cannot match a row's.
-                        item(key = "/truncated") {
-                            val note = state.totalFiles?.let { total ->
-                                pluralStringResource(R.plurals.files_truncated, total, state.shownFiles, total)
-                            } ?: pluralStringResource(R.plurals.files_truncated_unknown_total, state.shownFiles, state.shownFiles)
-                            BasicText(
-                                note,
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
-                            )
-                        }
-                    }
-                    items(rows, key = { it.path }) { row ->
-                        TreeRowView(row, marks, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
+        if (state.query.isNotBlank()) {
+            SearchResults(state.search, onPick = controller::pick, onRetry = controller::retry)
+        } else {
+            when (val listing = state.listing) {
+                is Loadable.Offline -> {
+                    val cached = listing.cached
+                    if (cached == null) {
+                        Message(stringResource(R.string.files_offline_list))
+                    } else {
+                        TreeContent(cached, state.expanded, state.showHidden, marks, controller)
                     }
                 }
+                is Loadable.Failed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Message(stringResource(R.string.files_list_failed))
+                    FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
+                }
+                Loadable.Loading -> Spinner(Modifier.align(Alignment.Center))
+                is Loadable.Content -> TreeContent(listing.data, state.expanded, state.showHidden, marks, controller)
             }
+        }
+    }
+}
+
+@Composable
+private fun TreeContent(
+    listing: TreeListing,
+    expanded: Set<String>,
+    showHidden: Boolean,
+    marks: GitMarks,
+    controller: FilesController,
+) {
+    val colors = FactoryTheme.colors
+    val tree = listing.tree
+    if (tree.files.isEmpty()) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Message(stringResource(R.string.files_empty))
+            if (!showHidden) FactoryButton(stringResource(R.string.files_show_hidden), { controller.showHidden(true) }, style = ButtonStyle.Text)
+        }
+        return
+    }
+    val rows = remember(tree, expanded) { tree.rows(expanded) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (listing.truncated) {
+            // Workspace paths never start with a slash, so this key cannot match a row's.
+            item(key = "/truncated") {
+                val note = listing.totalFiles?.let { total ->
+                    pluralStringResource(R.plurals.files_truncated, total, listing.shownFiles, total)
+                } ?: pluralStringResource(R.plurals.files_truncated_unknown_total, listing.shownFiles, listing.shownFiles)
+                BasicText(
+                    note,
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                )
+            }
+        }
+        items(rows, key = { it.path }) { row ->
+            TreeRowView(row, marks, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
         }
     }
 }
@@ -379,18 +403,28 @@ private enum class FileMark(val status: String, val letter: String, val label: I
 }
 
 @Composable
-private fun SearchResults(state: FilesState, onPick: (String) -> Unit, onRetry: () -> Unit) {
-    val colors = FactoryTheme.colors
-    val results = state.results
-    when {
-        state.offline && (results == null || state.searchFailed) -> Message(stringResource(R.string.files_offline_list))
-        state.searchFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun SearchResults(search: Loadable<List<String>>, onPick: (String) -> Unit, onRetry: () -> Unit) {
+    when (search) {
+        is Loadable.Offline -> {
+            val cached = search.cached
+            if (cached == null) Message(stringResource(R.string.files_offline_list)) else SearchResultsList(cached, onPick)
+        }
+        is Loadable.Failed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Message(stringResource(R.string.files_list_failed))
             FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
         }
-        results == null -> Box(Modifier.fillMaxSize()) { Spinner(Modifier.align(Alignment.Center)) }
-        results.isEmpty() -> Message(stringResource(R.string.files_no_results))
-        else -> LazyColumn(Modifier.fillMaxSize()) {
+        Loadable.Loading -> Box(Modifier.fillMaxSize()) { Spinner(Modifier.align(Alignment.Center)) }
+        is Loadable.Content -> SearchResultsList(search.data, onPick)
+    }
+}
+
+@Composable
+private fun SearchResultsList(results: List<String>, onPick: (String) -> Unit) {
+    val colors = FactoryTheme.colors
+    if (results.isEmpty()) {
+        Message(stringResource(R.string.files_no_results))
+    } else {
+        LazyColumn(Modifier.fillMaxSize()) {
             items(results, key = { it }) { path ->
                 Row(
                     Modifier
