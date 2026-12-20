@@ -533,13 +533,13 @@ class SilentCatchDetectorTest {
             ).indented(),
         ).expect(
             """
-            src/dev/parthd/android/chat/Logger.kt:18: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
+            src/dev/parthd/android/chat/Logger.kt:17: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
                 } catch (e: Exception) {
                   ^
-            src/dev/parthd/android/chat/Logger.kt:27: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
+            src/dev/parthd/android/chat/Logger.kt:26: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
                 } catch (e: Exception) {
                   ^
-            src/dev/parthd/android/chat/Logger.kt:39: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
+            src/dev/parthd/android/chat/Logger.kt:38: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
                 } catch (e: Exception) {
                   ^
             3 errors, 0 warnings
@@ -587,10 +587,10 @@ class SilentCatchDetectorTest {
             ).indented(),
         ).expect(
             """
-            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
                 } catch (e: Exception) {
                   ^
-            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
+            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
                 } catch (e: Exception) {
                   ^
             src/dev/parthd/android/chat/LoadResult.kt:20: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]

@@ -9,8 +9,11 @@ import com.android.tools.lint.detector.api.JavaContext
 import com.android.tools.lint.detector.api.Scope
 import com.android.tools.lint.detector.api.Severity
 import com.android.tools.lint.detector.api.SourceCodeScanner
+import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiLocalVariable
 import com.intellij.psi.PsiMethod
+import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import com.intellij.psi.PsiWildcardType
 import java.util.EnumSet
@@ -21,7 +24,6 @@ import org.jetbrains.uast.UBinaryExpressionWithType
 import org.jetbrains.uast.UBlockExpression
 import org.jetbrains.uast.UBreakExpression
 import org.jetbrains.uast.UCallExpression
-import org.jetbrains.uast.UCatchClause
 import org.jetbrains.uast.UContinueExpression
 import org.jetbrains.uast.UDeclarationsExpression
 import org.jetbrains.uast.UElement
@@ -31,14 +33,15 @@ import org.jetbrains.uast.UIfExpression
 import org.jetbrains.uast.ULambdaExpression
 import org.jetbrains.uast.ULiteralExpression
 import org.jetbrains.uast.ULocalVariable
+import org.jetbrains.uast.ULoopExpression
 import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
+import org.jetbrains.uast.UParameter
 import org.jetbrains.uast.UParenthesizedExpression
 import org.jetbrains.uast.UPrefixExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReturnExpression
 import org.jetbrains.uast.USimpleNameReferenceExpression
-import org.jetbrains.uast.USwitchClauseExpression
 import org.jetbrains.uast.USwitchClauseExpressionWithBody
 import org.jetbrains.uast.USwitchExpression
 import org.jetbrains.uast.UThrowExpression
@@ -50,9 +53,16 @@ import org.jetbrains.uast.UastBinaryOperator
 import org.jetbrains.uast.UastPrefixOperator
 import org.jetbrains.uast.getParameterForArgument
 import org.jetbrains.uast.skipParenthesizedExprDown
+import org.jetbrains.uast.toUElement
 import org.jetbrains.uast.visitor.AbstractUastVisitor
 
 class SilentCatchDetector : Detector(), SourceCodeScanner {
+
+    private enum class PathOutcome {
+        ALWAYS_THROWS,
+        FALLS_THROUGH,
+        MAY_EXIT,
+    }
 
     override fun getApplicableUastTypes(): List<Class<out UElement>> = listOf(
         UTryExpression::class.java,
@@ -67,13 +77,14 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             var cancellationRethrownEarlier = false
             for (clause in node.catchClauses) {
                 val caughtTypes = clause.typeReferences
-                if (caughtTypes.any(::isCancellationType) && alwaysThrows(clause.body)) {
+                val catchParam = clause.parameters.firstOrNull()
+                if (caughtTypes.any(::isCancellationType) && alwaysThrows(clause.body, catchParam)) {
                     cancellationRethrownEarlier = true
                 }
                 val broadType = caughtTypes.firstOrNull(::isBroadExceptionType) ?: continue
                 val typeName = simpleNameOf(broadType)
 
-                if (inSuspend && !cancellationRethrownEarlier && !handlesCancellation(clause.body)) {
+                if (inSuspend && !cancellationRethrownEarlier && !handlesCancellation(clause.body, catchParam)) {
                     context.report(
                         SWALLOWED_CANCELLATION_ISSUE,
                         clause,
@@ -83,7 +94,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     )
                 }
 
-                if (inAppPackage && isSilentBroadCatch(clause.body, inSuspend)) {
+                if (inAppPackage && isSilentBroadCatch(clause.body, inSuspend, catchParam)) {
                     context.report(
                         SILENT_BROAD_CATCH_ISSUE,
                         clause,
@@ -199,170 +210,317 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return parent as? UCallExpression
     }
 
-    private fun handlesCancellation(body: UExpression): Boolean {
-        if (swallowsCancellation(body)) return false
-        val statements = blockStatements(body)
-        if (statements.lastOrNull()?.skipParenthesizedExprDown() is UThrowExpression) return true
-        var handled = false
-        body.accept(object : AbstractUastVisitor() {
-            override fun visitCallExpression(node: UCallExpression): Boolean {
-                if (handled) return true
-                if (node.methodName in CANCELLATION_SAFE_HELPERS) {
-                    handled = true
-                    return true
-                }
-                return false
-            }
+    private fun handlesCancellation(body: UExpression, catchParam: UParameter?): Boolean =
+        evalOutcome(body, assumeCancellation = true, catchParam = catchParam) == PathOutcome.ALWAYS_THROWS
 
-            override fun visitIfExpression(node: UIfExpression): Boolean {
-                if (handled) return true
-                val polarity = cancellationCheckPolarity(node.condition)
-                if (polarity == true && node.thenExpression?.let(::alwaysThrows) == true) {
-                    handled = true
-                    return true
-                }
-                if (polarity == false && node.elseExpression?.let(::alwaysThrows) == true) {
-                    handled = true
-                    return true
-                }
-                return false
-            }
+    private fun alwaysThrows(expr: UExpression, catchParam: UParameter?): Boolean =
+        evalOutcome(expr, assumeCancellation = false, catchParam = catchParam) == PathOutcome.ALWAYS_THROWS
 
-            override fun visitSwitchClauseExpression(node: USwitchClauseExpression): Boolean {
-                if (handled) return true
-                val matchesCancel = node.caseValues.any { cancellationCheckPolarity(it) == true }
-                val clauseBody = (node as? USwitchClauseExpressionWithBody)?.body
-                if (matchesCancel && clauseBody != null && alwaysThrows(clauseBody)) {
-                    handled = true
+    private fun evalOutcome(expr: UExpression, assumeCancellation: Boolean, catchParam: UParameter?): PathOutcome =
+        when (val unwrapped = expr.skipParenthesizedExprDown()) {
+            is UThrowExpression -> PathOutcome.ALWAYS_THROWS
+            is UYieldExpression -> unwrapped.expression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
+            is UReturnExpression -> {
+                val ret = unwrapped.returnExpression?.let { evalOutcome(it, assumeCancellation, catchParam) }
+                if (ret == PathOutcome.ALWAYS_THROWS) PathOutcome.ALWAYS_THROWS else PathOutcome.MAY_EXIT
+            }
+            is UBreakExpression, is UContinueExpression -> PathOutcome.MAY_EXIT
+            is UBlockExpression -> sequenceOutcome(unwrapped.expressions, assumeCancellation, catchParam)
+            is UExpressionList -> sequenceOutcome(unwrapped.expressions, assumeCancellation, catchParam)
+            is UIfExpression -> {
+                val cond = if (assumeCancellation) evalPredicate(unwrapped.condition, assumeCancellation = true, catchParam = catchParam) else null
+                when (cond) {
+                    true -> unwrapped.thenExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
+                    false -> unwrapped.elseExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
+                    null -> joinOutcome(
+                        listOf(
+                            unwrapped.thenExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH,
+                            unwrapped.elseExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH,
+                        ),
+                    )
+                }
+            }
+            is USwitchExpression -> {
+                val clauses = unwrapped.body.expressions.filterIsInstance<USwitchClauseExpressionWithBody>()
+                val subjectMatchesCatch = unwrapped.expression?.let { matchesCatchParam(it, catchParam) } == true
+                val outcomes = mutableListOf<PathOutcome>()
+                var definitelyMatched = false
+                for (clause in clauses) {
+                    if (clause.caseValues.isEmpty()) {
+                        outcomes += evalOutcome(clause.body, assumeCancellation, catchParam)
+                        definitelyMatched = true
+                        break
+                    }
+                    if (!assumeCancellation) {
+                        outcomes += evalOutcome(clause.body, assumeCancellation = false, catchParam = catchParam)
+                        continue
+                    }
+                    val caseVals = clause.caseValues.map {
+                        evalCaseValue(it, assumeCancellation = true, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch)
+                    }
+                    if (caseVals.any { it == true }) {
+                        outcomes += evalOutcome(clause.body, assumeCancellation = true, catchParam = catchParam)
+                        definitelyMatched = true
+                        break
+                    }
+                    if (caseVals.all { it == false }) continue
+                    outcomes += evalOutcome(clause.body, assumeCancellation = true, catchParam = catchParam)
+                }
+                if (!definitelyMatched) outcomes += PathOutcome.FALLS_THROUGH
+                joinOutcome(outcomes)
+            }
+            is UCallExpression -> {
+                if (assumeCancellation && unwrapped.methodName in CANCELLATION_SAFE_HELPERS) {
+                    PathOutcome.ALWAYS_THROWS
+                } else {
+                    val evalParts = buildList {
+                        unwrapped.receiver?.let(::add)
+                        unwrapped.valueArguments.filterNot { it.skipParenthesizedExprDown() is ULambdaExpression }.forEach(::add)
+                    }
+                    val partOutcome = sequenceOutcome(evalParts, assumeCancellation, catchParam)
+                    when {
+                        partOutcome != PathOutcome.FALLS_THROUGH -> partOutcome
+                        unwrapped.valueArguments.any {
+                            val lambda = it.skipParenthesizedExprDown() as? ULambdaExpression
+                            lambda != null && hasNonLocalReturn(lambda)
+                        } -> PathOutcome.MAY_EXIT
+                        else -> PathOutcome.FALLS_THROUGH
+                    }
+                }
+            }
+            is UDeclarationsExpression -> {
+                val initializers = unwrapped.declarations.mapNotNull { (it as? ULocalVariable)?.uastInitializer }
+                sequenceOutcome(initializers, assumeCancellation, catchParam)
+            }
+            is UBinaryExpression -> when {
+                unwrapped.operator is UastBinaryOperator.AssignOperator -> evalOutcome(unwrapped.rightOperand, assumeCancellation, catchParam)
+                unwrapped.operator.text == "?:" -> {
+                    val left = evalOutcome(unwrapped.leftOperand, assumeCancellation, catchParam)
+                    if (left == PathOutcome.ALWAYS_THROWS) {
+                        PathOutcome.ALWAYS_THROWS
+                    } else {
+                        val right = evalOutcome(unwrapped.rightOperand, assumeCancellation, catchParam)
+                        if (left == PathOutcome.MAY_EXIT || right == PathOutcome.MAY_EXIT) PathOutcome.MAY_EXIT else PathOutcome.FALLS_THROUGH
+                    }
+                }
+                else -> sequenceOutcome(listOf(unwrapped.leftOperand, unwrapped.rightOperand), assumeCancellation, catchParam)
+            }
+            is UQualifiedReferenceExpression -> sequenceOutcome(listOf(unwrapped.receiver, unwrapped.selector), assumeCancellation, catchParam)
+            is UTryExpression -> {
+                val fin = unwrapped.finallyClause?.let { evalOutcome(it, assumeCancellation, catchParam) }
+                if (fin == PathOutcome.ALWAYS_THROWS) {
+                    PathOutcome.ALWAYS_THROWS
+                } else {
+                    val tryOut = evalOutcome(unwrapped.tryClause, assumeCancellation, catchParam)
+                    val catchOuts = unwrapped.catchClauses.map { evalOutcome(it.body, assumeCancellation, catchParam) }
+                    val bodyOut = if (catchOuts.isEmpty()) tryOut else joinOutcome(listOf(tryOut) + catchOuts)
+                    if (fin == PathOutcome.MAY_EXIT) PathOutcome.MAY_EXIT else bodyOut
+                }
+            }
+            is ULoopExpression -> if (hasNonLocalReturn(unwrapped)) PathOutcome.MAY_EXIT else PathOutcome.FALLS_THROUGH
+            else -> PathOutcome.FALLS_THROUGH
+        }
+
+    private fun sequenceOutcome(expressions: List<UExpression>, assumeCancellation: Boolean, catchParam: UParameter?): PathOutcome {
+        for (expr in expressions) {
+            when (evalOutcome(expr, assumeCancellation, catchParam)) {
+                PathOutcome.ALWAYS_THROWS -> return PathOutcome.ALWAYS_THROWS
+                PathOutcome.MAY_EXIT -> return PathOutcome.MAY_EXIT
+                PathOutcome.FALLS_THROUGH -> continue
+            }
+        }
+        return PathOutcome.FALLS_THROUGH
+    }
+
+    private fun joinOutcome(outcomes: List<PathOutcome>): PathOutcome = when {
+        outcomes.isEmpty() -> PathOutcome.FALLS_THROUGH
+        outcomes.all { it == PathOutcome.ALWAYS_THROWS } -> PathOutcome.ALWAYS_THROWS
+        outcomes.any { it == PathOutcome.MAY_EXIT } -> PathOutcome.MAY_EXIT
+        else -> PathOutcome.FALLS_THROUGH
+    }
+
+    private fun hasNonLocalReturn(scope: UElement): Boolean {
+        var found = false
+        scope.accept(object : AbstractUastVisitor() {
+            override fun visitReturnExpression(node: UReturnExpression): Boolean {
+                val target = node.jumpTarget
+                if (target == null || !isInsideElement(target, scope)) {
+                    found = true
                     return true
                 }
                 return false
             }
         })
-        return handled
+        return found
     }
 
-    private fun swallowsCancellation(body: UExpression): Boolean {
-        var swallowed = false
-        body.accept(object : AbstractUastVisitor() {
-            override fun visitIfExpression(node: UIfExpression): Boolean {
-                if (swallowed) return true
-                when (cancellationCheckPolarity(node.condition)) {
-                    true -> {
-                        val thenExpr = node.thenExpression
-                        if (thenExpr == null || !alwaysThrows(thenExpr)) {
-                            swallowed = true
-                            return true
-                        }
-                    }
-                    false -> {
-                        val elseExpr = node.elseExpression
-                        if (elseExpr != null && !alwaysThrows(elseExpr)) {
-                            swallowed = true
-                            return true
-                        }
-                    }
-                    null -> Unit
-                }
-                return false
-            }
-
-            override fun visitSwitchClauseExpression(node: USwitchClauseExpression): Boolean {
-                if (swallowed) return true
-                val matchesCancel = node.caseValues.any { cancellationCheckPolarity(it) == true }
-                if (matchesCancel) {
-                    val clauseBody = (node as? USwitchClauseExpressionWithBody)?.body
-                    if (clauseBody == null || !alwaysThrows(clauseBody)) {
-                        swallowed = true
-                        return true
-                    }
-                }
-                return false
-            }
-        })
-        return swallowed
+    private fun isInsideElement(element: UElement, container: UElement): Boolean {
+        var cur: UElement? = element
+        while (cur != null) {
+            if (cur === container || (cur.sourcePsi != null && cur.sourcePsi == container.sourcePsi)) return true
+            cur = cur.uastParent
+        }
+        return false
     }
 
-    private fun cancellationCheckPolarity(expr: UExpression): Boolean? = when (val unwrapped = expr.skipParenthesizedExprDown()) {
-        is UBinaryExpressionWithType -> {
-            if (unwrapped.typeReference?.let(::isCancellationType) != true) {
-                null
-            } else {
-                when {
-                    unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> true
-                    unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> false
-                    else -> null
+    private fun evalCaseValue(
+        expr: UExpression,
+        assumeCancellation: Boolean,
+        catchParam: UParameter?,
+        subjectMatchesCatch: Boolean,
+    ): Boolean? {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        if (unwrapped is UTypeReferenceExpression) {
+            if (!subjectMatchesCatch) return null
+            return evalTypeCheck(unwrapped, negated = false, assumeCancellation = assumeCancellation)
+        }
+        if (unwrapped is UBinaryExpressionWithType && subjectMatchesCatch) {
+            val typeRef = unwrapped.typeReference ?: return null
+            val negated = when {
+                unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> false
+                unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> true
+                else -> return null
+            }
+            return evalTypeCheck(typeRef, negated = negated, assumeCancellation = assumeCancellation)
+        }
+        return evalPredicate(unwrapped, assumeCancellation = assumeCancellation, catchParam = catchParam)
+    }
+
+    private fun evalPredicate(expr: UExpression, assumeCancellation: Boolean, catchParam: UParameter?): Boolean? =
+        when (val unwrapped = expr.skipParenthesizedExprDown()) {
+            is UBinaryExpressionWithType -> {
+                val typeRef = unwrapped.typeReference
+                if (typeRef == null || !matchesCatchParam(unwrapped.operand, catchParam)) {
+                    null
+                } else {
+                    val negated = when {
+                        unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> false
+                        unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> true
+                        else -> null
+                    }
+                    negated?.let { evalTypeCheck(typeRef, negated = it, assumeCancellation = assumeCancellation) }
                 }
             }
-        }
-        is UTypeReferenceExpression -> if (isCancellationType(unwrapped)) true else null
-        is UPrefixExpression -> {
-            if (unwrapped.operator == UastPrefixOperator.LOGICAL_NOT) {
-                cancellationCheckPolarity(unwrapped.operand)?.let { !it }
-            } else {
-                null
+            is UPrefixExpression -> {
+                if (unwrapped.operator == UastPrefixOperator.LOGICAL_NOT) {
+                    evalPredicate(unwrapped.operand, assumeCancellation, catchParam)?.let { !it }
+                } else {
+                    null
+                }
             }
-        }
-        is UBinaryExpression -> {
-            if (unwrapped.operator == UastBinaryOperator.LOGICAL_AND || unwrapped.operator == UastBinaryOperator.LOGICAL_OR) {
-                cancellationCheckPolarity(unwrapped.leftOperand) ?: cancellationCheckPolarity(unwrapped.rightOperand)
-            } else {
-                null
+            is UBinaryExpression -> when (unwrapped.operator) {
+                UastBinaryOperator.LOGICAL_AND -> {
+                    val left = evalPredicate(unwrapped.leftOperand, assumeCancellation, catchParam)
+                    val right = evalPredicate(unwrapped.rightOperand, assumeCancellation, catchParam)
+                    when {
+                        left == false || right == false -> false
+                        left == true && right == true -> true
+                        else -> null
+                    }
+                }
+                UastBinaryOperator.LOGICAL_OR -> {
+                    val left = evalPredicate(unwrapped.leftOperand, assumeCancellation, catchParam)
+                    val right = evalPredicate(unwrapped.rightOperand, assumeCancellation, catchParam)
+                    when {
+                        left == true || right == true -> true
+                        left == false && right == false -> false
+                        else -> null
+                    }
+                }
+                else -> null
             }
+            else -> null
         }
-        else -> null
+
+    private fun evalTypeCheck(ref: UTypeReferenceExpression, negated: Boolean, assumeCancellation: Boolean): Boolean? {
+        val base = when {
+            isCancellationType(ref) -> assumeCancellation
+            isTimeoutCancellationType(ref) -> false
+            assumeCancellation && !negated && isDisjointFromCancellation(ref) -> false
+            else -> return null
+        }
+        return if (negated) !base else base
     }
 
-    private fun alwaysThrows(expr: UExpression): Boolean = when (val unwrapped = expr.skipParenthesizedExprDown()) {
-        is UThrowExpression -> true
-        is UYieldExpression -> unwrapped.expression?.let(::alwaysThrows) == true
-        is UReturnExpression -> unwrapped.returnExpression?.let(::alwaysThrows) == true
-        is UBlockExpression -> unwrapped.expressions.any(::alwaysThrows)
-        is UExpressionList -> unwrapped.expressions.any(::alwaysThrows)
-        is UIfExpression -> {
-            val thenExpr = unwrapped.thenExpression
-            val elseExpr = unwrapped.elseExpression
-            thenExpr != null && elseExpr != null && alwaysThrows(thenExpr) && alwaysThrows(elseExpr)
-        }
-        else -> false
+    private fun isTimeoutCancellationType(ref: UTypeReferenceExpression): Boolean {
+        val fqn = resolveTypeFqn(ref) ?: return ref.sourcePsi?.text?.trim() == TIMEOUT_CANCELLATION_SIMPLE_NAME
+        return fqn == TIMEOUT_CANCELLATION_FQN
     }
 
-    private fun isCancellationRethrowGuard(stmt: UExpression): Boolean {
+    private fun isDisjointFromCancellation(ref: UTypeReferenceExpression): Boolean {
+        val psiClass = (ref.type as? PsiClassType)?.resolve() ?: return false
+        if (psiClass.isInterface) return false
+        val fqn = psiClass.qualifiedName ?: return false
+        if (fqn in CANCELLATION_SUPER_FQNS || fqn in CANCELLATION_FQNS) return false
+        var cur: PsiClass? = psiClass
+        while (cur != null) {
+            if (cur.qualifiedName in CANCELLATION_FQNS) return false
+            cur = cur.superClass
+        }
+        return true
+    }
+
+    private fun matchesCatchParam(expr: UExpression, catchParam: UParameter?): Boolean {
+        if (catchParam == null) return true
+        val ref = expr.skipParenthesizedExprDown() as? USimpleNameReferenceExpression ?: return false
+        val resolved = ref.resolve() ?: return ref.identifier == catchParam.name
+        val targetPsi = resolved.toUElement()?.sourcePsi ?: resolved.navigationElement
+        val paramPsi = catchParam.sourcePsi
+        if (resolved == catchParam.javaPsi || (paramPsi != null && (targetPsi == paramPsi || resolved == paramPsi))) {
+            return true
+        }
+        return ref.identifier == catchParam.name && (resolved is PsiParameter || resolved is PsiLocalVariable)
+    }
+
+    private fun isCancellationOnlyGuard(stmt: UExpression, catchParam: UParameter?): Boolean {
         val unwrapped = stmt.skipParenthesizedExprDown()
         if (unwrapped is UIfExpression) {
             return unwrapped.elseExpression == null &&
-                cancellationCheckPolarity(unwrapped.condition) == true &&
-                unwrapped.thenExpression?.let(::alwaysThrows) == true
+                evalPredicate(unwrapped.condition, assumeCancellation = false, catchParam = catchParam) == false
         }
         if (unwrapped is USwitchExpression) {
+            val subjectMatchesCatch = unwrapped.expression?.let { matchesCatchParam(it, catchParam) } == true
             val clauses = unwrapped.body.expressions.filterIsInstance<USwitchClauseExpressionWithBody>()
             return clauses.isNotEmpty() && clauses.all { clause ->
                 clause.caseValues.isNotEmpty() &&
-                    clause.caseValues.all { cancellationCheckPolarity(it) == true } &&
-                    alwaysThrows(clause.body)
+                    clause.caseValues.all {
+                        evalCaseValue(it, assumeCancellation = false, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch) == false
+                    }
             }
         }
         return false
     }
 
-    private fun nonCancellationStatements(body: UExpression): List<UExpression> {
-        val statements = blockStatements(body)
-        if (statements.size == 1) {
-            val single = statements.single().skipParenthesizedExprDown()
-            val ifExpr = when (single) {
-                is UIfExpression -> single
-                is UReturnExpression -> single.returnExpression?.skipParenthesizedExprDown() as? UIfExpression
-                else -> null
+    private fun nonCancellationStatements(body: UExpression, catchParam: UParameter?): List<UExpression> {
+        val statements = blockStatements(body).filterNot { isCancellationOnlyGuard(it, catchParam) }
+        if (statements.isEmpty()) return emptyList()
+        val last = statements.last().skipParenthesizedExprDown()
+        val prefix = statements.dropLast(1)
+        val target = (last as? UReturnExpression)?.returnExpression?.skipParenthesizedExprDown() ?: last
+        val branch = when (target) {
+            is UIfExpression -> when (evalPredicate(target.condition, assumeCancellation = false, catchParam = catchParam)) {
+                false -> target.elseExpression
+                true -> target.thenExpression
+                null -> null
             }
-            if (ifExpr != null &&
-                cancellationCheckPolarity(ifExpr.condition) == true &&
-                ifExpr.thenExpression?.let(::alwaysThrows) == true &&
-                ifExpr.elseExpression != null
-            ) {
-                return nonCancellationStatements(ifExpr.elseExpression!!)
+            is USwitchExpression -> {
+                val subjectMatchesCatch = target.expression?.let { matchesCatchParam(it, catchParam) } == true
+                val clauses = target.body.expressions.filterIsInstance<USwitchClauseExpressionWithBody>()
+                val broadClause = clauses.firstOrNull { clause ->
+                    clause.caseValues.isEmpty() ||
+                        clause.caseValues.any {
+                            evalCaseValue(it, assumeCancellation = false, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch) == true
+                        }
+                }
+                broadClause?.body
             }
+            else -> null
         }
-        return statements.filterNot(::isCancellationRethrowGuard)
+        return if (branch != null) {
+            prefix + nonCancellationStatements(branch, catchParam)
+        } else {
+            statements
+        }
     }
 
     private fun containsThrow(expr: UExpression): Boolean {
@@ -376,8 +534,8 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return found
     }
 
-    private fun isSilentBroadCatch(body: UExpression, inSuspend: Boolean): Boolean {
-        val statements = nonCancellationStatements(body)
+    private fun isSilentBroadCatch(body: UExpression, inSuspend: Boolean, catchParam: UParameter?): Boolean {
+        val statements = nonCancellationStatements(body, catchParam)
         if (statements.any(::containsThrow)) return false
         if (statements.isEmpty()) return true
 
@@ -395,9 +553,20 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return false
     }
 
-    private fun blockStatements(expr: UExpression): List<UExpression> {
+    private fun blockStatements(expr: UExpression): List<UExpression> = when (val unwrapped = expr.skipParenthesizedExprDown()) {
+        is UBlockExpression -> unwrapped.expressions.flatMap(::flattenYield)
+        is UExpressionList -> unwrapped.expressions.flatMap(::flattenYield)
+        is UYieldExpression -> unwrapped.expression?.let(::blockStatements).orEmpty()
+        else -> listOf(unwrapped)
+    }
+
+    private fun flattenYield(expr: UExpression): List<UExpression> {
         val unwrapped = expr.skipParenthesizedExprDown()
-        return if (unwrapped is UBlockExpression) unwrapped.expressions else listOf(unwrapped)
+        return if (unwrapped is UYieldExpression) {
+            unwrapped.expression?.let(::blockStatements).orEmpty()
+        } else {
+            listOf(unwrapped)
+        }
     }
 
     private fun isSentinelStatement(expr: UExpression): Boolean {
@@ -483,6 +652,20 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             "kotlin.coroutines.cancellation.CancellationException",
         )
         private val CANCELLATION_SIMPLE_NAMES = setOf("CancellationException")
+        private const val TIMEOUT_CANCELLATION_FQN = "kotlinx.coroutines.TimeoutCancellationException"
+        private const val TIMEOUT_CANCELLATION_SIMPLE_NAME = "TimeoutCancellationException"
+        private val CANCELLATION_SUPER_FQNS = setOf(
+            "java.lang.IllegalStateException",
+            "kotlin.IllegalStateException",
+            "java.lang.RuntimeException",
+            "kotlin.RuntimeException",
+            "java.lang.Exception",
+            "kotlin.Exception",
+            "java.lang.Throwable",
+            "kotlin.Throwable",
+            "java.lang.Object",
+            "kotlin.Any",
+        )
         private val CANCELLATION_SAFE_HELPERS = setOf("classifyDaemonFailure")
         private val EMPTY_COLLECTION_FACTORIES = setOf(
             "emptyList",
