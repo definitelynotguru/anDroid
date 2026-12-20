@@ -71,6 +71,33 @@ class ChangesPaneTest {
     }
 
     @Test
+    fun aFailedBodyShowsTheFailureNoticeFallbackAndRetry() {
+        var refreshes = 0
+        var body by mutableStateOf<Loadable<DiffContent>>(Loadable.Failed("temporary diff failure"))
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(
+                        ChangesState(body = body),
+                        working = false,
+                        onRefresh = { refreshes++ },
+                        onCommit = { _, _ -> },
+                        onAction = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Git diff unavailable").assertIsDisplayed()
+        compose.onNodeWithText("temporary diff failure").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, refreshes)
+
+        compose.runOnIdle { body = Loadable.Failed(null) }
+        compose.onNodeWithText("Git diff is unavailable for this session.").assertIsDisplayed()
+    }
+
+    @Test
     fun fileFilterNarrowsVisibleDiffsAndLongFilesExpandOnDemand() {
         show(multiAndLong)
         compose.onNodeWithText("Show 8 more lines").assertIsDisplayed()

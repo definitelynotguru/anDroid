@@ -5,6 +5,7 @@ import dev.parthd.android.MachineId
 import dev.parthd.android.SessionKey
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.availabilityOf
@@ -1050,6 +1051,25 @@ class ChatControllerTest {
         val after = chat.changes.state.await { !it.committing && it.commitError != null }
 
         assertEquals("nothing to commit", after.commitError)
+        chat.close()
+    }
+
+    @Test
+    fun aDirectCommitTheDaemonRefusesBySuccessClearsCommittingAndSetsCommitError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        daemon.answers = mapOf("daemon.git_commit" to """{"success":false}""")
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        var done = 0
+
+        chat.changes.commit("Fix it") { done++ }
+        val after = chat.changes.state.await { !it.committing && it.commitError != null }
+
+        assertEquals(ChangesController.FAILED_TO_COMMIT, after.commitError)
+        assertEquals(0, done)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.get_git_diff" })
         chat.close()
     }
 

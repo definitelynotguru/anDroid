@@ -117,4 +117,12 @@ class RpcOutcomeTest {
             RpcOutcome.Transient(CallTimeoutException("m", 5.seconds)).describeFailure(),
         )
     }
+
+    @Test
+    fun describeFailureKeepsPlainIOMessagesAndMasksSubclasses() {
+        assertEquals("connection reset", RpcOutcome.Transient(IOException("connection reset")).describeFailure())
+        assertEquals("Check your connection.", RpcOutcome.Transient(IOException("")).describeFailure())
+        class CustomIo(message: String) : IOException(message)
+        assertEquals("Check your connection.", RpcOutcome.Transient(CustomIo("HTTP 401 rejected")).describeFailure())
+    }
 }
