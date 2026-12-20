@@ -51,6 +51,8 @@ data class SessionState(
     /** Turns seen to end, so a watcher that missed a short turn's working state still sees it end. */
     val turnsEnded: Int = 0,
     val toolOutcomes: Map<String, ToolOutcome> = emptyMap(),
+    val retiredToolResults: Set<Pair<String, String>> = emptySet(),
+    val settledInterruptIds: Set<String> = emptySet(),
     /** Numbers the rows an event adds with no id of its own. The list can shrink, so its size would repeat a key. */
     val liveRows: Int = 0,
 ) {
@@ -85,6 +87,8 @@ fun initialState(load: LoadSessionResult): SessionState {
     return SessionState(
         items = projection.items,
         toolOutcomes = projection.toolOutcomes,
+        retiredToolResults = projection.retiredToolResults,
+        settledInterruptIds = projection.settledInterruptIds,
         workingState = workingState,
         queued = load.queuedMessages.mapNotNull(::queuedOf),
         settings = load.settings,
@@ -164,12 +168,17 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
         if (it is TranscriptItem.Thinking) it.copy(streaming = false, durationMs = event.durationMs ?: it.durationMs) else it
     }
     is SessionEvent.AssistantMessageRetracted -> {
-        val retractedTools = state.items.mapNotNull { item ->
+        val retractedTools = state.items.mapNotNullTo(HashSet()) { item ->
             (item as? TranscriptItem.ToolRun)?.takeIf { item.messageId == event.messageId }?.key
         }
         state.copy(
             items = state.items.filterNot { messageIdOf(it) == event.messageId },
-            toolOutcomes = if (retractedTools.isEmpty()) state.toolOutcomes else state.toolOutcomes - retractedTools.toSet(),
+            toolOutcomes = if (retractedTools.isEmpty()) state.toolOutcomes else state.toolOutcomes - retractedTools,
+            retiredToolResults = if (retractedTools.isEmpty() || state.retiredToolResults.isEmpty()) {
+                state.retiredToolResults
+            } else {
+                state.retiredToolResults.filterNotTo(LinkedHashSet()) { it.first in retractedTools }
+            },
         )
     }
     is SessionEvent.CreateMessage -> {
@@ -236,16 +245,29 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     -> state
 }
 
-private fun SessionState.projection(): TranscriptProjection = TranscriptProjection(items, toolOutcomes)
+private fun SessionState.projection(): TranscriptProjection =
+    TranscriptProjection(items, toolOutcomes, retiredToolResults, settledInterruptIds)
 
 private fun SessionState.withProjection(
     projection: TranscriptProjection,
     queued: List<QueuedMessage> = this.queued,
 ): SessionState =
-    if (projection.items == items && projection.toolOutcomes == toolOutcomes && queued == this.queued) {
+    if (
+        projection.items == items &&
+        projection.toolOutcomes == toolOutcomes &&
+        projection.retiredToolResults == retiredToolResults &&
+        projection.settledInterruptIds == settledInterruptIds &&
+        queued == this.queued
+    ) {
         this
     } else {
-        copy(items = projection.items, toolOutcomes = projection.toolOutcomes, queued = queued)
+        copy(
+            items = projection.items,
+            toolOutcomes = projection.toolOutcomes,
+            retiredToolResults = projection.retiredToolResults,
+            settledInterruptIds = projection.settledInterruptIds,
+            queued = queued,
+        )
     }
 
 private fun SessionState.dequeued(requestIds: List<String>): SessionState = copy(queued = queued.filterNot { it.requestId in requestIds })

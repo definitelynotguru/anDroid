@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
@@ -23,8 +24,11 @@ class SessionEquivalenceTest {
 
     private fun json(raw: String): JsonObject = FrameCodec.json.parseToJsonElement(raw) as JsonObject
 
-    private fun loadState(messages: List<JsonObject>, inProgress: Boolean = false): SessionState {
-        val workingState = if (inProgress) "executing_tool" else SessionState.IDLE
+    private fun loadState(
+        messages: List<JsonObject>,
+        inProgress: Boolean = false,
+        workingState: String = if (inProgress) "executing_tool" else SessionState.IDLE,
+    ): SessionState {
         val payload = buildJsonObject {
             put("session", buildJsonObject { put("messages", JsonArray(messages)) })
             put("settings", buildJsonObject {
@@ -250,8 +254,9 @@ class SessionEquivalenceTest {
     fun unmatchedAndHiddenDroppedToolResultsKeepNoOrphanOutcomes() {
         val initial = SessionState(workingState = "executing_tool", settings = settings)
         val afterUnmatched = reduce(initial, SessionEvent.ToolResult("s", "r0", "unknown-tool", JsonPrimitive("output")))
-        assertEquals(initial, afterUnmatched)
-        assertEquals(emptyMap<String, ToolOutcome>(), afterUnmatched.toolOutcomes)
+        assertEquals(emptyList<TranscriptItem>(), afterUnmatched.items)
+        val afterSettle = reduce(afterUnmatched, SessionEvent.AgentTurnCompleted("s", "completed"))
+        assertEquals(emptyMap<String, ToolOutcome>(), afterSettle.toolOutcomes)
 
         val afterHiddenDrop = listOf(
             SessionEvent.ToolCall("s", ToolUse("t1", "Execute", json("""{"command":"make"}"""))),
@@ -314,6 +319,143 @@ class SessionEquivalenceTest {
         ).fold(SessionState(settings = settings), ::reduce)
         assertEquivalent("delayed r1 after AgentTurnCompleted", loadState(listOf(call, r1, r2)), delayedLive)
         assertEquals(emptyMap<String, ToolOutcome>(), delayedLive.toolOutcomes)
+    }
+
+    @Test
+    fun toolResultArrivingBeforeToolCallAndAssistantMessageMatchesReload() {
+        val call = json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""")
+        val result = json("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"OUT"}]}""")
+        val reloaded = loadState(listOf(call, result))
+
+        val live = listOf(
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("OUT"), isError = false),
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", json("""{"command":"make"}"""))),
+            SessionEvent.CreateMessage("s", call),
+            SessionEvent.AgentTurnCompleted("s", "completed"),
+        ).fold(SessionState(workingState = "executing_tool", settings = settings), ::reduce)
+
+        assertEquivalent("ToolResult before ToolCall + CreateMessage", reloaded, live)
+        val confirmed = reduce(live, SessionEvent.CreateMessage("s", result))
+        assertEquivalent("ToolResult before ToolCall + late CreateMessage(r1)", reloaded, confirmed)
+        assertEquals(emptyMap<String, ToolOutcome>(), confirmed.toolOutcomes)
+    }
+
+    @Test
+    fun redeliveredOlderToolResultCreateMessageDoesNotOverwriteNewerShownResult() {
+        val call = json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""")
+        val r1 = json("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"OLD"}]}""")
+        val r2 = json("""{"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"NEW"}]}""")
+        val reloaded = loadState(listOf(call, r1, r2))
+
+        val live = listOf(
+            SessionEvent.CreateMessage("s", call),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("OLD")),
+            SessionEvent.CreateMessage("s", r1),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("NEW")),
+            SessionEvent.CreateMessage("s", r2),
+            SessionEvent.CreateMessage("s", r1),
+        ).fold(SessionState(settings = settings), ::reduce)
+
+        assertEquivalent("redelivered CreateMessage(r1) after r1 -> r2", reloaded, live)
+        assertEquals(emptyMap<String, ToolOutcome>(), live.toolOutcomes)
+
+        val reloadedThenRedelivered = reduce(reloaded, SessionEvent.CreateMessage("s", r1))
+        assertEquivalent("redelivered CreateMessage(r1) after reload", reloaded, reloadedThenRedelivered)
+    }
+
+    @Test
+    fun missingSupersededToolResultMessagesDoNotGrowProjectionStateUnboundedly() {
+        var state = SessionState(settings = settings)
+        for (i in 0 until 300) {
+            val tid = "t$i"
+            val r1Id = "r1_$i"
+            val r2Id = "r2_$i"
+            val call = json("""{"id":"a$i","role":"assistant","content":[{"type":"tool_use","id":"$tid","name":"Execute","input":{"command":"echo $i"}}]}""")
+            val r2 = json("""{"id":"$r2Id","role":"tool","content":[{"type":"tool_result","toolUseId":"$tid","isError":false,"content":"NEW_$i"}]}""")
+            state = listOf(
+                SessionEvent.CreateMessage("s", call),
+                SessionEvent.ToolResult("s", r1Id, tid, JsonPrimitive("OLD_$i")),
+                SessionEvent.ToolResult("s", r2Id, tid, JsonPrimitive("NEW_$i")),
+                SessionEvent.CreateMessage("s", r2),
+                SessionEvent.AgentTurnCompleted("s", "completed"),
+            ).fold(state, ::reduce)
+        }
+
+        assertEquals(emptyMap<String, ToolOutcome>(), state.toolOutcomes)
+        assertTrue(state.retiredToolResults.size <= MAX_RETIRED_TOOL_RESULTS)
+
+        val lateR1 = json("""{"id":"r1_299","role":"tool","content":[{"type":"tool_result","toolUseId":"t299","isError":false,"content":"OLD_299"}]}""")
+        val afterLate = reduce(state, SessionEvent.CreateMessage("s", lateR1))
+        val lastRun = afterLate.items.single { it.key == "t299" } as TranscriptItem.ToolRun
+        assertEquals("NEW_299", lastRun.result)
+    }
+
+    @Test
+    fun duplicateHiddenInterruptCreateMessageLeavesLaterTurnRunning() {
+        val hiddenInterrupt = json("""{"id":"s1","role":"system","hiddenFromUserViews":true,"content":[{"type":"text","text":"Request interrupted by user"}]}""")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", json("""{"command":"make"}"""))),
+            SessionEvent.ToolExecutionPhaseChanged("s", "t1", "Execute", "executing"),
+            SessionEvent.CreateMessage("s", hiddenInterrupt),
+            SessionEvent.CreateMessage("s", json("""{"id":"u2","role":"user","content":[{"type":"text","text":"Next"}]}""")),
+            SessionEvent.ToolCall("s", ToolUse("t2", "Execute", json("""{"command":"make test"}"""))),
+            SessionEvent.ToolExecutionPhaseChanged("s", "t2", "Execute", "executing"),
+        )
+        val running = events.fold(SessionState(workingState = "executing_tool", settings = settings), ::reduce)
+        val redelivered = reduce(running, SessionEvent.CreateMessage("s", hiddenInterrupt))
+
+        assertEquals(running, redelivered)
+        assertEquals(ToolStatus.Cancelled, (redelivered.items.single { it.key == "t1" } as TranscriptItem.ToolRun).status)
+        assertEquals(ToolStatus.Running, (redelivered.items.single { it.key == "t2" } as TranscriptItem.ToolRun).status)
+
+        val reloaded = loadState(
+            listOf(
+                json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""),
+                hiddenInterrupt,
+                json("""{"id":"u2","role":"user","content":[{"type":"text","text":"Next"}]}"""),
+                json("""{"id":"a2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Execute","input":{"command":"make test"}}]}"""),
+            ),
+            inProgress = true,
+        )
+        val reloadedRedelivered = reduce(reloaded, SessionEvent.CreateMessage("s", hiddenInterrupt))
+        assertEquals(reloaded, reloadedRedelivered)
+        assertEquals(ToolStatus.Running, (reloadedRedelivered.items.single { it.key == "t2" } as TranscriptItem.ToolRun).status)
+    }
+
+    @Test
+    fun midStreamThinkingAndAssistantTextDeltasMatchInProgressReload() {
+        val a0 = json("""{"id":"a0","role":"assistant","content":[{"type":"text","text":"Old "}]}""")
+        val u1 = json("""{"id":"u1","role":"user","content":[{"type":"text","text":"Next"}]}""")
+        val a1Mid = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "},{"type":"text","text":"Hel "}]}""")
+        val a1Final = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm ok","durationMs":42},{"type":"text","text":"Hel lo"}]}""")
+
+        val reloadedMid = loadState(
+            listOf(a0, u1, a1Mid),
+            inProgress = true,
+            workingState = "streaming_assistant_message",
+        )
+        val liveMid = listOf(
+            SessionEvent.CreateMessage("s", a0),
+            SessionEvent.CreateMessage("s", u1),
+            SessionEvent.ThinkingTextDelta("s", "a1", 0, "Hm"),
+            SessionEvent.ThinkingTextDelta("s", "a1", 0, "m "),
+            SessionEvent.AssistantTextDelta("s", "a1", 1, "He"),
+            SessionEvent.AssistantTextDelta("s", "a1", 1, "l "),
+        ).fold(SessionState(workingState = "streaming_assistant_message", settings = settings), ::reduce)
+
+        assertEquivalent("mid-stream thinking + assistant text", reloadedMid, liveMid)
+
+        val tail = listOf(
+            SessionEvent.ThinkingTextDelta("s", "a1", 0, "ok"),
+            SessionEvent.ThinkingTextComplete("s", "a1", 0, durationMs = 42),
+            SessionEvent.AssistantTextDelta("s", "a1", 1, "lo"),
+            SessionEvent.AssistantTextComplete("s", "a1", 1),
+            SessionEvent.CreateMessage("s", a1Final),
+            SessionEvent.AgentTurnCompleted("s", "completed"),
+        )
+        val expectedFinal = loadState(listOf(a0, u1, a1Final), inProgress = false)
+        assertEquivalent("live mid-stream finished", expectedFinal, tail.fold(liveMid, ::reduce))
+        assertEquivalent("reload mid-stream resumed and finished", expectedFinal, tail.fold(reloadedMid, ::reduce))
     }
 
     @Test

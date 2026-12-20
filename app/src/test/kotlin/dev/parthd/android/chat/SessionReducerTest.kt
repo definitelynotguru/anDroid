@@ -298,6 +298,14 @@ class SessionReducerTest {
         val run = redelivered.items.single() as ToolRun
         assertEquals(ToolStatus.Pending, run.status)
         assertNull(run.result)
+
+        val result = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"out"}]}"""
+        val retractedConfirmed = listOf(
+            createMessage(assistant),
+            createMessage(result),
+            SessionEvent.AssistantMessageRetracted("s", "a1"),
+        ).fold(SessionState(), ::reduce)
+        assertEquals(emptySet<Pair<String, String>>(), retractedConfirmed.retiredToolResults)
     }
 
     @Test
