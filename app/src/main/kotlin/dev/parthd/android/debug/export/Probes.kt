@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -63,25 +64,33 @@ class Probes(
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     /** Probes every target at once. The whole batch gives up after [totalTimeoutMs]. */
-    suspend fun probeAll(targets: List<ProbeTarget>): List<ProbeResult> = coroutineScope {
-        val jobs = targets.map { async { probeOne(it) } }
-        val done = withTimeoutOrNull(totalTimeoutMs) { jobs.awaitAll() }
-        if (done == null) {
-            jobs.forEach { it.cancel() }
-            targets.map { ProbeResult(label = it.label, url = it.url, error = "Probing timed out") }
-        } else {
-            done
+    suspend fun probeAll(targets: List<ProbeTarget>): List<ProbeResult> {
+        // Blocking calls live outside the caller's scope so a timed-out DNS/TLS call does not block coroutineScope.
+        val stepScope = CoroutineScope(SupervisorJob() + dispatcher)
+        return try {
+            coroutineScope {
+                val jobs = targets.map { async { probeOne(it, stepScope) } }
+                val done = withTimeoutOrNull(totalTimeoutMs) { jobs.awaitAll() }
+                if (done == null) {
+                    jobs.forEach { it.cancel() }
+                    targets.map { ProbeResult(label = it.label, url = it.url, error = "Probing timed out") }
+                } else {
+                    done
+                }
+            }
+        } finally {
+            stepScope.cancel()
         }
     }
 
-    private suspend fun probeOne(target: ProbeTarget): ProbeResult {
+    private suspend fun probeOne(target: ProbeTarget, stepScope: CoroutineScope): ProbeResult {
         val parsed = parse(target.url)
             ?: return ProbeResult(label = target.label, url = target.url, error = "Could not parse the URL")
         val base = ProbeResult(label = target.label, url = target.url)
 
         val dnsStart = nanoTime()
         val dns = try {
-            step("DNS lookup") { resolve(parsed.host) }
+            step(stepScope, "DNS lookup") { resolve(parsed.host) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -91,7 +100,7 @@ class Probes(
 
         val tcpStart = nanoTime()
         try {
-            step("TCP connect") { tcpConnect(parsed.host, parsed.port, stepTimeoutMs.toInt()) }
+            step(stepScope, "TCP connect") { tcpConnect(parsed.host, parsed.port, stepTimeoutMs.toInt()) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -102,7 +111,7 @@ class Probes(
 
         val tlsStart = nanoTime()
         val tls = try {
-            step("TLS handshake") { tlsHandshake(parsed.host, parsed.port, stepTimeoutMs.toInt()) }
+            step(stepScope, "TLS handshake") { tlsHandshake(parsed.host, parsed.port, stepTimeoutMs.toInt()) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -111,14 +120,8 @@ class Probes(
         return withTcp.copy(tlsOk = true, tlsMs = msSince(tlsStart), tlsProtocol = tls.protocol, tlsCipher = tls.cipherSuite)
     }
 
-    /**
-     * Blocking calls live here, outside the caller's scope: a timed-out step abandons its worker
-     * thread (blocking DNS and TLS do not answer cancellation) and the thread ends with the call.
-     */
-    private val stepScope = CoroutineScope(SupervisorJob() + dispatcher)
-
     /** A blocking step that must not outlive [stepTimeoutMs]. */
-    private suspend fun <T> step(name: String, block: () -> T): T {
+    private suspend fun <T> step(stepScope: CoroutineScope, name: String, block: () -> T): T {
         val deferred = stepScope.async { block() }
         val result = withTimeoutOrNull(stepTimeoutMs) { deferred.await() }
         if (result == null) {

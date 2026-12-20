@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import kotlinx.coroutines.job
+import java.util.concurrent.atomic.AtomicBoolean
 
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
@@ -128,6 +131,32 @@ class SpecHandoffTest {
     }
 
     @Test
+    fun sendWhenReadyClosesItsHoldWhenCancelledBeforeSettling() = runBlocking {
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val released = AtomicBoolean(false)
+        val settled = AtomicBoolean(false)
+        try {
+            val chat = ChatController(
+                "box",
+                SESSION,
+                MutableStateFlow(emptyMap()),
+                syntheticCredentials,
+                broker,
+                parentScope,
+            )
+            chat.sendWhenReady("Implement the approved spec", Hold.once { released.set(true) }) {
+                settled.set(true)
+            }
+            parentScope.cancel()
+            parentScope.coroutineContext.job.join()
+            assertTrue(released.get())
+            assertFalse(settled.get())
+        } finally {
+            parentScope.cancel()
+        }
+    }
+
+    @Test
     fun aHandoffWhileItsChatIsOpenOpensTheNewSessionAndStartsItOnce() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
@@ -145,6 +174,31 @@ class SpecHandoffTest {
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
         assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aRefusedHandoffKeepsItsChatOpenWithItsFirstMessageInTheComposer() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
+        val handoffId = handoffAsked(daemon, chats)
+
+        daemon.notify(created("s-new", handoffId))
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        delay(300)
+
+        val loadsBeforeOpen = daemon.calls.count {
+            it.first == "daemon.load_session" && it.second["sessionId"]?.jsonPrimitive?.content == "s-new"
+        }
+        assertEquals(1, loadsBeforeOpen)
+
+        val opened = chats.open("box", "s-new")
+        assertEquals(ChatStatus.Ready, opened.status.value)
+        assertEquals("Implement the approved spec", withTimeout(5_000) { opened.restoredDrafts.first { it.isNotEmpty() }.first().text })
+        delay(300)
+        val loadsAfterOpen = daemon.calls.count {
+            it.first == "daemon.load_session" && it.second["sessionId"]?.jsonPrimitive?.content == "s-new"
+        }
+        assertEquals(1, loadsAfterOpen)
     }
 
     @Test

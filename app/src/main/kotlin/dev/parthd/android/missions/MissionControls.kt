@@ -1,7 +1,9 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
 import dev.parthd.android.SessionKey
+import dev.parthd.android.launchHeld
 import dev.parthd.android.chat.MissionSettingsLoss
 import dev.parthd.android.chat.describe
 import dev.parthd.android.chat.missionSettingsLost
@@ -36,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -110,17 +113,21 @@ class MissionControls(
         val first = _stopping.getAndUpdateSet(workerKey)
         if (!first) return
         _stopFailures.update { it - workerKey }
-        scope.launch {
+        val failure = AtomicReference<String?>(null)
+        scope.launchHeld(
+            Hold.once {
+                _stopping.update { it - workerKey }
+                failure.get()?.let { message -> _stopFailures.update { it + (workerKey to message) } }
+            },
+        ) {
             try {
                 stretch().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
                 delay(stopSettle)
-                _stopping.update { it - workerKey }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "kill_worker_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                _stopping.update { it - workerKey }
-                _stopFailures.update { it + (workerKey to describe(e)) }
+                failure.set(describe(e))
             }
         }
     }

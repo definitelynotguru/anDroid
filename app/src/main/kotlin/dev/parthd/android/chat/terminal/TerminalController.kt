@@ -3,6 +3,7 @@ package dev.parthd.android.chat.terminal
 import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import dev.parthd.android.CreateCloseGate
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -22,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,10 +40,11 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -92,6 +96,8 @@ class TerminalController(
     private val folder: Flow<String?> = emptyFlow(),
     /** Synchronous authoritative folder read when readiness arrives before [folder] collects. */
     private val currentFolder: (() -> String?)? = null,
+    /** Surviving parent scope for remote close calls after [scope] cancels (e.g. leaving the chat). */
+    private val closeScope: CoroutineScope = scope,
 ) {
     private val _state = MutableStateFlow(TerminalsState(cwd = resolveCwd(fallback = null)))
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
@@ -196,8 +202,12 @@ class TerminalController(
         }
         // Leaving the chat keeps its PTYs on the machine for the next visit, but each session's writer
         // thread and transcript live on the phone and would otherwise outlive the chat.
-        scope.coroutineContext.job.invokeOnCompletion {
-            synchronized(lock) { remotes.values.toList() }.forEach { it.detach() }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                synchronized(lock) { remotes.values.toList() }.forEach { it.detach() }
+            }
         }
     }
 
@@ -287,7 +297,9 @@ class TerminalController(
                     remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
                 }
                 // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
-                for (id in leftover) scope.launch { closeTerminal(id) { stretch } }
+                for (id in leftover) closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    withContext(NonCancellable) { closeTerminal(id) { stretch } }
+                }
                 for (remote in known) {
                     val info = byId[remote.id]
                     when {
@@ -402,18 +414,16 @@ class TerminalController(
 
     /** One daemon PTY as Termux's emulator sees it. */
     private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
+        private val sinkLock = Any()
         @Volatile private var sink: RemoteIO.Sink? = null
+        private var closedCode: Int? = null
 
-        /** True once the daemon has the PTY: created here, or listed by the daemon. Guarded by `this`. */
-        private var created = existing
-
-        /** The tab closed. A create still in flight then closes the PTY it made. Guarded by `this`. */
-        private var stopped = false
+        private val gate = CreateCloseGate(alreadyCreated = existing) { closeRemote() }
 
         /** The PTY's writer and resize loop, cancelled when the tab closes. */
         @Volatile private var job: Job? = null
 
-        val isCreated: Boolean get() = synchronized(this) { created }
+        val isCreated: Boolean get() = gate.isCreated
 
         private val writes = Channel<String>(Channel.UNLIMITED)
         private val sizes = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -426,8 +436,21 @@ class TerminalController(
         private var carry = ByteArray(0)
 
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
-            this.sink = sink
-            job = scope.launch {
+            val closedWith = synchronized(sinkLock) {
+                val code = closedCode ?: if (gate.isClosed || !scope.isActive) -1 else null
+                if (code != null) {
+                    closedCode = code
+                    code
+                } else {
+                    this.sink = sink
+                    null
+                }
+            }
+            if (closedWith != null) {
+                sink.onClosed(closedWith)
+                return
+            }
+            val launched = scope.launch {
                 // A tab can lay out before the session loads, and its PTY then waits for the load.
                 link.first { it is Link.Online }
                 if (existing) {
@@ -440,23 +463,25 @@ class TerminalController(
                     // A resize during the fetch is newer than the size the start was called with.
                     sizes.compareAndSet(null, columns to rows)
                 } else {
-                    val result = call("create_terminal") {
-                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()))
+                    if (!gate.beginCreate()) return@launch
+                    val keepOpen = withContext(NonCancellable) {
+                        val result = call("create_terminal") {
+                            stretch().call(
+                                DaemonMethods.CreateTerminal,
+                                CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()),
+                            )
+                        }
+                        if (result?.success != true) {
+                            gate.onCreateFailed()
+                            val reason = result?.error ?: "The terminal did not start."
+                            output("\r\n[$reason]\r\n")
+                            closed(-1)
+                            false
+                        } else {
+                            gate.onCreated()
+                        }
                     }
-                    if (result?.success != true) {
-                        val reason = result?.error ?: "The terminal did not start."
-                        output("\r\n[$reason]\r\n")
-                        closed(-1)
-                        return@launch
-                    }
-                    val orphaned = synchronized(this@DaemonTerminal) {
-                        created = true
-                        stopped
-                    }
-                    if (orphaned) {
-                        closeRemote()
-                        return@launch
-                    }
+                    if (!keepOpen) return@launch
                 }
                 launch {
                     // Keys typed while a write is out go together in the next one, so typing waits one round trip, not one per key.
@@ -473,6 +498,8 @@ class TerminalController(
                     call("resize_terminal") { stretch().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
                 }
             }
+            job = launched
+            if (gate.isClosed) launched.cancel()
         }
 
         // The writer thread hands over UTF-8 in 4 KiB pieces, which can split a character. The
@@ -503,24 +530,27 @@ class TerminalController(
         fun stop() {
             writes.close()
             // Ends the session on the phone too, which stops its writer thread and lets the transcript go.
-            sink?.onClosed(-1)
-            val made = synchronized(this) {
-                stopped = true
-                created
-            }
-            // Before the create answers, the start closes the PTY itself once it exists.
-            if (!made) return
-            job?.cancel()
-            closeRemote()
+            terminateSink(-1)
+            if (gate.close()) job?.cancel()
         }
 
         fun detach() {
             writes.close()
-            sink?.onClosed(-1)
+            terminateSink(-1)
+        }
+
+        private fun terminateSink(exitCode: Int) {
+            val active = synchronized(sinkLock) {
+                if (closedCode == null) closedCode = exitCode
+                sink.also { sink = null }
+            }
+            active?.onClosed(exitCode)
         }
 
         private fun closeRemote() {
-            scope.launch { closeTerminal(id, ::stretch) }
+            closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) { closeTerminal(id, ::stretch) }
+            }
         }
 
         fun output(text: String) {
@@ -537,7 +567,7 @@ class TerminalController(
         fun closed(exitCode: Int) {
             writes.close()
             job?.cancel()
-            sink?.onClosed(exitCode)
+            terminateSink(exitCode)
             markExited(id)
         }
 

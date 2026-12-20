@@ -1,8 +1,12 @@
 package dev.parthd.android.debug.export
 
 import dev.parthd.android.debug.ProbeTarget
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -138,5 +142,45 @@ class ProbesTest {
         )
         val results = probes.probeAll(listOf(ProbeTarget("a", "wss://a.example"), ProbeTarget("b", "wss://b.example")))
         assertEquals(listOf("Probing timed out", "Probing timed out"), results.map { it.error })
+    }
+
+    @Test
+    fun repeatedAndConcurrentProbeAllCallsUseIndependentStepScopes() = runBlocking {
+        val slowEntered = CountDownLatch(1)
+        val releaseSlow = CountDownLatch(1)
+        val probes = Probes(
+            resolve = { host ->
+                if (host == "slow.example") {
+                    slowEntered.countDown()
+                    assertTrue(releaseSlow.await(5, TimeUnit.SECONDS))
+                    listOf("198.51.100.1")
+                } else {
+                    listOf("203.0.113.7")
+                }
+            },
+            tcpConnect = { _, _, _ -> },
+            tlsHandshake = { _, _, _ -> TlsInfo("TLSv1.3", "TLS_AES_128_GCM_SHA256") },
+        )
+
+        val first = probes.probeAll(listOf(ProbeTarget("fast-1", "wss://fast.example"))).single()
+        val second = probes.probeAll(listOf(ProbeTarget("fast-2", "wss://fast.example"))).single()
+        assertNull(first.error)
+        assertNull(second.error)
+        assertEquals(listOf("203.0.113.7"), first.dns)
+        assertEquals(listOf("203.0.113.7"), second.dns)
+
+        val slowCall = async(Dispatchers.Default) { probes.probeAll(listOf(ProbeTarget("slow", "wss://slow.example"))).single() }
+        assertTrue(slowEntered.await(5, TimeUnit.SECONDS))
+
+        val concurrentFast = probes.probeAll(listOf(ProbeTarget("fast-3", "wss://fast.example"))).single()
+        assertNull(concurrentFast.error)
+        assertEquals(listOf("203.0.113.7"), concurrentFast.dns)
+
+        releaseSlow.countDown()
+        val slowResult = slowCall.await()
+        assertNull(slowResult.error)
+        assertEquals(listOf("198.51.100.1"), slowResult.dns)
+        assertEquals(true, slowResult.tcpOk)
+        assertEquals(true, slowResult.tlsOk)
     }
 }

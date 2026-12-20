@@ -45,7 +45,7 @@ Tests reproduce same-connection reconnects with `DaemonHarness.connect(daemon, s
 | Machine | Where | Model |
 |---|---|---|
 | Terminal link | `TerminalController.Link` (Unloaded, Online, Offline) | Explicit. One collector moves it |
-| One terminal | `DaemonTerminal` (`existing`, `created`, `stopped`, `job`) and `TerminalTab.exited` | Implicit |
+| One terminal | `DaemonTerminal` (`CreateCloseGate`, `job`) and `TerminalTab.exited` | Explicit create-vs-close gate |
 | Terminal list ordering | `Listing` (Begin, Answer, End) | Explicit |
 | File editor | `OpenFile` (`view`, `editing`, `saving`, `reloading`, `conflict`, `saveError`), `PendingLeave` | Implicit, about twelve mutation sites, heavily tested |
 | File tree and search | `FilesController` revision counters | Partly explicit |

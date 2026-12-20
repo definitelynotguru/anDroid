@@ -10,6 +10,8 @@ class AnDroidIssueRegistry : IssueRegistry() {
         EntityKeyDetector.ISSUE,
         ComposeLayoutDetector.INTRINSIC_SUBCOMPOSE_ISSUE,
         ComposeLayoutDetector.NESTED_VERTICAL_SCROLL_ISSUE,
+        LifecycleScopeDetector.DETACHED_SCOPE_ISSUE,
+        LifecycleScopeDetector.UNSTRUCTURED_HOLD_ISSUE,
     )
 
     override val api: Int = CURRENT_API

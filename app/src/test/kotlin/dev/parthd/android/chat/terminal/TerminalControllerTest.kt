@@ -287,6 +287,97 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aTabClosedBeforeReadinessCancelsImmediatelyWithoutCreatingAPty() {
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+            val connection = runBlocking { daemons.connect(daemon) }
+            val ready = MutableStateFlow<ReadyStretch?>(null)
+            val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, owned)
+            terminals.show()
+            val idle = owned.coroutineContext.job.children.count()
+
+            terminals.create()
+            val tab = terminals.state.value.tabs.single()
+            tab.session.updateSize(80, 24, 10, 20)
+            val startedDeadline = System.nanoTime() + 5_000_000_000
+            while (owned.coroutineContext.job.children.count() <= idle) {
+                check(System.nanoTime() < startedDeadline) { "tab start job never launched while waiting for readiness" }
+                Thread.sleep(10)
+            }
+
+            terminals.close(tab.id)
+            val cancelDeadline = System.nanoTime() + 5_000_000_000
+            while (owned.coroutineContext.job.children.count() != idle) {
+                check(System.nanoTime() < cancelDeadline) { "waiting tab job did not cancel immediately on close" }
+                Thread.sleep(10)
+            }
+
+            ready.value = connection
+            runBlocking { terminals.state.awaitValue { !it.loading } }
+            assertTrue(daemon.calls.none { it.first == CREATE })
+            assertTrue(daemon.calls.none { it.first == CLOSE })
+        } finally {
+            owned.cancel()
+        }
+    }
+
+    @Test
+    fun aTabClosedMidCreateStillClosesRemotePtyAfterLeavingChat() {
+        val createdDirect = CountDownLatch(1)
+        val daemonDirect = ScriptedDaemon(
+            "[]",
+            answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", CLOSE to """{"success":true}"""),
+        )
+        daemonDirect.deferUntil = { method, _ -> createdDirect.takeIf { method == CREATE } }
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val connection = runBlocking { daemons.connect(daemonDirect) }
+            val current = MutableStateFlow<ReadyStretch?>(connection)
+            val terminals = TerminalController(SESSION, current, current, owned)
+            terminals.show()
+            runBlocking { terminals.state.awaitValue { !it.loading } }
+            terminals.create()
+            val tab = terminals.state.value.tabs.single()
+            tab.session.updateSize(80, 24, 10, 20)
+            awaitCall(daemonDirect, CREATE)
+
+            terminals.close(tab.id)
+            owned.cancel()
+            assertTrue(daemonDirect.calls.none { it.first == CLOSE })
+
+            createdDirect.countDown()
+            assertEquals(tab.id, awaitCall(daemonDirect, CLOSE).string("terminalId"))
+            assertTrue(daemonDirect.calls.none { it.first == RESIZE })
+        } finally {
+            owned.cancel()
+        }
+
+        val createdChat = CountDownLatch(1)
+        val daemonChat = ScriptedDaemon(
+            "[]",
+            answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", CLOSE to """{"success":true}"""),
+        )
+        daemonChat.deferUntil = { method, _ -> createdChat.takeIf { method == CREATE } }
+        val connectionChat = runBlocking { daemons.connect(daemonChat) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connectionChat)), syntheticCredentials, ApprovalsBroker(), scope)
+        chat.terminals.show()
+        runBlocking { chat.terminals.state.awaitValue { !it.loading } }
+        chat.terminals.create()
+        val chatTab = chat.terminals.state.value.tabs.single()
+        chatTab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemonChat, CREATE)
+
+        chat.terminals.close(chatTab.id)
+        chat.close()
+        assertTrue(daemonChat.calls.none { it.first == CLOSE })
+
+        createdChat.countDown()
+        assertEquals(chatTab.id, awaitCall(daemonChat, CLOSE).string("terminalId"))
+        assertTrue(daemonChat.calls.none { it.first == RESIZE })
+    }
+
+    @Test
     fun aRefusedListStopsTheSpinnerAndSaysWhy() {
         val daemon = ScriptedDaemon("[]", failing = setOf(LIST))
         val connection = runBlocking { daemons.connect(daemon) }
@@ -472,6 +563,55 @@ class TerminalControllerTest {
             Thread.sleep(10)
         }
         assertTrue(daemon.calls.none { it.first == CLOSE })
+    }
+
+    @Test
+    fun stopDetachOrCancelledScopeBeforeStartStillClosesTheSinkWhenStartRuns() {
+        fun awaitSessionStopped(session: TerminalSession, label: String) {
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (session.isRunning) {
+                check(System.nanoTime() < deadline) { "$label: session stayed running after start()" }
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+        }
+
+        // Case 1: close() (stop()) runs before the view lays out and calls start(sink).
+        val daemon1 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals1, _) = open(daemon1)
+        terminals1.create()
+        val closedTab = terminals1.state.value.tabs.single()
+        terminals1.close(closedTab.id)
+        closedTab.session.updateSize(80, 24, 10, 20)
+        awaitSessionStopped(closedTab.session, "stop before start")
+        assertTrue(daemon1.calls.none { it.first == CREATE })
+
+        // Case 2: chat scope cancels (detach()) before the view lays out and calls start(sink).
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemon2 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val conn2 = runBlocking { daemons.connect(daemon2) }
+        val current2 = MutableStateFlow<ReadyStretch?>(conn2)
+        val terminals2 = TerminalController(SESSION, current2, current2, owned)
+        terminals2.show()
+        runBlocking { terminals2.state.awaitValue { !it.loading } }
+        terminals2.create()
+        val detachedTab = terminals2.state.value.tabs.single()
+        owned.cancel()
+        detachedTab.session.updateSize(80, 24, 10, 20)
+        awaitSessionStopped(detachedTab.session, "detach before start")
+        assertTrue(daemon2.calls.none { it.first == CREATE })
+
+        // Case 3: TerminalController is constructed on an already-cancelled scope.
+        val cancelled = CoroutineScope(SupervisorJob() + Dispatchers.Default).apply { cancel() }
+        val daemon3 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val conn3 = runBlocking { daemons.connect(daemon3) }
+        val current3 = MutableStateFlow<ReadyStretch?>(conn3)
+        val terminals3 = TerminalController(SESSION, current3, current3, cancelled)
+        terminals3.create()
+        val cancelledTab = terminals3.state.value.tabs.single()
+        cancelledTab.session.updateSize(80, 24, 10, 20)
+        awaitSessionStopped(cancelledTab.session, "already-cancelled scope before start")
+        assertTrue(daemon3.calls.none { it.first == CREATE })
     }
 
     @Test

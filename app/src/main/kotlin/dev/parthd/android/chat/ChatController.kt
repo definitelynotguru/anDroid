@@ -1,9 +1,11 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.Hold
 import dev.parthd.android.LatestQuery
 import dev.parthd.android.MachineId
 import dev.parthd.android.RequestKey
 import dev.parthd.android.SessionKey
+import dev.parthd.android.launchHeld
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
@@ -109,6 +111,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface ChatStatus {
     /** The machine has no Ready connection. The last transcript, if any, stays on screen. */
@@ -293,6 +296,7 @@ class ChatController internal constructor(
         debug = debug,
         folder = sessionFolder,
         currentFolder = { session.value.cwd },
+        closeScope = parent,
     )
 
     private val _draft = MutableStateFlow(AttachmentDraft())
@@ -309,25 +313,25 @@ class ChatController internal constructor(
 
     private fun notifyAttachmentEdit() = attachmentEditListeners.forEach { it() }
 
-    private class Pick(val resolve: () -> List<PickedFile>, val release: () -> Unit)
+    private class Pick(val resolve: () -> List<PickedFile>, val hold: Hold)
 
     // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
-    private val picks = Channel<Pick>(Channel.UNLIMITED) { it.release() }
+    private val picks = Channel<Pick>(Channel.UNLIMITED) { it.hold.close() }
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             specHandoffs.created.collect { (from, handoff) -> if (from == key) _handoffs.trySend(handoff) }
         }
-        scope.launch(attachContext) {
+        scope.launchHeld(Hold.once { picks.cancel() }, attachContext) {
             for (pick in picks) {
-                try {
-                    take(pick.resolve)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "attachment pick failed", error = e)
-                } finally {
-                    pick.release()
+                pick.hold.use {
+                    try {
+                        take(pick.resolve)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        debug.record(Category.Sessions, "attachment pick failed", error = e)
+                    }
                 }
             }
         }
@@ -341,9 +345,10 @@ class ChatController internal constructor(
 
     /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
     fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
+        val hold = Hold.once(release)
         _draft.update { it.copy(pending = it.pending + 1) }
         // A closed channel does not hand a failed trySend to onUndeliveredElement.
-        if (picks.trySend(Pick(resolve, release)).isFailure) release()
+        if (picks.trySend(Pick(resolve, hold)).isFailure) hold.close()
     }
 
     private fun take(resolve: () -> List<PickedFile>) {
@@ -467,9 +472,15 @@ class ChatController internal constructor(
         gitActionTurn.set(true)
         val id = UUID.randomUUID().toString()
         onTurnStarted()
-        scope.launch {
-            try {
-                val started = failInto("git/$id", keep = true) {
+        val started = AtomicBoolean(false)
+        scope.launchHeld(
+            Hold.once {
+                if (!started.get()) gitActionTurn.set(false)
+                gitActionInFlight.set(false)
+            },
+        ) {
+            started.set(
+                failInto("git/$id", keep = true) {
                     stretch.call(
                         DaemonMethods.AddUserMessage,
                         AddUserMessageParams(sessionId, gitActionMarker(action), messageId = id, skipAgentLoop = true, visibility = "user_only"),
@@ -484,11 +495,8 @@ class ChatController internal constructor(
                     }
                     // Working only flips when the daemon's events arrive, so the guard holds until then.
                     withTimeoutOrNull(TURN_START_TIMEOUT_MS) { session.first { it.working } }
-                }
-                if (!started) gitActionTurn.set(false)
-            } finally {
-                gitActionInFlight.set(false)
-            }
+                },
+            )
         }
         return true
     }
@@ -608,14 +616,10 @@ class ChatController internal constructor(
     private fun compress(stretch: ReadyStretch, instructions: String): Boolean {
         if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
         onTurnStarted()
-        scope.launch {
-            var removed: Int? = null
-            try {
-                failInto("compress/${UUID.randomUUID()}", keep = true) {
-                    removed = stretch.call(DaemonMethods.CompactSession, CompactSessionParams(sessionId, instructions.ifEmpty { null }), COMPACT_TIMEOUT).removedCount
-                }
-            } finally {
-                _compaction.value = removed?.let { Compaction.Done(it) } ?: Compaction.Idle
+        val removed = AtomicReference<Int?>(null)
+        scope.launchHeld(Hold.once { _compaction.value = removed.get()?.let(Compaction::Done) ?: Compaction.Idle }) {
+            failInto("compress/${UUID.randomUUID()}", keep = true) {
+                removed.set(stretch.call(DaemonMethods.CompactSession, CompactSessionParams(sessionId, instructions.ifEmpty { null }), COMPACT_TIMEOUT).removedCount)
             }
         }
         return true
@@ -644,16 +648,12 @@ class ChatController internal constructor(
 
     private fun fork(title: String = forkTitle(session.value.title), stretch: ReadyStretch?) {
         if (_forking.getAndUpdate { true }) return
-        scope.launch {
-            try {
-                failInto("fork/${UUID.randomUUID()}", keep = true) {
-                    val active = stretch ?: stretch()
-                    val created = active.call(DaemonMethods.ForkSession, ForkSessionParams(sessionId, title)).newSessionId
-                    onForked(created, title, session.value.cwd)
-                    _forks.send(Forked(created, title))
-                }
-            } finally {
-                _forking.value = false
+        scope.launchHeld(Hold.once { _forking.value = false }) {
+            failInto("fork/${UUID.randomUUID()}", keep = true) {
+                val active = stretch ?: stretch()
+                val created = active.call(DaemonMethods.ForkSession, ForkSessionParams(sessionId, title)).newSessionId
+                onForked(created, title, session.value.cwd)
+                _forks.send(Forked(created, title))
             }
         }
     }
@@ -670,7 +670,8 @@ class ChatController internal constructor(
         val stretch = readyStretch()
         if (message.pending || stretch == null || session.value.working || _compaction.value == Compaction.Running) return false
         if (_rewind.getAndUpdate { if (it == Rewind.Running) it else Rewind.Running } == Rewind.Running) return false
-        scope.launch {
+        val settled = AtomicBoolean(false)
+        scope.launchHeld(Hold.once { if (!settled.get()) _rewind.compareAndSet(Rewind.Running, Rewind.Idle) }) {
             try {
                 val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
                 val created = stretch.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
@@ -681,12 +682,14 @@ class ChatController internal constructor(
                         ?.takeIf { it.success }
                         ?.let { onArchived(it.archivedAt) }
                 }
+                settled.set(true)
                 _rewind.value = Rewind.Idle
                 _rewinds.send(Rewound(created, message.text))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "execute_rewind failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                settled.set(true)
                 _rewind.value = Rewind.Failed(describe(e))
             }
         }
@@ -957,8 +960,8 @@ class ChatController internal constructor(
      * spec handoff made. A failed load or a refusal puts it in the composer instead, as any refused
      * send does. [onSettled] hears whether the daemon took it once it has answered.
      */
-    fun sendWhenReady(text: String, onSettled: (delivered: Boolean) -> Unit = {}) {
-        scope.launch {
+    fun sendWhenReady(text: String, hold: Hold = Hold.NoOp, onSettled: (delivered: Boolean) -> Unit = {}) {
+        scope.launchHeld(hold) {
             val ready = _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready
             // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
             val sending = if (ready) post(text, emptyList()) { message, _, attempt ->
@@ -2127,10 +2130,12 @@ class ChatSessions(
         chat.close()
     }
 
-    /** Called under the lock. Keeps the chat open until [unhold], whatever its screen does meanwhile. */
-    private fun hold(key: SessionKey): ChatController {
+    private class HeldChat(val chat: ChatController, val hold: Hold)
+
+    /** Called under the lock. Keeps the chat open until the returned [Hold] closes, whatever its screen does meanwhile. */
+    private fun hold(key: SessionKey, shouldClose: () -> Boolean = { true }): HeldChat {
         holds[key] = (holds[key] ?: 0) + 1
-        return controller(key)
+        return HeldChat(controller(key), Hold.once { unhold(key, close = shouldClose()) })
     }
 
     /** Ends a [hold], closing the chat when [close] and nothing else keeps it. */
@@ -2151,11 +2156,12 @@ class ChatSessions(
 
     // A refused handoff message waits in the chat's channel for its screen, so that chat stays open.
     private fun sendHandoffMessage(key: SessionKey, text: String) {
-        val chat = synchronized(open) {
+        val closeOnRelease = AtomicBoolean(true)
+        val held = synchronized(open) {
             if (closed) return
-            hold(key)
+            hold(key) { closeOnRelease.get() }
         }
-        chat.sendWhenReady(text) { delivered -> unhold(key, close = delivered) }
+        held.chat.sendWhenReady(text, held.hold) { delivered -> closeOnRelease.set(delivered) }
     }
 
     /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
@@ -2257,10 +2263,12 @@ class ChatSessions(
     private fun launchWork(block: suspend CoroutineScope.() -> Unit): Job? =
         synchronized(open) { if (!closed) workScope.launch(block = block) else null }
 
-    /** Pairs an already-acquired [hold] on [key] with [block]'s completion, even if cancelled before starting. */
-    private fun holdUntilDone(key: SessionKey, block: suspend CoroutineScope.() -> Unit) {
-        val job = launchWork(block)
-        if (job == null) unhold(key) else job.invokeOnCompletion { unhold(key) }
+    private fun launchHeldWork(hold: Hold, block: suspend CoroutineScope.() -> Unit): Job? {
+        if (synchronized(open) { closed }) {
+            hold.close()
+            return null
+        }
+        return workScope.launchHeld(hold, block = block)
     }
 
     private fun retryFirstTurn(
@@ -2269,7 +2277,7 @@ class ChatSessions(
         text: String,
         attachments: List<Attachment>,
     ): RetryStart {
-        val (chat, updated, previous) = synchronized(open) {
+        val (held, updated, previous) = synchronized(open) {
             if (closed) return RetryStart.NotReady
             val existing = allTurns.firstOrNull {
                 it.attempt == attempt && it.machineId == key.machineId.value && (it.phase as? FirstTurnPhase.Refused)?.sessionId == key.sessionId
@@ -2280,15 +2288,19 @@ class ChatSessions(
             if (attachments.isNotEmpty()) retryAttachments[attempt] = attachments
             RetryContext(hold(key), delivering, existing)
         }
-        var handedOff = false
-        try {
-            val deferred = chat.postDurable(
+        val deferred = try {
+            held.chat.postDurable(
                 text,
                 attachments,
                 messageId = attempt,
                 beforeSend = { synchronized(open) { !closed && allTurns.any { it.attempt == attempt } } },
             )
-            if (deferred == null) {
+        } catch (t: Throwable) {
+            held.hold.close()
+            throw t
+        }
+        if (deferred == null) {
+            try {
                 synchronized(open) {
                     if (!closed) {
                         retryAttachments.remove(attempt)
@@ -2296,17 +2308,16 @@ class ChatSessions(
                         settleLocked(rolledBack)
                     }
                 }
-                return RetryStart.NotReady
+            } finally {
+                held.hold.close()
             }
-            handedOff = true
-            holdUntilDone(key) {
-                val outcome = deferred.await()
-                finishDelivery(updated, key.sessionId, outcome)
-            }
-            return RetryStart.Started
-        } finally {
-            if (!handedOff) unhold(key)
+            return RetryStart.NotReady
         }
+        launchHeldWork(held.hold) {
+            val outcome = deferred.await()
+            finishDelivery(updated, key.sessionId, outcome)
+        }
+        return RetryStart.Started
     }
 
     private suspend fun start(turn: FirstTurn, asked: String) {
@@ -2371,7 +2382,8 @@ class ChatSessions(
         if (releaseReconciling) reconciling.remove(turn.attempt)
         val key = SessionKey(MachineId(turn.machineId), sessionId)
         _created.value = key
-        hold(key)
+        holds[key] = (holds[key] ?: 0) + 1
+        controller(key)
     }
 
     private suspend fun deliverHeld(turn: FirstTurn, sessionId: String, chat: ChatController) {
@@ -2426,53 +2438,56 @@ class ChatSessions(
         skipped: Skipped?,
         retry: RetryAttempt? = null,
     ): Boolean {
-        val chat = synchronized(open) {
+        val held = synchronized(open) {
             if (closed) return false
             hold(key)
         }
-        var handedOff = false
-        try {
-            val deferred = chat.postOrdinary(
+        val deferred = try {
+            held.chat.postOrdinary(
                 text,
                 attachments,
                 retry = retry,
                 beforeSend = { synchronized(open) { !closed } },
-            ) ?: return false
-            val draft = RestoredDraft(text, attachments, skipped)
-            handedOff = true
-            holdUntilDone(key) {
-                when (val outcome = deferred.await()) {
-                    SendOutcome.Delivered, SendOutcome.Cancelled -> Unit
-                    is SendOutcome.Refused -> restoreReplacement(key, draft)
-                    is SendOutcome.Unanswered -> {
-                        val stillActive = { synchronized(open) { !closed } }
-                        launchWork {
-                            val poll = withTimeoutOrNull(replacementLookupTimeout) {
-                                pollDelivery(key, outcome.retry.messageId, keepChecking = stillActive)
-                            } ?: if (stillActive()) PollOutcome.TimedOut else PollOutcome.Stopped
-                            when (poll) {
-                                PollOutcome.Stopped -> Unit
-                                PollOutcome.TimedOut -> if (stillActive()) {
+            )
+        } catch (t: Throwable) {
+            held.hold.close()
+            throw t
+        }
+        if (deferred == null) {
+            held.hold.close()
+            return false
+        }
+        val draft = RestoredDraft(text, attachments, skipped)
+        launchHeldWork(held.hold) {
+            when (val outcome = deferred.await()) {
+                SendOutcome.Delivered, SendOutcome.Cancelled -> Unit
+                is SendOutcome.Refused -> restoreReplacement(key, draft)
+                is SendOutcome.Unanswered -> {
+                    val stillActive = { synchronized(open) { !closed } }
+                    launchWork {
+                        val poll = withTimeoutOrNull(replacementLookupTimeout) {
+                            pollDelivery(key, outcome.retry.messageId, keepChecking = stillActive)
+                        } ?: if (stillActive()) PollOutcome.TimedOut else PollOutcome.Stopped
+                        when (poll) {
+                            PollOutcome.Stopped -> Unit
+                            PollOutcome.TimedOut -> if (stillActive()) {
+                                restoreReplacement(key, draft.copy(retry = outcome.retry))
+                            }
+                            is PollOutcome.Checked -> when (poll.check) {
+                                DeliveryCheck.Delivered -> Unit
+                                DeliveryCheck.Unverified -> if (stillActive()) {
                                     restoreReplacement(key, draft.copy(retry = outcome.retry))
                                 }
-                                is PollOutcome.Checked -> when (poll.check) {
-                                    DeliveryCheck.Delivered -> Unit
-                                    DeliveryCheck.Unverified -> if (stillActive()) {
-                                        restoreReplacement(key, draft.copy(retry = outcome.retry))
-                                    }
-                                    DeliveryCheck.NotFound, DeliveryCheck.SessionGone -> if (stillActive()) {
-                                        restoreReplacement(key, draft)
-                                    }
+                                DeliveryCheck.NotFound, DeliveryCheck.SessionGone -> if (stillActive()) {
+                                    restoreReplacement(key, draft)
                                 }
                             }
                         }
                     }
                 }
             }
-            return true
-        } finally {
-            if (!handedOff) unhold(key)
         }
+        return true
     }
 
     private fun restoreReplacement(key: SessionKey, draft: RestoredDraft) = synchronized(open) {
@@ -2760,7 +2775,7 @@ class ChatSessions(
         return allTurns.filter { it.accountId == account }
     }
 
-    private data class RetryContext(val chat: ChatController, val delivering: FirstTurn, val previous: FirstTurn)
+    private data class RetryContext(val held: HeldChat, val delivering: FirstTurn, val previous: FirstTurn)
 
     private suspend fun initialize(
         stretch: ReadyStretch,

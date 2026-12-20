@@ -61,6 +61,7 @@ class AnDroidApp : Application() {
 
     private val foreground = MutableStateFlow(false)
     private val serviceHeld = MutableStateFlow(false)
+    @Suppress("DetachedCoroutineScope") // Process-lifetime Application scope.
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun signOut() = auth.signOut()
@@ -85,7 +86,7 @@ class AnDroidApp : Application() {
         journal = debugJournal
         CrashReporter(debugJournal).install()
         debug.record(Category.App, "process started")
-        settings = SettingsStore.open(CoroutineScope(SupervisorJob() + Dispatchers.IO)) { preferencesDataStoreFile("settings") }
+        settings = SettingsStore.open(appScope) { preferencesDataStoreFile("settings") }
         val client = OkHttpClient.Builder().eventListenerFactory(HttpEventListener(debug)).build()
         val prefsStorage = MachinePrefsStore(this)
         val storage = AccountStorage.android(this)

@@ -1,6 +1,8 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import dev.parthd.android.launchHeld
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.auth.toDaemonCredential
@@ -320,10 +322,7 @@ class MachinesRepository(
             debug.record(Category.Machines, "wake started", machine = machine.name)
             dispose(id)
             waking.value += id
-            // A job cancelled before it starts never runs its body, so the flag is cleared on completion.
-            val job = current.launch { wakeAndConnect(machine) }.also { launched ->
-                launched.invokeOnCompletion { waking.update { it - id } }
-            }
+            val job = current.launchHeld(Hold.once { waking.update { it - id } }) { wakeAndConnect(machine) }
             val drop = synchronized(closeLock) {
                 if (closed || session !== current) {
                     true

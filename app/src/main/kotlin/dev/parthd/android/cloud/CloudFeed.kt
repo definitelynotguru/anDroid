@@ -1,6 +1,7 @@
 package dev.parthd.android.cloud
 
 import dev.parthd.android.Fenced
+import dev.parthd.android.Hold
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -19,7 +20,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 
 sealed interface CloudState<out T> {
@@ -124,8 +124,7 @@ open class CloudFeed<T>(
                 }
             }
         }
-        val hidden = AtomicBoolean(false)
-        return { if (hidden.compareAndSet(false, true)) hide() }
+        return Hold.once(::hide)::close
     }
 
     private fun hide() {

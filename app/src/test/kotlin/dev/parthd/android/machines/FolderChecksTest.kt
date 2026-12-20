@@ -9,7 +9,10 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.protocol.ReadyStretch
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.job
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -23,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 
 class FolderChecksTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -137,6 +141,43 @@ class FolderChecksTest {
         delay(300)
         assertEquals(listOf("/a", "/a"), daemon.checked())
         assertEquals(emptyMap<FolderKey, Boolean>(), checks.known.value)
+    }
+
+    @Test
+    fun aCheckCancelledBeforeItStartsReleasesItsInFlightKeys() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answerFor = { method, _ -> if (method == VALIDATE) """{"isValid":true}""" else null })
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val queued = ConcurrentLinkedQueue<Runnable>()
+        val manual = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queued.add(block)
+            }
+        }
+        val queuedScope = CoroutineScope(SupervisorJob() + manual)
+        val queuedChecks = FolderChecks(queuedScope, connections)
+        try {
+            queuedChecks.check(MachineId("box"), listOf("/here"))
+            queuedScope.coroutineContext.job.children.single().cancel()
+            while (true) {
+                val next = queued.poll() ?: break
+                next.run()
+            }
+            assertEquals(emptyList<String>(), daemon.checked())
+
+            queuedChecks.check(MachineId("box"), listOf("/here"))
+            withTimeout(5_000) {
+                while (daemon.checked().isEmpty()) {
+                    while (true) {
+                        val next = queued.poll() ?: break
+                        next.run()
+                    }
+                    delay(10)
+                }
+            }
+            assertEquals(listOf("/here"), daemon.checked())
+        } finally {
+            queuedScope.cancel()
+        }
     }
 
     private companion object {
