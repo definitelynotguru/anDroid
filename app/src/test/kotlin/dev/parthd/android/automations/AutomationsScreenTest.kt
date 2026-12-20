@@ -574,6 +574,52 @@ class AutomationsScreenTest {
     }
 
     @Test
+    fun returningToAutomationsPreservesSavedScrollPositionUntilFiltersChange() {
+        val many = AutomationLists(
+            automations = (0 until 30).map { i ->
+                Automation(
+                    id = "p$i",
+                    name = "Private automation $i",
+                    prompt = "Run task $i",
+                    triggerType = "schedule",
+                    schedule = NonBlankString("0 2 * * *"),
+                    status = "active",
+                    privacyLevel = "private",
+                )
+            },
+            ciWorkflows = emptyList(),
+            ciJobs = emptyList(),
+            githubConnected = true,
+        )
+        var shown by mutableStateOf(true)
+        compose.setContent {
+            val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            FactoryTheme {
+                if (shown) {
+                    holder.SaveableStateProvider("automations") {
+                        AutomationsScreen(state = CloudState.Loaded(many), onRefresh = {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag(AUTOMATIONS_LIST_TAG).performScrollToIndex(25)
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 25").assertIsDisplayed()
+
+        shown = false
+        compose.waitForIdle()
+        shown = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 25").assertIsDisplayed()
+
+        compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_TAB_PRIVATE_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 0").assertIsDisplayed()
+    }
+
+    @Test
     fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, _, _, repo ->
         compose.setContent {
             FactoryTheme {
