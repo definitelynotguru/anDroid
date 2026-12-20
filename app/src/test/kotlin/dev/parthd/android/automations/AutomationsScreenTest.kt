@@ -620,7 +620,7 @@ class AutomationsScreenTest {
     }
 
     @Test
-    fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, _, _, repo ->
+    fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, _, _, _, repo ->
         compose.setContent {
             FactoryTheme {
                 val state = repo.collectShown()
@@ -639,7 +639,7 @@ class AutomationsScreenTest {
     }
 
     @Test
-    fun leavingScreenHidesFeedAndStopsPeriodicPolling() = withLiveAutomationsRepo(200.milliseconds) { server, client, inFlight, repo ->
+    fun leavingScreenHidesFeedAndStopsPeriodicPolling() = withLiveAutomationsRepo(200.milliseconds) { server, client, inFlight, admitted, repo ->
         var shown by mutableStateOf(true)
         compose.setContent {
             FactoryTheme {
@@ -652,7 +652,7 @@ class AutomationsScreenTest {
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithTextSafe("Live scheduled check") }
         // Observe at least one periodic poll (initial 3 + periodic 3) before hiding.
-        compose.waitUntil(5_000) { server.requestCount >= 6 }
+        compose.waitUntil(5_000) { server.requestCount >= 6 && admitted.get() >= 6 }
 
         shown = false
         compose.waitForIdle()
@@ -662,16 +662,17 @@ class AutomationsScreenTest {
                 client.dispatcher.queuedCallsCount() == 0 &&
                 inFlight.get() == 0
         }
-        val afterHide = server.requestCount
+        val admittedAfterHide = admitted.get()
         Thread.sleep(600)
-        assertEquals(afterHide, server.requestCount)
+        assertEquals(admittedAfterHide, admitted.get())
     }
 
     private fun withLiveAutomationsRepo(
         interval: Duration,
-        block: (MockWebServer, OkHttpClient, AtomicInteger, AutomationsRepository) -> Unit,
+        block: (MockWebServer, OkHttpClient, AtomicInteger, AtomicInteger, AutomationsRepository) -> Unit,
     ) {
         val inFlight = AtomicInteger(0)
+        val admitted = AtomicInteger(0)
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -691,7 +692,12 @@ class AutomationsScreenTest {
             }
         }
         server.start()
-        val client = OkHttpClient()
+        val client = OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                admitted.incrementAndGet()
+                chain.proceed(chain.request())
+            }
+            .build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val repo = AutomationsRepository(
             scope = scope,
@@ -701,7 +707,7 @@ class AutomationsScreenTest {
             interval = interval,
         )
         try {
-            block(server, client, inFlight, repo)
+            block(server, client, inFlight, admitted, repo)
         } finally {
             repo.close()
             scope.cancel()
