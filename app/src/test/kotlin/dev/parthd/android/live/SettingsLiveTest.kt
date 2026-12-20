@@ -82,7 +82,7 @@ class SettingsLiveTest {
         }
     }
 
-    private val machine = MachineUi(Machine(LIVE_MACHINE, "Live box", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val machine = MachineUi(Machine(MachineId(LIVE_MACHINE), "Live box", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private fun daemonDefaults(live: LiveDaemon): JsonObject = live.raw("daemon.get_default_settings")
 
@@ -163,7 +163,7 @@ class SettingsLiveTest {
         val live = LiveDaemon().also { opened = it }
         val before = daemonDefaults(live)["autonomyLevel"]!!.jsonPrimitive.content
         restore(live, "autonomyLevel", before)
-        val liveBox = MachineUi(Machine(LIVE_MACHINE, "Live box", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val liveBox = MachineUi(Machine(MachineId(LIVE_MACHINE), "Live box", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
         val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
         val editor = SessionDefaultsEditor(scope, live.connections)
         var inSettings by mutableStateOf(false)
@@ -178,7 +178,7 @@ class SettingsLiveTest {
                         NewSessionScreen(
                             machines = listOf(liveBox),
                             folders = { it.machine.repoDirs },
-                            defaults = { chatDefaults[MachineId(it)] },
+                            defaults = { chatDefaults[it] },
                             onLoadDefaults = chats::loadDefaults,
                             turn = null,
                             onStart = { _, cwd, settings, _, _ ->

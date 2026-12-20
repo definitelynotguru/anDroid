@@ -141,7 +141,7 @@ class PanelHostTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val cleanups = mutableListOf<() -> Unit>()
-    private var router = NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))))
+    private var router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, TITLE)))))
     private val sidebar = SidebarState()
 
     /** A sheet of the sidebar's, such as the account sheet, open over the content. */

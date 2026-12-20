@@ -527,7 +527,7 @@ class AccountSessionTest {
                     listOf(
                         SessionSummary(
                             id = "s1",
-                            machineId = "box",
+                            machineId = MachineId("box"),
                             title = "Alpha session",
                             status = SessionStatus.Idle,
                             cwd = "/repo",

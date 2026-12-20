@@ -1,5 +1,6 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -106,13 +107,13 @@ class AutomationsScreenshotTest {
     private val sessions = SessionsState.Loaded(
         listOf(
             ProjectGroup(
-                "box",
+                MachineId("box"),
                 null,
                 "/work/app",
                 "app",
                 listOf(
-                    SessionSummary("s1", "box", "Fix queued discard on Stop", SessionStatus.WaitingForYou, "/work/app", nowSeconds - 120),
-                    SessionSummary("s2", "box", "Add WebSocket pings", SessionStatus.Idle, "/work/app", nowSeconds - 7_200),
+                    SessionSummary("s1", MachineId("box"), "Fix queued discard on Stop", SessionStatus.WaitingForYou, "/work/app", nowSeconds - 120),
+                    SessionSummary("s2", MachineId("box"), "Add WebSocket pings", SessionStatus.Idle, "/work/app", nowSeconds - 7_200),
                 ),
             ),
         ),

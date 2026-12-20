@@ -197,12 +197,12 @@ class AllSessionsLiveTest {
         val listed by sessions.collectAsState()
         AllSessionsScreen(
             sessions = listed,
-            machines = listOf(MachineUi(Machine(LIVE_MACHINE, MACHINE_NAME, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
+            machines = listOf(MachineUi(Machine(MachineId(LIVE_MACHINE), MACHINE_NAME, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
             search = state,
             onSearch = search::search,
             onRetry = search::retry,
             onBack = {},
-            onOpen = { machine, session, _ -> onOpen(machine, session) },
+            onOpen = { machine, session, _ -> onOpen(machine.value, session) },
         )
     }
 

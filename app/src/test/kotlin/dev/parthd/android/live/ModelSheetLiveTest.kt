@@ -285,18 +285,18 @@ class ModelSheetLiveTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         cleanups += { scope.cancel() }
         val sessions = ChatSessions(scope, live.connections, live.credentials, live.broker)
-        val machine = MachineUi(Machine(LIVE_MACHINE, "Live", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId(LIVE_MACHINE), "Live", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
         show {
             val defaults by sessions.defaults.collectAsState()
             val kept by sessions.legacy.byMachine.collectAsState()
             NewSessionScreen(
                 machines = listOf(machine),
                 folders = { it.machine.repoDirs },
-                defaults = { defaults[MachineId(it)] },
+                defaults = { defaults[it] },
                 onLoadDefaults = sessions::loadDefaults,
                 turn = null,
                 onStart = { _, _, _, _, _ -> error("the lane starts no session") },
-                legacyOverrides = { kept[MachineId(it)] },
+                legacyOverrides = { kept[it] },
                 onKeepLegacy = sessions::keepLegacy,
             )
         }

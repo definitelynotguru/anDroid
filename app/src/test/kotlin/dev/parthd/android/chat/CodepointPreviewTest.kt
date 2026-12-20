@@ -83,7 +83,7 @@ class CodepointPreviewTest {
         assertEquals("Stored Title", merged.title)
         assertEquals("/repo/app", merged.cwd)
 
-        val mission = missionRows("box", "Box", listOf(available)).single()
+        val mission = missionRows(MachineId("box"), "Box", listOf(available)).single()
         assertEquals("Stored Title", mission.title)
         assertEquals("/repo/app", mission.workingDirectory)
     }

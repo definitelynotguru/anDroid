@@ -43,7 +43,7 @@ object Snapshots {
                 add(
                     buildJsonObject {
                         put("name", ui.machine.name)
-                        put("id", ui.machine.id)
+                        put("id", ui.machine.id.value)
                         put("kind", ui.machine.kind.name)
                         put("mode", ui.machine.mode.name)
                         put("status", ui.status.name)
@@ -72,7 +72,7 @@ object Snapshots {
                 val prefs = current.prefsFor(ui.machine.id)
                 add(
                     buildJsonObject {
-                        put("id", ui.machine.id)
+                        put("id", ui.machine.id.value)
                         put("mode", prefs.mode.name)
                         put("hasDirectAddress", prefs.directUrl != null)
                     },

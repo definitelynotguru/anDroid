@@ -210,7 +210,7 @@ class TabletopChatTest {
 
         compose.setContent {
             val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
-            val router = NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Fix queued discard on Stop")))))
+            val router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, "Fix queued discard on Stop")))))
             router.bind(
                 closeChat = { _, _ -> leftSession++ },
                 clearSearch = {},
@@ -361,7 +361,7 @@ class TabletopChatTest {
             val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
             val resolved = if (posture is FoldPosture.Tabletop) FoldPosture.Tabletop(hingePx, hingePx) else FoldPosture.Flat
             val router = androidx.compose.runtime.remember {
-                NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Fix queued discard on Stop")))))
+                NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, "Fix queued discard on Stop")))))
             }
             val sidebarState = androidx.compose.runtime.remember { SidebarState() }
             FactoryTheme(dark = true) {
@@ -542,7 +542,7 @@ class TabletopChatTest {
         compose.setContent {
             val hingePx = with(LocalDensity.current) { 420.dp.roundToPx() }
             val router = androidx.compose.runtime.remember {
-                NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Fix queued discard on Stop")))))
+                NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, "Fix queued discard on Stop")))))
             }
             val sidebarState = androidx.compose.runtime.remember { SidebarState() }
             FactoryTheme(dark = true) {

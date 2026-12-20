@@ -28,7 +28,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
+import dev.parthd.android.RequestKey
+import dev.parthd.android.RequestKeySaver
 import dev.parthd.android.chat.AskUserExitSheet
 import dev.parthd.android.chat.AskUserPrompt
 import dev.parthd.android.chat.PendingRequest
@@ -51,8 +54,8 @@ import dev.parthd.protocol.PermissionAnswer
 fun InboxScreen(
     pending: List<PendingRequest>,
     titleOf: (PendingRequest) -> String?,
-    machineNameOf: (String) -> String?,
-    online: (String) -> Boolean,
+    machineNameOf: (MachineId) -> String?,
+    online: (MachineId) -> Boolean,
     onBack: () -> Unit,
     onOpen: (PendingRequest) -> Unit,
     onAnswerPermission: (PendingRequest, PermissionAnswer) -> Unit,
@@ -61,9 +64,9 @@ fun InboxScreen(
     val colors = FactoryTheme.colors
     val parentFocus = LocalSurfaceFocus.current
     // The question whose Cancel opened "Exit AskUser?", by machine and request id.
-    var exiting by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var exiting by rememberSaveable(stateSaver = RequestKeySaver) { mutableStateOf<RequestKey?>(null) }
     val question = exiting
-        ?.let { (machineId, requestId) -> pending.firstOrNull { it.machineId == machineId && it.requestId == requestId } }
+        ?.let { key -> pending.firstOrNull { it.key == key } }
         ?.takeIf { online(it.machineId) }
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || question != null, autoFocusApprovals = false)) {
@@ -80,7 +83,7 @@ fun InboxScreen(
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(pending, key = { "${it.machineId} ${it.requestId}" }) { request ->
+                items(pending, key = { "${it.machineId.value} ${it.requestId}" }) { request ->
                     InboxItem(
                         request = request,
                         title = titleOf(request),
@@ -89,7 +92,7 @@ fun InboxScreen(
                         onOpen = { onOpen(request) },
                         onAnswerPermission = { onAnswerPermission(request, it) },
                         onAnswerQuestion = { onAnswerQuestion(request, it) },
-                        onCancelQuestion = { exiting = arrayListOf(request.machineId, request.requestId) },
+                        onCancelQuestion = { exiting = request.key },
                     )
                 }
             }

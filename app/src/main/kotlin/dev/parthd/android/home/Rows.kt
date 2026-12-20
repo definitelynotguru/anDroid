@@ -36,7 +36,7 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
 
-internal fun statusDotTag(session: SessionSummary) = "status dot ${session.machineId} ${session.id}"
+internal fun statusDotTag(session: SessionSummary) = "status dot ${session.machineId.value} ${session.id}"
 
 /** All sessions' row: the title, the status spelled out, the machine when asked, and the age. */
 @Composable

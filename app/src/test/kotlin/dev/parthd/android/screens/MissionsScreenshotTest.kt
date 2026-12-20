@@ -1,5 +1,6 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
@@ -33,10 +34,10 @@ class MissionsScreenshotTest {
     private fun list(dark: Boolean) = compose.screenshot(if (dark) "missions-list-dark" else "missions-list-light", dark) {
         val now = System.currentTimeMillis() / 1000
         val rows = listOf(
-            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, now - 5_400, now - 60, null),
-            MissionRow("o2", "box", "Workstation", "Search relevance", MissionState.Paused, "search", 2, 5, now - 86_400, now - 7_200, null),
-            MissionRow("o3", "lap", "Laptop", "Billing exports", MissionState.Completed, "billing", 6, 6, now - 259_200, now - 172_800, null),
-            MissionRow("o4", "box", "Workstation", "Onboarding emails", MissionState.OrchestratorTurn, "growth", 0, 0, now - 600, now - 30, null),
+            MissionRow("o1", MachineId("box"), "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, now - 5_400, now - 60, null),
+            MissionRow("o2", MachineId("box"), "Workstation", "Search relevance", MissionState.Paused, "search", 2, 5, now - 86_400, now - 7_200, null),
+            MissionRow("o3", MachineId("lap"), "Laptop", "Billing exports", MissionState.Completed, "billing", 6, 6, now - 259_200, now - 172_800, null),
+            MissionRow("o4", MachineId("box"), "Workstation", "Onboarding emails", MissionState.OrchestratorTurn, "growth", 0, 0, now - 600, now - 30, null),
         )
         Box(Modifier.height(700.dp)) {
             MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
@@ -70,7 +71,7 @@ class MissionsScreenshotTest {
                 orchestratorId = "o1",
                 title = "Checkout redesign",
                 mission = mission,
-                listed = MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, 0, 0, 4_980_000),
+                listed = MissionRow("o1", MachineId("box"), "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, 0, 0, 4_980_000),
                 status = ChatStatus.Ready,
                 nowMs = System.currentTimeMillis(),
                 tab = MissionTab.Mission,

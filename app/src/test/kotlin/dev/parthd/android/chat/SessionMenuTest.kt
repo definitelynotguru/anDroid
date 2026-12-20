@@ -270,8 +270,8 @@ class SessionMenuTest {
         compose.waitUntil(5_000) { opened.isNotEmpty() }
         assertEquals(listOf(Forked("s-fork", "[Fork] Fix the build")), opened)
         assertEquals(
-            OpenSession("box-2", "s-fork", "[Fork] Fix the build"),
-            OpenSession("box-2", SESSION, "Fix the build").onSameMachine(opened.single()),
+            OpenSession(MachineId("box-2"), "s-fork", "[Fork] Fix the build"),
+            OpenSession(MachineId("box-2"), SESSION, "Fix the build").onSameMachine(opened.single()),
         )
     }
 

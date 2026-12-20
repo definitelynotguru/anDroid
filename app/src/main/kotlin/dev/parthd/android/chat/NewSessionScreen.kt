@@ -50,7 +50,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.parthd.android.FolderKey
+import dev.parthd.android.FolderKeySaver
 import dev.parthd.android.LocalSidebarToggle
+import dev.parthd.android.MachineId
+import dev.parthd.android.MachineIdSaver
+import dev.parthd.android.MachineIdSetSaver
+import dev.parthd.android.MachineStringMapSaver
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.StartNotice
@@ -84,13 +90,13 @@ private sealed interface StartPicker {
 fun NewSessionScreen(
     machines: List<MachineUi>,
     folders: (MachineUi) -> List<String>,
-    defaults: (machineId: String) -> SessionDefaults?,
-    onLoadDefaults: (machineId: String) -> Unit,
+    defaults: (machineId: MachineId) -> SessionDefaults?,
+    onLoadDefaults: (machineId: MachineId) -> Unit,
     turn: FirstTurn?,
-    onStart: (machineId: String, cwd: String, settings: SessionSettings?, message: String, retiringAttempt: String?) -> Boolean,
+    onStart: (machineId: MachineId, cwd: String, settings: SessionSettings?, message: String, retiringAttempt: String?) -> Boolean,
     onCheckFolders: (MachineUi) -> Unit = {},
-    legacyOverrides: (machineId: String) -> List<String> = { emptyList() },
-    onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
+    legacyOverrides: (machineId: MachineId) -> List<String> = { emptyList() },
+    onKeepLegacy: (machineId: MachineId, ModelInfo) -> Unit = { _, _ -> },
     notices: List<StartNotice> = emptyList(),
     onOpenNotice: (StartNotice) -> Unit = {},
     turns: List<FirstTurn> = listOfNotNull(turn),
@@ -98,9 +104,9 @@ fun NewSessionScreen(
     onRetryUnknown: (attempt: String) -> Boolean = { true },
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
     // The machine a message that came back was written for, so it goes nowhere else until the user picks another.
-    var intended by rememberSaveable { mutableStateOf<String?>(null) }
+    var intended by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()?.takeIf { intended == null }
     val machineId = machine?.machine?.id
     val suggestions = machine?.let(folders).orEmpty()
@@ -116,7 +122,7 @@ fun NewSessionScreen(
     val loaded = machineId?.let(defaults)
     // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
     @Suppress("UnkeyedEntityState")
-    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SettingPicks>()) }
+    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<MachineId, SettingPicks>()) }
     val machinePicks = machineId?.let(picks::get)
     val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
     val pick = { update: SettingPicks.() -> SettingPicks ->
@@ -127,7 +133,7 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     @Suppress("UnkeyedEntityState")
-    var attempted by rememberSaveable { mutableStateOf<String?>(null) }
+    var attempted by rememberSaveable(stateSaver = FolderKeySaver) { mutableStateOf<FolderKey?>(null) }
     // The try whose failure was handled once, and the try whose text the composer holds. They differ once an older failure
     // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
     @Suppress("UnkeyedEntityState")
@@ -152,14 +158,15 @@ fun NewSessionScreen(
         if (failed.attempt == recovered) return@LaunchedEffect
         recovered = failed.attempt
         saveFailed = false
+        val failedMachine = MachineId(failed.machineId)
         if (composerTurn == null && draft.text.isBlank()) {
             draft.setTextAndPlaceCursorAtEnd(failed.text)
             recoveredInComposer = failed.attempt
-            picked = failed.machineId
-            intended = failed.machineId
-            placeFolder.place(failed.machineId, failed.cwd)
+            picked = failedMachine
+            intended = failedMachine
+            placeFolder.place(failedMachine, failed.cwd)
         }
-        attempted = "${failed.machineId}\n${failed.cwd}"
+        attempted = FolderKey(failedMachine, failed.cwd)
     }
     val creating = turn?.phase is FirstTurnPhase.Creating
     @Suppress("UnkeyedEntityState")
@@ -169,7 +176,8 @@ fun NewSessionScreen(
     picker?.let { lastPicker = it }
     LaunchedEffect(picker) {
         val placeClosed = picker == null && lastPicker == StartPicker.Place
-        if (placeClosed && attempted != "$machineId\n${folder.text}") attempted = null
+        val currentFolder = machineId?.let { FolderKey(it, folder.text.toString()) }
+        if (placeClosed && attempted != currentFolder) attempted = null
     }
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
@@ -178,7 +186,7 @@ fun NewSessionScreen(
             val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
             if (onStart(it.machine.id, folder.text.toString(), machinePicks?.forStart(loaded), text, retiring)) {
                 saveFailed = false
-                attempted = "${it.machine.id}\n${folder.text}"
+                attempted = FolderKey(it.machine.id, folder.text.toString())
                 intended = null
                 recoveredInComposer = null
                 draft.clearText()
@@ -246,7 +254,7 @@ fun NewSessionScreen(
                                 FactoryButton(
                                     stringResource(R.string.retry),
                                     {
-                                        if (onStart(separateFailed.machineId, separateFailed.cwd, separateFailed.settings, separateFailed.text, separateFailed.attempt)) {
+                                        if (onStart(MachineId(separateFailed.machineId), separateFailed.cwd, separateFailed.settings, separateFailed.text, separateFailed.attempt)) {
                                             saveFailed = false
                                         } else {
                                             saveFailed = true
@@ -478,7 +486,7 @@ fun NewSessionScreen(
                 },
                 onSelectProject = { path ->
                     folder.setTextAndPlaceCursorAtEnd(path)
-                    if (attempted != "$machineId\n$path") attempted = null
+                    if (attempted != machineId?.let { FolderKey(it, path) }) attempted = null
                     picker = null
                 },
             )
@@ -586,14 +594,20 @@ private data class SettingPicks(
     }
 }
 
-private val picksSaver = Saver<Map<String, SettingPicks>, ArrayList<String>>(
-    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SettingPicks.serializer(), settings)) }) },
-    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SettingPicks.serializer(), json) } },
+private val picksSaver = Saver<Map<MachineId, SettingPicks>, ArrayList<String>>(
+    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id.value, FrameCodec.json.encodeToString(SettingPicks.serializer(), settings)) }) },
+    restore = { saved ->
+        saved.chunked(2).mapNotNull { entry ->
+            val id = entry.getOrNull(0)?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val json = entry.getOrNull(1) ?: return@mapNotNull null
+            MachineId(id) to FrameCodec.json.decodeFromString(SettingPicks.serializer(), json)
+        }.toMap()
+    },
 )
 
 internal class MachineFolder(
-    val place: (machineId: String, path: String) -> Unit,
-    val reset: (machineId: String?, path: String?) -> Unit,
+    val place: (machineId: MachineId, path: String) -> Unit,
+    val reset: (machineId: MachineId?, path: String?) -> Unit,
 )
 
 /**
@@ -605,11 +619,11 @@ internal class MachineFolder(
  */
 @Suppress("UnkeyedEntityState")
 @Composable
-internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, suggestions: List<String>): MachineFolder {
+internal fun rememberMachineFolder(folder: TextFieldState, machineId: MachineId?, suggestions: List<String>): MachineFolder {
     var filled by rememberSaveable { mutableStateOf<String?>(null) }
-    var kept by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
-    var fills by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var shown by rememberSaveable { mutableStateOf<String?>(null) }
+    var kept by rememberSaveable(stateSaver = MachineStringMapSaver) { mutableStateOf(mapOf<MachineId, String>()) }
+    var fills by rememberSaveable(stateSaver = MachineIdSetSaver) { mutableStateOf(setOf<MachineId>()) }
+    var shown by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
     var seeds by rememberSaveable { mutableIntStateOf(0) }
     fun fill(path: String?) {
         if (path == null) folder.clearText() else folder.setTextAndPlaceCursorAtEnd(path)

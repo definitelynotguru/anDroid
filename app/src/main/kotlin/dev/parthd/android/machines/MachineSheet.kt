@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.chat.SheetSearchField
 import dev.parthd.android.home.KindBadge
@@ -331,7 +332,7 @@ internal fun ProjectPickRow(
 @Composable
 internal fun ColumnScope.MachineProjectPicker(
     machines: List<MachineUi>,
-    selectedMachineId: String?,
+    selectedMachineId: MachineId?,
     projects: List<String>,
     selectedProject: String?,
     onSelectMachine: (MachineUi) -> Unit,

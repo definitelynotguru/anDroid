@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -654,7 +655,7 @@ class ComposerChipsTest {
         registerFakeVoiceRecognizer()
 
         val model = ModelInfo("gpt-6-luna", NonBlankString("GPT-6 Luna"), NonBlankString("GPT-6 Luna"), "openai", listOf("low", "medium", "high"), "high")
-        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(
             SessionSettings(model.id, "high", interactionMode = mode, autonomyLevel = "high"),
             listOf(model),
@@ -739,7 +740,7 @@ class ComposerChipsTest {
         registerFakeVoiceRecognizer()
 
         val model = ModelInfo("gpt-6-luna", NonBlankString("GPT-6 Luna"), NonBlankString("GPT-6 Luna"), "openai", listOf("low", "medium", "high"), "high")
-        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val loadedDefaults = SessionDefaults(
             SessionSettings(model.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
             listOf(model),

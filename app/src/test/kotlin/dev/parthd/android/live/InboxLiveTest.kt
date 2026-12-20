@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -136,7 +137,7 @@ class InboxLiveTest {
             pending = pending,
             titleOf = { titles[it.sessionId] },
             machineNameOf = { "Live daemon" },
-            online = { it == LIVE_MACHINE },
+            online = { it == MachineId(LIVE_MACHINE) },
             onBack = {},
             onOpen = {},
             onAnswerPermission = { request, answer -> live.broker.answer(request.key, answer) },

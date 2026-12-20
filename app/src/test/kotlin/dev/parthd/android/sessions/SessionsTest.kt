@@ -61,12 +61,12 @@ class SessionsTest {
     fun mergingDropsChildrenAndArchivedAndLetsOpenedSessionsWin() {
         assertEquals(
             listOf(
-                SessionSummary("s-alpha-1", BOX, "Fix the widget", SessionStatus.Idle, "/home/dev/alpha", 1700000900),
-                SessionSummary("s-beta-1", BOX, "Beta work", SessionStatus.Working, "/home/dev/beta/", 1700001000),
-                SessionSummary("s-alpha-2", BOX, "Old idea", SessionStatus.WaitingForYou, "/home/dev/alpha", 1700000100),
-                SessionSummary("s-nowhere", BOX, "Scratch", SessionStatus.Idle, null, 1700000300),
-                SessionSummary("s-blank", BOX, "Blank dir", SessionStatus.Idle, null, 1700000200),
-                SessionSummary("s-new", BOX, "Just started", SessionStatus.Working, "/srv/gamma", 1700001100),
+                SessionSummary("s-alpha-1", MachineId(BOX), "Fix the widget", SessionStatus.Idle, "/home/dev/alpha", 1700000900),
+                SessionSummary("s-beta-1", MachineId(BOX), "Beta work", SessionStatus.Working, "/home/dev/beta/", 1700001000),
+                SessionSummary("s-alpha-2", MachineId(BOX), "Old idea", SessionStatus.WaitingForYou, "/home/dev/alpha", 1700000100),
+                SessionSummary("s-nowhere", MachineId(BOX), "Scratch", SessionStatus.Idle, null, 1700000300),
+                SessionSummary("s-blank", MachineId(BOX), "Blank dir", SessionStatus.Idle, null, 1700000200),
+                SessionSummary("s-new", MachineId(BOX), "Just started", SessionStatus.Working, "/srv/gamma", 1700001100),
             ),
             mergeSessions(MachineId(BOX), availablePage, openedList),
         )
@@ -94,24 +94,24 @@ class SessionsTest {
             groups.map { Triple(it.name, it.cwd, it.sessions.map { s -> s.id }) },
         )
         assertEquals(listOf<String?>(null, null, null, null), groups.map { it.machineName })
-        assertEquals(listOf(BOX, BOX, BOX, BOX), groups.map { it.machineId })
+        assertEquals(List(4) { MachineId(BOX) }, groups.map { it.machineId })
     }
 
     /** With two machines every group is labelled, since there is no default machine on the phone. */
     @Test
     fun twoMachinesKeepSameNamedFoldersApartAndNameTheMachine() {
-        val box = listOf(SessionSummary("b1", BOX, "On box", SessionStatus.Idle, "/work/app", 1700000500))
+        val box = listOf(SessionSummary("b1", MachineId(BOX), "On box", SessionStatus.Idle, "/work/app", 1700000500))
         val laptop = listOf(
-            SessionSummary("l1", LAPTOP, "On laptop", SessionStatus.Working, "/work/app", 1700000800),
-            SessionSummary("l2", LAPTOP, "Laptop older", SessionStatus.Idle, "/work/app", 1700000400),
+            SessionSummary("l1", MachineId(LAPTOP), "On laptop", SessionStatus.Working, "/work/app", 1700000800),
+            SessionSummary("l2", MachineId(LAPTOP), "Laptop older", SessionStatus.Idle, "/work/app", 1700000400),
         )
 
         val groups = groupProjects(box + laptop, mapOf(MachineId(BOX) to "box", MachineId(LAPTOP) to "laptop"))
 
         assertEquals(
             listOf(
-                ProjectGroup(LAPTOP, "laptop", "/work/app", "app", listOf(laptop[0], laptop[1])),
-                ProjectGroup(BOX, "box", "/work/app", "app", box),
+                ProjectGroup(MachineId(LAPTOP), "laptop", "/work/app", "app", listOf(laptop[0], laptop[1])),
+                ProjectGroup(MachineId(BOX), "box", "/work/app", "app", box),
             ),
             groups,
         )
@@ -143,7 +143,7 @@ class SessionsTest {
     @Test
     fun recentFoldersAreOneMachinesDistinctFoldersNewestFirst() {
         fun session(id: String, machine: String, cwd: String?, updatedAt: Long) =
-            SessionSummary(id, machine, "Untitled", SessionStatus.Idle, cwd, updatedAt)
+            SessionSummary(id, MachineId(machine), "Untitled", SessionStatus.Idle, cwd, updatedAt)
         val sessions = listOf(
             session("a", "box", "/work/alpha", 100),
             session("b", "box", "/work/beta", 300),
@@ -154,9 +154,9 @@ class SessionsTest {
             session("g", "box", "/work/delta", 50),
         )
 
-        assertEquals(listOf("/work/beta", "/work/alpha", "/work/delta"), recentCwds(sessions, "box"))
-        assertEquals(listOf("/work/beta", "/work/alpha"), recentCwds(sessions, "box", limit = 2))
-        assertEquals(emptyList<String>(), recentCwds(sessions, "nobody"))
+        assertEquals(listOf("/work/beta", "/work/alpha", "/work/delta"), recentCwds(sessions, MachineId("box")))
+        assertEquals(listOf("/work/beta", "/work/alpha"), recentCwds(sessions, MachineId("box"), limit = 2))
+        assertEquals(emptyList<String>(), recentCwds(sessions, MachineId("nobody")))
     }
     @Test
     fun theActivityTimeIsTheLaterOfTheStoredAndLiveTimes() {

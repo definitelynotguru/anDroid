@@ -96,12 +96,12 @@ class TwoPaneScreenshotTest {
 
     private val now = System.currentTimeMillis() / 1000
     private val rows = listOf(
-        SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
-        SessionSummary(SESSION, "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
-        SessionSummary("s3", "box", "Tidy the settings store", SessionStatus.Idle, "/work/app", now - 86_400),
+        SessionSummary("s2", MachineId("box"), "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
+        SessionSummary(SESSION, MachineId("box"), "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
+        SessionSummary("s3", MachineId("box"), "Tidy the settings store", SessionStatus.Idle, "/work/app", now - 86_400),
     )
-    private val sessions = SessionsState.Loaded(listOf(ProjectGroup("box", "Workstation", "/work/app", "app", rows)))
-    private val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val sessions = SessionsState.Loaded(listOf(ProjectGroup(MachineId("box"), "Workstation", "/work/app", "app", rows)))
+    private val machine = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private fun shot(name: String, dark: Boolean, top: Screen?, screen: @Composable () -> Unit = {}) =
         compose.screenshot("$name-${if (dark) "dark" else "light"}", dark = dark, appearance = Appearance(), dir = File("build/screenshots/two-pane"), width = 1280.dp) {
@@ -130,7 +130,7 @@ class TwoPaneScreenshotTest {
 
     private fun session(dark: Boolean) {
         val chat = chat()
-        shot("session", dark, Screen.Session(OpenSession("box", SESSION, "Add the Changes tab"))) { ChatScreen(chat, "Add the Changes tab", onBack = {}) }
+        shot("session", dark, Screen.Session(OpenSession(MachineId("box"), SESSION, "Add the Changes tab"))) { ChatScreen(chat, "Add the Changes tab", onBack = {}) }
     }
 
     private fun newSession(dark: Boolean) = shot("new-session", dark, null)
@@ -144,15 +144,15 @@ class TwoPaneScreenshotTest {
     }
 
     private val missionRows = listOf(
-        MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, now - 5_400, now - 60, null),
-        MissionRow("o2", "box", "Workstation", "Search relevance", MissionState.Paused, "search", 2, 5, now - 86_400, now - 7_200, null),
+        MissionRow("o1", MachineId("box"), "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 7, now - 5_400, now - 60, null),
+        MissionRow("o2", MachineId("box"), "Workstation", "Search relevance", MissionState.Paused, "search", 2, 5, now - 86_400, now - 7_200, null),
     )
 
     private fun missions(dark: Boolean) = shot("missions", dark, Screen.Missions) {
         MissionsScreen(MissionsState.Loaded(missionRows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
     }
 
-    private fun mission(dark: Boolean) = shot("mission", dark, Screen.Mission(OpenSession("box", "o1", "Checkout redesign"))) {
+    private fun mission(dark: Boolean) = shot("mission", dark, Screen.Mission(OpenSession(MachineId("box"), "o1", "Checkout redesign"))) {
         val snapshot = MissionSnapshot(
             state = MissionState.Running,
             title = NonBlankString("Checkout redesign"),

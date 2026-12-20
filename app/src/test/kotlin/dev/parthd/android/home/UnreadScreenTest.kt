@@ -86,7 +86,7 @@ class UnreadScreenTest {
     private val now = System.currentTimeMillis() / 1000
 
     private fun session(id: String, title: String, status: SessionStatus, updatedAt: Long = now) =
-        SessionSummary(id, "box", title, status, "/work/app", updatedAt)
+        SessionSummary(id, MachineId("box"), title, status, "/work/app", updatedAt)
 
     private fun loaded(vararg sessions: SessionSummary): SessionsState = SessionsState.Loaded(groupProjects(sessions.toList(), emptyMap()))
 
@@ -118,12 +118,12 @@ class UnreadScreenTest {
         FactoryTheme {
             AllSessionsScreen(
                 sessions = sessions,
-                machines = listOf(MachineUi(Machine("box", "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
+                machines = listOf(MachineUi(Machine(MachineId("box"), "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
                 search = SearchState.Idle,
                 onSearch = { _, _ -> },
                 onRetry = {},
                 onBack = {},
-                onOpen = { machineId, sessionId, _ -> unread.view(SessionKey(MachineId(machineId), sessionId)) },
+                onOpen = { machineId, sessionId, _ -> unread.view(SessionKey(machineId, sessionId)) },
             )
         }
     }
@@ -179,7 +179,7 @@ class UnreadScreenTest {
 
         list.value = loaded(*others.toTypedArray(), late.copy(status = SessionStatus.Idle, updatedAt = now))
         compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.status == SessionStatus.Unread } }
-        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey("box", late.id))
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(MachineId("box"), late.id))
         compose.onNode(hasText("Late project task") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")).assertIsDisplayed()
     }
 
@@ -195,7 +195,7 @@ class UnreadScreenTest {
     @Test
     fun aProjectThatMovesToTheTopLeavesAScrolledSidebarWhereItWas() {
         val (list, unread, late) = projectsWithALateOne()
-        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey("box", "p6"))
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(MachineId("box"), "p6"))
         compose.waitForIdle()
         val top = { compose.onNodeWithText("Project 6 task").fetchSemanticsNode().boundsInRoot.top }
         val before = top()

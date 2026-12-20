@@ -75,7 +75,7 @@ class HomeScreenTest {
     private var settingsOpens = 0
 
     private fun session(id: String, title: String, updatedAt: Long, cwd: String = "/work/app") =
-        SessionSummary(id, "box", title, SessionStatus.Idle, cwd, updatedAt)
+        SessionSummary(id, MachineId("box"), title, SessionStatus.Idle, cwd, updatedAt)
 
     private fun showSidebar(
         sessions: SessionsState = SessionsState.Loading,
@@ -104,7 +104,7 @@ class HomeScreenTest {
         }
     }
 
-    private fun showAccount(updatedAt: Long? = null, machines: List<MachineUi> = emptyList(), onMachine: (String) -> Unit = {}) = compose.setContent {
+    private fun showAccount(updatedAt: Long? = null, machines: List<MachineUi> = emptyList(), onMachine: (MachineId) -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.size(412.dp, 900.dp)) {
                 AccountSheet(
@@ -190,7 +190,7 @@ class HomeScreenTest {
     @Test
     fun theConnectionLineNamesOneMachineCountsSeveralAndElseSaysHowFarAnyGot() {
         fun ui(id: String, status: MachineStatus, waking: Boolean = false) =
-            MachineUi(Machine(id, "machine $id", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), status, waking)
+            MachineUi(Machine(MachineId(id), "machine $id", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), status, waking)
         assertEquals(Connection.One("machine a"), connectionOf(listOf(ui("a", MachineStatus.Online), ui("b", MachineStatus.Offline)), loaded = true))
         assertEquals(Connection.Many(2), connectionOf(listOf(ui("a", MachineStatus.Online), ui("b", MachineStatus.Online)), loaded = true))
         assertEquals(Connection.Connecting, connectionOf(listOf(ui("a", MachineStatus.Connecting), ui("b", MachineStatus.Offline)), loaded = true))
@@ -222,12 +222,12 @@ class HomeScreenTest {
 
     @Test
     fun theAccountSheetOpensSettingsAndEachMachinesSheet() {
-        val tapped = mutableListOf<String>()
-        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val tapped = mutableListOf<MachineId>()
+        val machine = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         showAccount(machines = listOf(machine), onMachine = { tapped += it })
         compose.onNodeWithText("Connected · 2 computers").assertIsDisplayed()
         compose.onNodeWithText("Workstation").performClick()
-        assertEquals(listOf("box"), tapped)
+        assertEquals(listOf(MachineId("box")), tapped)
         compose.onNodeWithText("Settings").performClick()
         assertEquals(1, settingsOpens)
     }
@@ -265,7 +265,7 @@ class HomeScreenTest {
     @Test
     fun anOfflineRowInTheSidebarReadsOfflineAndStillOpensItsSession() {
         val kept = session("s3", "Kept work", System.currentTimeMillis() / 1000).copy(status = SessionStatus.Offline)
-        showSidebar(SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", listOf(kept)))))
+        showSidebar(SessionsState.Loaded(listOf(ProjectGroup(MachineId("box"), null, "/work/app", "app", listOf(kept)))))
         compose.onAllNodesWithText("Offline")[0].assertIsDisplayed()
         compose.onNodeWithText("Kept work").performClick()
         assertEquals(listOf("s3"), opened)
@@ -274,8 +274,8 @@ class HomeScreenTest {
     @Test
     fun eachProjectCollapsesToItsCountAndOpensAgain() {
         val now = System.currentTimeMillis() / 1000
-        val app = ProjectGroup("box", null, "/work/app", "app", listOf(session("s2", "Newest work", now), session("s1", "Older work", now - 600)))
-        val ref = ProjectGroup("box", null, "/work/ref", "ref", listOf(session("s3", "Reference work", now - 900, "/work/ref")))
+        val app = ProjectGroup(MachineId("box"), null, "/work/app", "app", listOf(session("s2", "Newest work", now), session("s1", "Older work", now - 600)))
+        val ref = ProjectGroup(MachineId("box"), null, "/work/ref", "ref", listOf(session("s3", "Reference work", now - 900, "/work/ref")))
         showSidebar(SessionsState.Loaded(listOf(app, ref)))
         compose.onNodeWithText("Newest work").assertIsDisplayed()
         compose.onNodeWithText("now").assertIsDisplayed()
@@ -295,7 +295,7 @@ class HomeScreenTest {
     fun aProjectShowsFiveRowsBeforeShowMore() {
         val now = System.currentTimeMillis() / 1000
         val rows = (1..7).map { session("s$it", "Task $it", now - it * 60) }
-        showSidebar(SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", rows))))
+        showSidebar(SessionsState.Loaded(listOf(ProjectGroup(MachineId("box"), null, "/work/app", "app", rows))))
         compose.onNodeWithText("Task 5").assertIsDisplayed()
         compose.onNodeWithText("Task 6").assertDoesNotExist()
         compose.onNodeWithText("Show more").performClick()
@@ -305,7 +305,7 @@ class HomeScreenTest {
     @Test
     fun pullingTheListDownRefreshes() {
         val now = System.currentTimeMillis() / 1000
-        val app = ProjectGroup("box", null, "/work/app", "app", listOf(session("s1", "Work", now)))
+        val app = ProjectGroup(MachineId("box"), null, "/work/app", "app", listOf(session("s1", "Work", now)))
         showSidebar(SessionsState.Loaded(listOf(app)))
         compose.onNodeWithTag(projectTag(app)).performTouchInput { swipeDown(startY = top, endY = top + 400f) }
         compose.waitForIdle()

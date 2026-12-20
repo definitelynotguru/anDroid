@@ -1,5 +1,6 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -72,16 +73,16 @@ class WorkstreamsScreenshotTest {
     private val sessions = SessionsState.Loaded(
         listOf(
             ProjectGroup(
-                "box", null, "/work/app", "app",
+                MachineId("box"), null, "/work/app", "app",
                 listOf(
-                    SessionSummary("s2", "box", "Fix the login race", SessionStatus.Unread, "/work/app", now - 30),
-                    SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 7_200),
+                    SessionSummary("s2", MachineId("box"), "Fix the login race", SessionStatus.Unread, "/work/app", now - 30),
+                    SessionSummary("s1", MachineId("box"), "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 7_200),
                 ),
             ),
         ),
     )
 
-    private fun reach(session: SessionRef): Reach = if (session.id == "a1") Reach.Ready("box", "Workstation") else Reach.NotListed
+    private fun reach(session: SessionRef): Reach = if (session.id == "a1") Reach.Ready(MachineId("box"), "Workstation") else Reach.NotListed
 
     private fun shot(name: String, width: Int, height: Int, dark: Boolean, sidebar: SidebarState, stack: NavStack, prepare: () -> Unit = {}) =
         compose.screenshot(name, dark = dark, dir = File("build/screenshots/workstreams"), width = width.dp, prepare = { prepare() }) {

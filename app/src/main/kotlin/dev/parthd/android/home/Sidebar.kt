@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.cloud.CloudState
@@ -119,7 +120,7 @@ internal const val ACCOUNT_FOOTER_TAG = "account footer"
 
 internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
 
-internal fun sessionRowKey(machineId: String, sessionId: String) = "session $machineId $sessionId"
+internal fun sessionRowKey(machineId: MachineId, sessionId: String) = "session ${machineId.value} $sessionId"
 
 /**
  * Desktop's sidebar: the mark and the toggle, the nav rows, the workstreams, the sessions grouped by project, and the account

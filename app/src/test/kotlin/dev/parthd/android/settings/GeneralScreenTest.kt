@@ -74,7 +74,7 @@ class GeneralScreenTest {
     }
 
     private fun machine(id: String, name: String, status: MachineStatus = MachineStatus.Online) =
-        MachineUi(Machine(id, name, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), status)
+        MachineUi(Machine(MachineId(id), name, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), status)
 
     private val boxA = machine("a", "Box A")
     private val boxB = machine("b", "Box B")

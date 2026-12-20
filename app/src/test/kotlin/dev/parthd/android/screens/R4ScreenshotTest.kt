@@ -313,8 +313,8 @@ class R4ScreenshotTest {
 
     @Test
     fun captureIMachineAndProjectSheet() {
-        val local = MachineUi(Machine("m1", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/anDroid-ref", "/workspace/Nebula", "/workspace/Forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val cloud = MachineUi(Machine("m2", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/cloud-app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val local = MachineUi(Machine(MachineId("m1"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/anDroid-ref", "/workspace/Nebula", "/workspace/Forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val cloud = MachineUi(Machine(MachineId("m2"), "Cloud", Kind.MANAGED, "", "", listOf("/workspace/cloud-app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = dev.parthd.android.chat.SessionDefaults(
             dev.parthd.protocol.SessionSettings("glm-5-3-flash", "high", interactionMode = "auto", autonomyLevel = "high", availableAutonomyLevels = listOf("off", "low", "medium", "high")),
             listOf(dev.parthd.protocol.ModelInfo("glm-5-3-flash", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high")),

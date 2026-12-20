@@ -30,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.MachineUi
@@ -55,8 +56,8 @@ internal fun AccountSheet(
     machines: List<MachineUi>,
     loaded: Boolean,
     notice: String?,
-    onMachine: (String) -> Unit,
-    onWake: (String) -> Unit,
+    onMachine: (MachineId) -> Unit,
+    onWake: (MachineId) -> Unit,
     onRetry: () -> Unit,
     exportState: ExportState,
     exportOpenUnhandled: Boolean,

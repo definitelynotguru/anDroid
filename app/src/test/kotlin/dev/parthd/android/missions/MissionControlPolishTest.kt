@@ -76,7 +76,7 @@ class MissionControlPolishTest {
     }
 
     private fun row(n: Int, title: String = "Mission %02d".format(n)) =
-        MissionRow("o$n", "box", "Workstation", title, MissionState.Running, "shop", 0, 0, 1_000L - n, 0, null)
+        MissionRow("o$n", MachineId("box"), "Workstation", title, MissionState.Running, "shop", 0, 0, 1_000L - n, 0, null)
 
     private var missions by mutableStateOf<MissionsState>(MissionsState.Loaded((1..30).map { row(it) }))
     private var shown by mutableStateOf(true)

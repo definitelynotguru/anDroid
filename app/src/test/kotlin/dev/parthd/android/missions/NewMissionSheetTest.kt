@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
+import dev.parthd.android.MachineId
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -34,7 +35,7 @@ class NewMissionSheetTest {
 
     private var machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
     private var visible by mutableStateOf(true)
-    private var initialMachine by mutableStateOf<String?>(null)
+    private var initialMachine by mutableStateOf<MachineId?>(null)
     private var initialFolder by mutableStateOf<String?>(null)
     private val started = mutableListOf<MissionDraft>()
     private var state by mutableStateOf<NewMissionState>(NewMissionState.Idle)
@@ -56,7 +57,7 @@ class NewMissionSheetTest {
                 onDismiss = { visible = false },
                 initialMachineId = initialMachine,
                 initialFolder = initialFolder,
-                onCheckFolders = { checked += it.machine.id },
+                onCheckFolders = { checked += it.machine.id.value },
             )
         }
     }
@@ -77,7 +78,7 @@ class NewMissionSheetTest {
         field(NAME).performTextInput("Name")
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("a", "/alpha", "Name", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("a"), "/alpha", "Name", "Goal")), started)
     }
 
     @Test
@@ -92,7 +93,7 @@ class NewMissionSheetTest {
         field(NAME).performTextInput("Name")
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("a", "/gone", "Name", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("a"), "/gone", "Name", "Goal")), started)
     }
 
     @Test
@@ -130,7 +131,7 @@ class NewMissionSheetTest {
                     onProceed = {},
                     onBackToForm = {},
                     onDismiss = {},
-                    initialMachineId = "b",
+                    initialMachineId = MachineId("b"),
                     initialFolder = "/origin",
                 )
             }
@@ -141,7 +142,7 @@ class NewMissionSheetTest {
         field(NAME).performTextInput("Name")
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("b", "/origin", "Name", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("b"), "/origin", "Name", "Goal")), started)
     }
 
     @Test
@@ -169,7 +170,7 @@ class NewMissionSheetTest {
         online = machines.take(1)
         compose.waitForIdle()
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("a", "/alpha", "Name", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("a"), "/alpha", "Name", "Goal")), started)
     }
 
     @Test
@@ -181,7 +182,7 @@ class NewMissionSheetTest {
 
     @Test
     fun aCancelledFormReopensFreshWithTheNewMachineAndFolder() {
-        initialMachine = "a"
+        initialMachine = MachineId("a")
         initialFolder = "/from-a"
         show()
         field(NAME).performTextInput("First")
@@ -189,7 +190,7 @@ class NewMissionSheetTest {
 
         compose.onNodeWithText("Cancel").performScrollTo().performClick()
         compose.waitForIdle()
-        initialMachine = "b"
+        initialMachine = MachineId("b")
         initialFolder = "/from-b"
         visible = true
         compose.waitForIdle()
@@ -197,7 +198,7 @@ class NewMissionSheetTest {
         field(NAME).performTextInput("Second")
         field(GOAL).performTextInput("Goal two")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("b", "/from-b", "Second", "Goal two")), started)
+        assertEquals(listOf(MissionDraft(MachineId("b"), "/from-b", "Second", "Goal two")), started)
     }
 
     @Test
@@ -216,7 +217,7 @@ class NewMissionSheetTest {
         field(NAME).performTextInput("Fresh")
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("a", "/alpha", "Fresh", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("a"), "/alpha", "Fresh", "Goal")), started)
     }
 
     @Test
@@ -232,7 +233,7 @@ class NewMissionSheetTest {
 
     @Test
     fun aFormClosedWithBackKeepsItsDraft() {
-        initialMachine = "a"
+        initialMachine = MachineId("a")
         initialFolder = "/from-a"
         show()
         compose.onNodeWithText("Beta").performScrollTo().performClick()
@@ -241,13 +242,13 @@ class NewMissionSheetTest {
 
         visible = false
         compose.waitForIdle()
-        initialMachine = "a"
+        initialMachine = MachineId("a")
         initialFolder = "/elsewhere"
         visible = true
         compose.waitForIdle()
 
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("b", "/beta", "Draft", "Half written")), started)
+        assertEquals(listOf(MissionDraft(MachineId("b"), "/beta", "Draft", "Half written")), started)
     }
 
     @Test
@@ -255,7 +256,7 @@ class NewMissionSheetTest {
         show()
         field(NAME).performTextInput("Done")
         field(GOAL).performTextInput("Goal")
-        state = NewMissionState.Created("a", "s1")
+        state = NewMissionState.Created(MachineId("a"), "s1")
         visible = false
         compose.waitForIdle()
         state = NewMissionState.Idle
@@ -287,7 +288,7 @@ class NewMissionSheetTest {
 
     @Test
     fun aMissingReportSaysWhereItComesFromAndLinksToTheDocs() {
-        val draft = MissionDraft("a", "/alpha", "Name", "Goal")
+        val draft = MissionDraft(MachineId("a"), "/alpha", "Name", "Goal")
         state = NewMissionState.NotReady(draft, "No report.", reportHint = true)
         show()
         compose.onNodeWithText("Repository not agent-ready").assertIsDisplayed()
@@ -308,13 +309,13 @@ class NewMissionSheetTest {
         field(GOAL).performTextInput("Goal")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
-        assertEquals(listOf(MissionDraft("b", "/beta", "Kept", "Goal")), started)
+        assertEquals(listOf(MissionDraft(MachineId("b"), "/beta", "Kept", "Goal")), started)
     }
 
     private fun field(index: Int) = compose.onAllNodes(hasSetTextAction())[index]
 
     private fun machine(id: String, name: String, vararg dirs: String) =
-        MachineUi(Machine(id, name, Kind.BYOM, "", "", dirs.toList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+        MachineUi(Machine(MachineId(id), name, Kind.BYOM, "", "", dirs.toList(), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private companion object {
         const val NAME = 0

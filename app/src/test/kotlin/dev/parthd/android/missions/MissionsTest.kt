@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
@@ -38,14 +39,14 @@ class MissionsTest {
             AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = NonBlankString("/work/api"), tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
-        val rows = missionRows("box", "Workstation", sessions)
+        val rows = missionRows(MachineId("box"), "Workstation", sessions)
 
         assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
         assertEquals(
-            MissionRow("o1", "box", "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000, workingDirectory = "/work/shop/"),
+            MissionRow("o1", MachineId("box"), "Workstation", "Checkout redesign", MissionState.Running, "shop", 3, 8, 1_700_000_000, 1_700_000_500, 60_000, workingDirectory = "/work/shop/"),
             rows[0],
         )
-        assertEquals(MissionRow("o2", "box", "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true, workingDirectory = "/work/api"), rows[1])
+        assertEquals(MissionRow("o2", MachineId("box"), "Workstation", "Mission", MissionState.Unknown, "api", 0, 0, 1_700_000_100, 1_700_000_100, null, untitled = true, workingDirectory = "/work/api"), rows[1])
     }
 
     @Test
@@ -64,7 +65,7 @@ class MissionsTest {
             ),
         )
 
-        val rows = missionRows("box", "Workstation", sessions)
+        val rows = missionRows(MachineId("box"), "Workstation", sessions)
 
         assertEquals(listOf("blank", "untimed"), rows.map { it.sessionId })
         assertEquals(listOf("Session title", "Mission"), rows.map { it.title })
@@ -91,13 +92,13 @@ class MissionsTest {
                 mission = MissionSummary(MissionState.Running, title = NonBlankString("user?chat.Responding to user greeting message.")),
             ),
         )
-        assertEquals(listOf("by-type", "by-tag", "legacy", "untagged"), missionRows("box", "Workstation", sessions).map { it.sessionId })
+        assertEquals(listOf("by-type", "by-tag", "legacy", "untagged"), missionRows(MachineId("box"), "Workstation", sessions).map { it.sessionId })
     }
 
     @Test
     fun titlesDecodeHtmlEntities() {
         val row = missionRows(
-            "box",
+            MachineId("box"),
             "Workstation",
             listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)), mission = MissionSummary(MissionState.Running, title = NonBlankString("Lunex VM - 8-bit Virtual CPU &amp; Assembly Emulator")))),
         ).single()
@@ -383,7 +384,7 @@ class MissionsTest {
 
     @Test
     fun rowsRememberWhenTheyWereFetched() {
-        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)))), fetchedAtMs = 123)
+        val rows = missionRows(MachineId("box"), "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)))), fetchedAtMs = 123)
         assertEquals(123L, rows.single().fetchedAtMs)
     }
 

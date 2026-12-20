@@ -112,7 +112,7 @@ class FirstTurnTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
-    private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val box = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
         listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
@@ -219,7 +219,7 @@ class FirstTurnTest {
                             defaults = { defaults },
                             onLoadDefaults = {},
                             turn = turns.onNewSession(),
-                            onStart = sessions::create,
+                            onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                         )
                     }
                 }
@@ -361,15 +361,15 @@ class FirstTurnTest {
 
     @Test
     fun aMessageThatCameBackGoesNowhereButTheMachineItWasWrittenFor() {
-        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val lantern = MachineUi(Machine("dc", "Lantern", Kind.MANAGED, "", "", listOf("/home/builder"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val harbor = MachineUi(Machine(MachineId("home"), "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val lantern = MachineUi(Machine(MachineId("dc"), "Lantern", Kind.MANAGED, "", "", listOf("/home/builder"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var online by mutableStateOf(listOf(harbor, lantern))
         var state by mutableStateOf<FirstTurn?>(null)
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
                 NewSessionScreen(online, { it.machine.repoDirs }, { defaults }, {}, state, { machineId, cwd, _, _, _ ->
-                    starts += machineId to cwd
+                    starts += machineId.value to cwd
                     true
                 })
             }
@@ -540,7 +540,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = sessions::create,
+                    onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                 )
             }
         }
@@ -766,8 +766,8 @@ class FirstTurnTest {
 
     @Test
     fun aFailedStartOnOneMachineKeepsAnotherMachinesSavedFolder() {
-        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev", "/home/dev/custom"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val lantern = MachineUi(Machine("dc", "Lantern", Kind.MANAGED, "", "", listOf("/home/builder/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val harbor = MachineUi(Machine(MachineId("home"), "Harbor", Kind.BYOM, "", "", listOf("/home/dev", "/home/dev/custom"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val lantern = MachineUi(Machine(MachineId("dc"), "Lantern", Kind.MANAGED, "", "", listOf("/home/builder/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var state by mutableStateOf<FirstTurn?>(null)
         compose.setContent {
             FactoryTheme {
@@ -818,7 +818,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = sessions::create,
+                    onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                     turns = turns,
                     onDiscardTurn = sessions::discardTurn,
                 )
@@ -854,7 +854,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = next::create,
+                    onStart = { m, cwd, s, msg, r -> next.create(m.value, cwd, s, msg, r) },
                     turns = turns,
                     onDiscardTurn = next::discardTurn,
                 )
@@ -1033,7 +1033,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = sessions::create,
+                    onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                     turns = turns,
                     onDiscardTurn = { attempt ->
                         val ok = sessions.discardTurn(attempt)
@@ -1293,7 +1293,7 @@ class FirstTurnTest {
 
     @Test
     fun aRetryRowStartsItsPromptWithItsOwnSettingsAndNotThePickedMachines() {
-        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val harbor = MachineUi(Machine(MachineId("home"), "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var turns by mutableStateOf(emptyList<FirstTurn>())
         val started = mutableListOf<SessionSettings?>()
         compose.setContent {
@@ -2608,10 +2608,10 @@ class FirstTurnTest {
                             NewSessionScreen(
                                 machines = listOf(box),
                                 folders = { it.machine.repoDirs },
-                                defaults = { loaded[MachineId(it)] },
+                                defaults = { loaded[it] },
                                 onLoadDefaults = sessions::loadDefaults,
                                 turn = turns.onNewSession(),
-                                onStart = sessions::create,
+                                onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                                 turns = turns,
                                 onDiscardTurn = sessions::discardTurn,
                             )
@@ -4173,7 +4173,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = sessions::create,
+                    onStart = { m, cwd, s, msg, r -> sessions.create(m.value, cwd, s, msg, r) },
                     turns = turns,
                     onDiscardTurn = { attempt -> sessions.discardTurn(attempt).also { held?.value = sessions.turns.value } },
                     onRetryUnknown = { attempt -> sessions.retryUnknown(attempt).also { held?.value = sessions.turns.value } },

@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import dev.parthd.android.MachineId
 import dev.parthd.android.OpenSession
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.ConnectionMode
@@ -82,11 +83,11 @@ class WorkstreamScreenTest {
         reach: (SessionRef) -> Reach = { Reach.NotListed },
         onBack: () -> Unit = {},
         onOpen: (OpenSession) -> Unit = {},
-        chat: @Composable (String) -> Unit = {},
+        chat: @Composable (MachineId) -> Unit = {},
         onRetry: (() -> Unit)? = null,
     ) = compose.setContent {
         FactoryTheme {
-            WorkstreamScreen(state, "o1", "Lighthouse", reach, chatMachine = "box", onBack = onBack, onOpen = onOpen, orchestratorChat = chat, clock = { NOW }, onRetry = onRetry)
+            WorkstreamScreen(state, "o1", "Lighthouse", reach, chatMachine = MachineId("box"), onBack = onBack, onOpen = onOpen, orchestratorChat = chat, clock = { NOW }, onRetry = onRetry)
         }
     }
 
@@ -96,7 +97,7 @@ class WorkstreamScreenTest {
     @Test
     fun openingTheWorkstreamSheetMarksTheEmbeddedChatCovered() {
         show(
-            reach = { Reach.Ready("box", "Harbor") },
+            reach = { Reach.Ready(MachineId("box"), "Harbor") },
             chat = {
                 val covered = dev.parthd.android.ui.components.LocalSurfaceFocus.current.covered
                 BasicText("covered=$covered")
@@ -116,10 +117,10 @@ class WorkstreamScreenTest {
     @Test
     fun openOnAReachableAgentOpensItsSession() {
         var opened: OpenSession? = null
-        show(reach = { if (it.id == "a1") Reach.Ready("box", "Harbor") else Reach.NotListed }, onOpen = { opened = it })
+        show(reach = { if (it.id == "a1") Reach.Ready(MachineId("box"), "Harbor") else Reach.NotListed }, onOpen = { opened = it })
         compose.onNodeWithTag(workstreamTabTag("a1")).performClick()
         compose.onNodeWithText("Open").performClick()
-        assertEquals(OpenSession("box", "a1", "Lantern agent"), opened)
+        assertEquals(OpenSession(MachineId("box"), "a1", "Lantern agent"), opened)
     }
 
     @Test
@@ -136,7 +137,7 @@ class WorkstreamScreenTest {
 
     @Test
     fun theOrchestratorTabShowsItsLiveChatWhenReachable() {
-        show(reach = { Reach.Ready("box", "Harbor") }, chat = { machineId -> BasicText("chat on $machineId") })
+        show(reach = { Reach.Ready(MachineId("box"), "Harbor") }, chat = { machineId -> BasicText("chat on ${machineId.value}") })
         compose.onNodeWithText("chat on box").assertExists()
     }
 
@@ -184,11 +185,11 @@ class WorkstreamScreenTest {
         assertEquals(0, compose.onAllNodesWithText("Usage share", substring = true).fetchSemanticsNodes().size)
     }
 
-    private val composer: @Composable (String) -> Unit = { BasicTextField(rememberTextFieldState(), Modifier.testTag("composer")) }
+    private val composer: @Composable (MachineId) -> Unit = { BasicTextField(rememberTextFieldState(), Modifier.testTag("composer")) }
 
     @Test
     fun anAgentTabKeepsTheOrchestratorsDraft() {
-        show(reach = { Reach.Ready("box", "Harbor") }, chat = composer)
+        show(reach = { Reach.Ready(MachineId("box"), "Harbor") }, chat = composer)
         compose.onNodeWithTag("composer").performTextInput("half a thought")
         compose.onNodeWithTag(workstreamTabTag("a1")).performClick()
         compose.onNodeWithTag(workstreamTabTag("o1")).performClick()
@@ -203,7 +204,7 @@ class WorkstreamScreenTest {
             FactoryTheme {
                 if (shown) {
                     saved.SaveableStateProvider("workstream o1") {
-                        WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+                        WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready(MachineId("box"), "Harbor") }, chatMachine = MachineId("box"), onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
                     }
                 }
             }
@@ -221,7 +222,7 @@ class WorkstreamScreenTest {
         val restore = StateRestorationTester(compose)
         restore.setContent {
             FactoryTheme {
-                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready(MachineId("box"), "Harbor") }, chatMachine = MachineId("box"), onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
             }
         }
         compose.onNodeWithTag("composer").performTextInput("kept across recreation")
@@ -240,7 +241,7 @@ class WorkstreamScreenTest {
         var id by mutableStateOf("o1")
         compose.setContent {
             FactoryTheme {
-                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse, beacon)), id, "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse, beacon)), id, "", { Reach.Ready(MachineId("box"), "Harbor") }, chatMachine = MachineId("box"), onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
             }
         }
         compose.onNodeWithTag("composer").performTextInput("for Lighthouse")
@@ -267,11 +268,11 @@ class WorkstreamScreenTest {
         assertEquals("the sheet names Beacon agent nowhere", beaconNames, compose.onAllNodesWithText("Beacon agent").fetchSemanticsNodes().size)
     }
 
-    private val harbor = Machine("box", "Harbor", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "host-1")
+    private val harbor = Machine(MachineId("box"), "Harbor", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "host-1")
 
     @Test
     fun aSessionReachesTheMachineItsComputerNames() {
-        assertEquals(Reach.Ready("box", "Harbor"), reachOf(lanternAgent, listOf(MachineUi(harbor, MachineStatus.Online))))
+        assertEquals(Reach.Ready(MachineId("box"), "Harbor"), reachOf(lanternAgent, listOf(MachineUi(harbor, MachineStatus.Online))))
         assertEquals(Reach.Connecting("Harbor"), reachOf(lanternAgent, listOf(MachineUi(harbor, MachineStatus.Connecting))))
         assertEquals(Reach.Connecting("Harbor"), reachOf(lanternAgent, listOf(MachineUi(harbor, MachineStatus.Paused, waking = true))))
         assertEquals(Reach.Down("Harbor"), reachOf(lanternAgent, listOf(MachineUi(harbor, MachineStatus.Paused))))
@@ -282,7 +283,7 @@ class WorkstreamScreenTest {
     @Test
     fun aTuiSessionReachesTheMachineOnItsHost() {
         val tui = SessionRef("a3", NonBlankString("Pier agent"), hostId = "host-1", machineConnectionType = "tui")
-        assertEquals(Reach.Ready("box", "Harbor"), reachOf(tui, listOf(MachineUi(harbor, MachineStatus.Online))))
+        assertEquals(Reach.Ready(MachineId("box"), "Harbor"), reachOf(tui, listOf(MachineUi(harbor, MachineStatus.Online))))
     }
 
     @Test

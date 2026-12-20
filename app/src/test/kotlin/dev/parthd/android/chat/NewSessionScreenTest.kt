@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,7 +54,7 @@ class NewSessionScreenTest {
 
     private val restoration = StateRestorationTester(compose)
 
-    private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val box = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
         listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
@@ -129,7 +130,7 @@ class NewSessionScreenTest {
                     onLoadDefaults = {},
                     turn = turn,
                     onStart = { machineId, cwd, _, message, _ ->
-                        starts += listOf(machineId, cwd, message)
+                        starts += listOf(machineId.value, cwd, message)
                         true
                     },
                 )
@@ -173,7 +174,7 @@ class NewSessionScreenTest {
         var missing by mutableStateOf(emptySet<String>())
         val checked = mutableListOf<String>()
         val folders = mutableListOf<String>()
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         compose.setContent {
             FactoryTheme {
                 NewSessionScreen(
@@ -186,7 +187,7 @@ class NewSessionScreenTest {
                         folders += cwd
                         true
                     },
-                    onCheckFolders = { checked += it.machine.id },
+                    onCheckFolders = { checked += it.machine.id.value },
                 )
             }
         }
@@ -209,8 +210,8 @@ class NewSessionScreenTest {
 
     @Test
     fun theFolderFollowsTheMachineWhenThePickedOneGoesOffline() {
-        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user/repo", "/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val home = MachineUi(Machine(MachineId("home"), "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine(MachineId("dc"), "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user/repo", "/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var online by mutableStateOf(listOf(home, computer))
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
@@ -222,7 +223,7 @@ class NewSessionScreenTest {
                     onLoadDefaults = {},
                     turn = null,
                     onStart = { machineId, cwd, _, _, _ ->
-                        starts += machineId to cwd
+                        starts += machineId.value to cwd
                         true
                     },
                 )
@@ -243,8 +244,8 @@ class NewSessionScreenTest {
 
     @Test
     fun aFolderTypedForAMachineComesBackWhenItDropsOutAndReturns() {
-        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val home = MachineUi(Machine(MachineId("home"), "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine(MachineId("dc"), "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var online by mutableStateOf(listOf(home, computer))
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
@@ -256,7 +257,7 @@ class NewSessionScreenTest {
                     onLoadDefaults = {},
                     turn = null,
                     onStart = { machineId, cwd, _, _, _ ->
-                        starts += machineId to cwd
+                        starts += machineId.value to cwd
                         true
                     },
                 )
@@ -278,7 +279,7 @@ class NewSessionScreenTest {
     @Test
     fun aLongFolderListScrollsInsideItsSheet() {
         val folders = (1..16).map { "/srv/projects/repo-$it" }
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)
         val starts = mutableListOf<String>()
         compose.setContent {
             FactoryTheme {
@@ -372,13 +373,13 @@ class NewSessionScreenTest {
 
     @Test
     fun aTryThatFailedBeforeTheScreenCameUpComesBackOnItsMachineAndFolder() {
-        val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val second = MachineUi(Machine(MachineId("box2"), "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
         turn = failed(machineId = "box2", cwd = "/srv/typed")
         val starts = mutableListOf<List<String>>()
         compose.setContent {
             FactoryTheme {
                 NewSessionScreen(listOf(box, second), { it.machine.repoDirs }, { defaults }, {}, turn, { machineId, cwd, _, message, _ ->
-                    starts += listOf(machineId, cwd, message)
+                    starts += listOf(machineId.value, cwd, message)
                     true
                 })
             }
@@ -410,7 +411,7 @@ class NewSessionScreenTest {
 
     @Test
     fun eachMachineKeepsItsOwnPicks() {
-        val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val second = MachineUi(Machine(MachineId("box2"), "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
         show(machines = listOf(box, second))
         pickSpecMode()
         openMachines()
@@ -429,7 +430,7 @@ class NewSessionScreenTest {
     @Test
     fun aFailureStillShowsWhenTheFolderMovedOnWhileTheStartRan() {
         var missing by mutableStateOf(emptySet<String>())
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         compose.setContent {
             FactoryTheme {
                 NewSessionScreen(
@@ -461,7 +462,7 @@ class NewSessionScreenTest {
     @Config(qualifiers = "w320dp-h640dp")
     fun aLongMachineNameLeavesTheFolderChipRoomToOpen() {
         // Robolectric measures text at about 1px a character, so the name is long enough to overflow there too.
-        val long = MachineUi(Machine("box", "Development workstation for the Android application ".repeat(8), Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val long = MachineUi(Machine(MachineId("box"), "Development workstation for the Android application ".repeat(8), Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         show(machines = listOf(long))
         val chip = compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).fetchSemanticsNode().boundsInRoot
         assertTrue("the folder chip has no width", chip.width > 0f)
@@ -495,9 +496,9 @@ class NewSessionScreenTest {
                         started += settings
                         true
                     },
-                    legacyOverrides = { if (it == "box") kept else emptyList() },
+                    legacyOverrides = { if (it == MachineId("box")) kept else emptyList() },
                     onKeepLegacy = { machineId, model ->
-                        keeps += machineId to model.id
+                        keeps += machineId.value to model.id
                         kept = kept + model.id
                     },
                 )
@@ -958,8 +959,8 @@ class NewSessionScreenTest {
 
     @Test
     fun combinedPickerSearchesProjectsSwitchesMachinesAndAddsCustomProject() {
-        val local = MachineUi(Machine("m-local", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val cloud = MachineUi(Machine("m-cloud", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula", "/workspace/orbit"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val local = MachineUi(Machine(MachineId("m-local"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val cloud = MachineUi(Machine(MachineId("m-cloud"), "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula", "/workspace/orbit"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
@@ -970,7 +971,7 @@ class NewSessionScreenTest {
                     onLoadDefaults = {},
                     turn = null,
                     onStart = { machineId, cwd, _, _, _ ->
-                        starts += machineId to cwd
+                        starts += machineId.value to cwd
                         true
                     },
                 )

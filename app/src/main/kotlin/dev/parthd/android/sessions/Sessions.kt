@@ -22,7 +22,7 @@ fun sessionStatus(workingState: String?, pendingPermissions: Int, pendingQuestio
 
 data class SessionSummary(
     val id: String,
-    val machineId: String,
+    val machineId: MachineId,
     /** "Untitled" when the daemon has no title. */
     val title: String,
     val status: SessionStatus,
@@ -66,7 +66,7 @@ fun mergeSessions(machineId: MachineId, available: List<AvailableSession>, opene
         val open = live[session.sessionId]
         SessionSummary(
             id = session.sessionId,
-            machineId = machineId.value,
+            machineId = machineId,
             title = (open?.title ?: session.title)?.value ?: UNTITLED_SESSION,
             status = if (open != null) {
                 sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount)
@@ -83,7 +83,7 @@ fun mergeSessions(machineId: MachineId, available: List<AvailableSession>, opene
     val onlyOpened = live.values.filter { it.sessionId !in storedIds }.map { open ->
         SessionSummary(
             id = open.sessionId,
-            machineId = machineId.value,
+            machineId = machineId,
             title = open.title?.value ?: UNTITLED_SESSION,
             status = sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount),
             cwd = open.cwd?.value,
@@ -100,7 +100,7 @@ fun subagentKeys(machineId: MachineId, available: List<AvailableSession>, opened
         .mapTo(mutableSetOf()) { SessionKey(machineId, it) }
 
 data class ProjectGroup(
-    val machineId: String,
+    val machineId: MachineId,
     /** Set only when sessions from more than one machine are listed, so same-named folders can be told apart. */
     val machineName: String?,
     val cwd: String?,
@@ -109,7 +109,7 @@ data class ProjectGroup(
     /** Newest first. */
     val sessions: List<SessionSummary>,
 ) {
-    val key: String get() = "$machineId|${cwd.orEmpty()}"
+    val key: String get() = "${machineId.value}|${cwd.orEmpty()}"
 }
 
 private fun folderName(cwd: String): String = cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { cwd }
@@ -123,11 +123,11 @@ private data class ProjectKey(val machineId: MachineId, val cwd: String?)
 fun groupProjects(sessions: List<SessionSummary>, machineNames: Map<MachineId, String>): List<ProjectGroup> {
     val showMachine = sessions.map { it.machineId }.distinct().size > 1
     return sessions
-        .groupBy { ProjectKey(MachineId(it.machineId), it.cwd?.takeIf { cwd -> cwd.isNotBlank() }) }
+        .groupBy { ProjectKey(it.machineId, it.cwd?.takeIf { cwd -> cwd.isNotBlank() }) }
         .map { (key, list) ->
             val (machineId, cwd) = key
             ProjectGroup(
-                machineId = machineId.value,
+                machineId = machineId,
                 machineName = if (showMachine) machineNames[machineId] ?: machineId.value else null,
                 cwd = cwd,
                 name = cwd?.let(::folderName),
@@ -154,7 +154,7 @@ fun relativeAge(nowSeconds: Long, updatedAt: Long): String {
 }
 
 /** [machineId]'s working directories, most recently used first, for the New session picker. */
-fun recentCwds(sessions: List<SessionSummary>, machineId: String, limit: Int = 8): List<String> = sessions
+fun recentCwds(sessions: List<SessionSummary>, machineId: MachineId, limit: Int = 8): List<String> = sessions
     .filter { it.machineId == machineId && !it.cwd.isNullOrBlank() }
     .sortedByDescending { it.updatedAt }
     .mapNotNull { it.cwd }

@@ -31,7 +31,7 @@ import kotlinx.serialization.json.put
 import java.io.IOException
 import java.util.UUID
 
-data class MissionDraft(val machineId: String, val cwd: String, val name: String, val goal: String)
+data class MissionDraft(val machineId: MachineId, val cwd: String, val name: String, val goal: String)
 
 sealed interface NewMissionState {
     data object Idle : NewMissionState
@@ -45,7 +45,7 @@ sealed interface NewMissionState {
      */
     data class NotReady(val draft: MissionDraft, val reason: String, val reportHint: Boolean = false) : NewMissionState
 
-    data class Created(val machineId: String, val sessionId: String) : NewMissionState
+    data class Created(val machineId: MachineId, val sessionId: String) : NewMissionState
 
     /** [unsent] is a mission that was created but never got its goal, so a retry can resend it. */
     data class Failed(val message: String, val unsent: UnsentGoal? = null) : NewMissionState
@@ -173,7 +173,7 @@ class MissionCreator(
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
     private fun launchWork(ticket: Fenced.Ticket<MissionCore>, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val stretch = connections.value[MachineId(draft.machineId)]
+            val stretch = connections.value[draft.machineId]
             val next = if (stretch == null) {
                 val message = describe(IOException("The machine is not connected."))
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", message) })

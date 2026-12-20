@@ -1,5 +1,6 @@
 package dev.parthd.android.workstreams
 
+import dev.parthd.android.MachineId
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -217,7 +218,7 @@ class WorkstreamsSidebarTest {
     /** The last workstream and a project's session can each be scrolled into view, with the account footer in view throughout. */
     private fun shortWindowReachesEveryList(openMore: Boolean) {
         val names = listOf("Harbor", "Lantern", "Lighthouse", "Beacon", "Pier", "Buoy")
-        val harbor = ProjectGroup("box", null, "/work/harbor", "harbor", listOf(SessionSummary("s1", "box", "Fix the login race", SessionStatus.Idle, "/work/harbor", 0)))
+        val harbor = ProjectGroup(MachineId("box"), null, "/work/harbor", "harbor", listOf(SessionSummary("s1", MachineId("box"), "Fix the login race", SessionStatus.Idle, "/work/harbor", 0)))
         compose.setContent {
             SidebarWith(
                 CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", NonBlankString.of(name)), emptyList(), WorkstreamSettings()) }),

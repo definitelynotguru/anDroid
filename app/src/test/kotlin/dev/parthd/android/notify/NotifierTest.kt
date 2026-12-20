@@ -520,7 +520,7 @@ class NotifierTest {
         assertNull(dev.parthd.android.sessionFromIntent(emptyMachine))
         assertNull(dev.parthd.android.sessionFromIntent(blankMachine))
         assertNull(dev.parthd.android.sessionFromIntent(emptySession))
-        assertEquals(dev.parthd.android.OpenSession("box", SESSION, ""), dev.parthd.android.sessionFromIntent(valid))
+        assertEquals(dev.parthd.android.OpenSession(MachineId("box"), SESSION, ""), dev.parthd.android.sessionFromIntent(valid))
     }
 
     @Test
@@ -584,7 +584,7 @@ class NotifierTest {
     }
 
     private fun loaded(status: SessionStatus, title: String = "Fix the build") = SessionsState.Loaded(
-        listOf(ProjectGroup("box", null, "/repo", "repo", listOf(SessionSummary(SESSION, "box", title, status, "/repo", 0)))),
+        listOf(ProjectGroup(MachineId("box"), null, "/repo", "repo", listOf(SessionSummary(SESSION, MachineId("box"), title, status, "/repo", 0)))),
     )
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()

@@ -61,7 +61,7 @@ class InboxScreenTest {
     @get:Rule val compose = createComposeRule()
 
     private val permission = PendingRequest.Permission(
-        "cachyos",
+        MachineId("cachyos"),
         PermissionRequest(
             "s1",
             "r1",
@@ -70,7 +70,7 @@ class InboxScreenTest {
         ),
     )
     private val question = PendingRequest.Question(
-        "aevum",
+        MachineId("aevum"),
         AskUserRequest("s2", "q1", "tool-1", listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red", "Blue")))),
     )
 
@@ -83,11 +83,11 @@ class InboxScreenTest {
     private val opened = mutableListOf<String>()
 
     private var shown by mutableStateOf<List<PendingRequest>>(emptyList())
-    private var reachable by mutableStateOf(setOf("cachyos", "aevum"))
+    private var reachable by mutableStateOf(setOf(MachineId("cachyos"), MachineId("aevum")))
     private var titles = mapOf("s1" to "Fix the flaky build", "s2" to "Pick a theme")
-    private var names = mapOf("cachyos" to "CachyOS desktop", "aevum" to "Aevum")
+    private var names = mapOf(MachineId("cachyos") to "CachyOS desktop", MachineId("aevum") to "Aevum")
 
-    private fun show(pending: List<PendingRequest>, online: Set<String> = setOf("cachyos", "aevum")) {
+    private fun show(pending: List<PendingRequest>, online: Set<MachineId> = setOf(MachineId("cachyos"), MachineId("aevum"))) {
         shown = pending
         reachable = online
         compose.setContent {
@@ -137,7 +137,7 @@ class InboxScreenTest {
         reachable = emptySet()
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
-        reachable = setOf("aevum")
+        reachable = setOf(MachineId("aevum"))
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
         assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
@@ -156,7 +156,7 @@ class InboxScreenTest {
     @Test
     @Config(qualifiers = TALL)
     fun requestsKeepArrivalOrderAndTheSameIdOnTwoMachinesShowsTwice() {
-        val onAevum = PendingRequest.Permission("aevum", permission.request.copy(sessionId = "s2"))
+        val onAevum = PendingRequest.Permission(MachineId("aevum"), permission.request.copy(sessionId = "s2"))
         show(listOf(permission, onAevum))
         val rows = compose.onAllNodesWithText("Open session").fetchSemanticsNodes()
         assertEquals(2, rows.size)
@@ -165,7 +165,7 @@ class InboxScreenTest {
 
         compose.onAllNodesWithText("Yes, allow")[1].performClick()
         assertEquals(listOf(onAevum to PermissionAnswer("proceed_once")), permissionAnswers)
-        assertEquals(listOf("aevum"), permissionAnswers.map { it.first.machineId })
+        assertEquals(listOf(MachineId("aevum")), permissionAnswers.map { it.first.machineId })
     }
 
     @Test
@@ -276,7 +276,7 @@ class InboxScreenTest {
     @Config(qualifiers = TALL)
     fun aCoveredSpecApprovalIgnoresFocusEnterAndClicks() {
         val spec = PendingRequest.Permission(
-            "box",
+            MachineId("box"),
             PermissionRequest(
                 "s3",
                 "r-spec",
@@ -397,7 +397,7 @@ class InboxScreenTest {
         compose.onAllNodesWithText("Yes, allow")[1].performClick()
         assertEquals(PermissionAnswer("proceed_once"), runBlocking { withTimeout(WAIT_MS) { onSecond.await() } }.getOrThrow())
         compose.waitUntil(WAIT_MS) { compose.onAllNodesWithText("Yes, allow").fetchSemanticsNodes().size == 1 }
-        assertEquals(listOf(PendingRequest.Permission(first.value, permission.request)), broker.pending.value)
+        assertEquals(listOf(PendingRequest.Permission(first, permission.request)), broker.pending.value)
 
         broker.withdrawResolved(first, SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
         assertTrue(runBlocking { withTimeout(WAIT_MS) { onFirst.await() } }.isFailure)

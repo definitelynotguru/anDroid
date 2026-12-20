@@ -69,7 +69,7 @@ internal sealed interface Screen {
     data class Session(val open: OpenSession) : Screen
 
     /** A workstream by its orchestrator's id. [machineId] is the listed machine the orchestrator runs on, found when it opened. */
-    data class Workstream(val id: String, val title: String, val machineId: String?) : Screen
+    data class Workstream(val id: String, val title: String, val machineId: MachineId?) : Screen
 }
 
 /** The same screen, whatever title it has learned since it opened. */
@@ -88,8 +88,8 @@ private fun Screen.routeKey(): String = when (this) {
     Screen.AllSessions -> "all-sessions"
     Screen.Automations -> "automations"
     Screen.Missions -> "missions"
-    is Screen.Mission -> "mission:${open.machineId}:${open.sessionId}"
-    is Screen.Session -> "session:${open.machineId}:${open.sessionId}"
+    is Screen.Mission -> "mission:${open.machineId.value}:${open.sessionId}"
+    is Screen.Session -> "session:${open.machineId.value}:${open.sessionId}"
     is Screen.Workstream -> "workstream:$id"
 }
 
@@ -141,7 +141,7 @@ private fun NavStack.landMission(created: OpenSession): NavStack {
 
 private fun NavStack.closedBy(next: NavStack): List<Screen> = screens.filter { old -> next.screens.none { it.sameAs(old) } }
 
-private fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
+private fun NavStack.moveTo(next: NavStack, closeChat: (machineId: MachineId, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
     // A mission and a session screen for one session share its chat, so the chat ends only when neither stays.
     val kept = next.screens.mapNotNull { it.chat }.toSet()
     for (gone in closedBy(next)) {
@@ -187,7 +187,7 @@ internal sealed interface PendingMove {
 internal class NavRouter(
     initial: NavStack = NavStack(),
     pending: PendingMove? = null,
-    private var closeChat: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
+    private var closeChat: (machineId: MachineId, sessionId: String) -> Unit = { _, _ -> },
     private var clearSearch: () -> Unit = {},
     private var onLogOut: () -> Unit = {},
     private var onRefreshSessions: () -> Unit = {},
@@ -206,7 +206,7 @@ internal class NavRouter(
     private val guards = mutableListOf<Pair<Screen, LeaveGuard>>()
 
     fun bind(
-        closeChat: (machineId: String, sessionId: String) -> Unit = this.closeChat,
+        closeChat: (machineId: MachineId, sessionId: String) -> Unit = this.closeChat,
         clearSearch: () -> Unit = this.clearSearch,
         onLogOut: () -> Unit = this.onLogOut,
         onRefreshSessions: () -> Unit = this.onRefreshSessions,
@@ -346,14 +346,14 @@ internal class NavRouter(
             Screen.AllSessions -> listOf(ALL_SESSIONS)
             Screen.Automations -> listOf(AUTOMATIONS)
             Screen.Missions -> listOf(MISSIONS)
-            is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
-            is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
-            is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId.orEmpty())
+            is Screen.Mission -> listOf(MISSION, screen.open.machineId.value, screen.open.sessionId, screen.open.title)
+            is Screen.Session -> listOf(SESSION, screen.open.machineId.value, screen.open.sessionId, screen.open.title)
+            is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId?.value.orEmpty())
         }
 
         private fun readOpenSession(saved: List<String>, at: Int): OpenSession? {
             if (at + 2 >= saved.size || saved[at].isBlank() || saved[at + 1].isBlank()) return null
-            return OpenSession(saved[at], saved[at + 1], saved[at + 2])
+            return OpenSession(MachineId(saved[at]), saved[at + 1], saved[at + 2])
         }
 
         private fun restoredScreens(saved: List<String>): List<Screen> {
@@ -370,7 +370,7 @@ internal class NavRouter(
         private fun readScreen(saved: List<String>, at: Int): Pair<Screen?, Int> = when (saved[at]) {
             MISSION -> readOpenSession(saved, at + 1)?.let(Screen::Mission) to (at + 4)
             SESSION -> readOpenSession(saved, at + 1)?.let(Screen::Session) to (at + 4)
-            WORKSTREAM -> Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null }) to (at + 4)
+            WORKSTREAM -> Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null }?.let(::MachineId)) to (at + 4)
             SETTINGS -> Screen.Settings to (at + 1)
             SETTINGS_GENERAL -> Screen.SettingsGeneral to (at + 1)
             SETTINGS_APPEARANCE -> Screen.SettingsAppearance to (at + 1)
@@ -387,10 +387,10 @@ internal class NavRouter(
             PendingMove.LogOut -> listOf(MOVE_LOG_OUT)
             is PendingMove.Close -> listOf(MOVE_CLOSE, if (move.refreshSessions) "1" else "0") + savedScreen(move.screen)
             is PendingMove.FromHome -> if (move.screen == null) listOf(MOVE_HOME_EMPTY) else listOf(MOVE_HOME) + savedScreen(move.screen)
-            is PendingMove.ShowSession -> listOf(MOVE_SHOW, move.open.machineId, move.open.sessionId, move.open.title)
+            is PendingMove.ShowSession -> listOf(MOVE_SHOW, move.open.machineId.value, move.open.sessionId, move.open.title)
             is PendingMove.LandMission -> listOf(
                 MOVE_LAND_MISSION,
-                move.created.machineId,
+                move.created.machineId.value,
                 move.created.sessionId,
                 move.created.title,
                 if (move.closeOrigin != null) "1" else "0",
@@ -449,7 +449,7 @@ internal val LocalLeaveHost = compositionLocalOf<ScreenLeaveHost?> { null }
 /** One of the sheets the sidebar opens over what is open. */
 internal sealed interface HomeSheet {
     data object Account : HomeSheet
-    data class Machine(val id: String) : HomeSheet
+    data class Machine(val id: MachineId) : HomeSheet
     data object NewMission : HomeSheet
 }
 
@@ -462,9 +462,9 @@ internal class HomeSheets(open: HomeSheet? = null) {
     var open by mutableStateOf(open)
         private set
 
-    val machineId: String? get() = (open as? HomeSheet.Machine)?.id
+    val machineId: MachineId? get() = (open as? HomeSheet.Machine)?.id
 
-    fun isShown(hasMachine: (String) -> Boolean): Boolean = when (val sheet = open) {
+    fun isShown(hasMachine: (MachineId) -> Boolean): Boolean = when (val sheet = open) {
         null -> false
         is HomeSheet.Machine -> hasMachine(sheet.id)
         HomeSheet.Account, HomeSheet.NewMission -> true
@@ -483,7 +483,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
     }
 
     /** Clears a restored machine sheet whose machine is not loaded, so it cannot reappear after navigation moves away. */
-    fun clearUnloaded(hasMachine: (String) -> Boolean) {
+    fun clearUnloaded(hasMachine: (MachineId) -> Boolean) {
         val sheet = open as? HomeSheet.Machine ?: return
         if (!hasMachine(sheet.id)) open = null
     }
@@ -494,7 +494,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
                 when (val sheet = sheets.open) {
                     null -> arrayListOf()
                     HomeSheet.Account -> arrayListOf(ACCOUNT)
-                    is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id)
+                    is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id.value)
                     HomeSheet.NewMission -> arrayListOf(NEW_MISSION)
                 }
             },
@@ -502,7 +502,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
                 HomeSheets(
                     when (saved.firstOrNull()) {
                         ACCOUNT -> HomeSheet.Account
-                        MACHINE -> HomeSheet.Machine(saved[1])
+                        MACHINE -> saved.getOrNull(1)?.takeIf(String::isNotEmpty)?.let { HomeSheet.Machine(MachineId(it)) }
                         NEW_MISSION -> HomeSheet.NewMission
                         else -> null
                     },

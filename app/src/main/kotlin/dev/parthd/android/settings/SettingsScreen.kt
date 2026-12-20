@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.MachineId
+import dev.parthd.android.MachineIdSaver
 import dev.parthd.android.R
 import dev.parthd.android.chat.Choice
 import dev.parthd.android.chat.ChoiceList
@@ -157,9 +158,9 @@ internal fun GeneralScreen(
     onBack: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { MachineId(it.machine.id) in online } ?: machines.firstOrNull()
-    val machineId = machine?.machine?.id?.let(::MachineId)
+    var picked by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
+    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { it.machine.id in online } ?: machines.firstOrNull()
+    val machineId = machine?.machine?.id
     val reachable = machineId != null && machineId in online
     LaunchedEffect(machineId, reachable) { if (machineId != null && reachable) onLoad(machineId) }
     val shown = machineId?.let { defaults[it] }
@@ -188,7 +189,7 @@ internal fun GeneralScreen(
                 BasicText(stringResource(R.string.settings_session_defaults_help), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 if (machines.size > 1) {
                     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId?.value) { picked = ui.machine.id }
+                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId) { picked = ui.machine.id }
                     }
                 }
                 if (machine == null) Caption(stringResource(R.string.account_no_computers))

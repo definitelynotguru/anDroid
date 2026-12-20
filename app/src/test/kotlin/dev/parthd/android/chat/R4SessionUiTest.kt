@@ -336,9 +336,9 @@ class R4SessionUiTest {
 
     @Test
     fun machineProjectPickerFiltersAndAddsCustomProject() {
-        val local = MachineUi(Machine("m-local", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val cloud = MachineUi(Machine("m-cloud", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val pickedMachines = mutableListOf<String>()
+        val local = MachineUi(Machine(MachineId("m-local"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val cloud = MachineUi(Machine(MachineId("m-cloud"), "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val pickedMachines = mutableListOf<MachineId>()
         val pickedProjects = mutableListOf<String>()
         compose.setContent {
             FactoryTheme {
@@ -356,7 +356,7 @@ class R4SessionUiTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("Cloud").performClick()
-        assertEquals(listOf("m-cloud"), pickedMachines)
+        assertEquals(listOf(MachineId("m-cloud")), pickedMachines)
 
         compose.onNode(hasSetTextAction()).performTextInput("forge")
         compose.onNode(hasText("forge") and !hasSetTextAction()).performClick()

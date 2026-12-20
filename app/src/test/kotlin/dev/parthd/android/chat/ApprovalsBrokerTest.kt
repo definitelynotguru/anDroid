@@ -46,7 +46,7 @@ class ApprovalsBrokerTest {
         val daemonSide = async { broker.handlersFor(MachineId("box")).onPermission(permission) }
 
         val published = withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
-        assertEquals(listOf(PendingRequest.Permission("box", permission)), published)
+        assertEquals(listOf(PendingRequest.Permission(MachineId("box"), permission)), published)
         assertEquals(published, published.forSession(SessionKey(MachineId("box"), "s1")))
         assertEquals(emptyList<PendingRequest>(), published.forSession(SessionKey(MachineId("laptop"), "s1")))
 
@@ -63,7 +63,7 @@ class ApprovalsBrokerTest {
         val published = withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
 
         assertEquals(emptyList<PendingRequest>(), published.forSession(SessionKey(MachineId("box"), "s1")))
-        assertEquals(listOf(PendingRequest.Question("box", question)), published.forSession(SessionKey(MachineId("box"), "s2")))
+        assertEquals(listOf(PendingRequest.Question(MachineId("box"), question)), published.forSession(SessionKey(MachineId("box"), "s2")))
         daemonSide.cancel()
     }
 
@@ -115,7 +115,7 @@ class ApprovalsBrokerTest {
 
         assertTrue(broker.answer(RequestKey(MachineId("laptop"), "r1"), PermissionAnswer("cancel")))
         assertEquals(PermissionAnswer("cancel"), withTimeout(5_000) { onLaptop.await() })
-        assertEquals(listOf(PendingRequest.Permission("box", permission)), broker.pending.value)
+        assertEquals(listOf(PendingRequest.Permission(MachineId("box"), permission)), broker.pending.value)
         onBox.cancel()
     }
 

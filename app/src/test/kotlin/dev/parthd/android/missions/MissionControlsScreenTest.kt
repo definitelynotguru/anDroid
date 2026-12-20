@@ -386,7 +386,7 @@ class MissionControlsScreenTest {
         val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
-        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Paused, "shop", 1, 2, 0, 0, elapsedMs = null)
+        val listed = MissionRow(SESSION, MachineId("box"), "Workstation", "Checkout", MissionState.Paused, "shop", 1, 2, 0, 0, elapsedMs = null)
         compose.setContent { FactoryTheme { Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }
         compose.waitUntil(5_000) { chat.status.value is ChatStatus.Failed }
         compose.onNodeWithText("This mission's session is gone from its machine, so it cannot resume.").assertIsDisplayed()
@@ -413,7 +413,7 @@ class MissionControlsScreenTest {
         val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
-        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
+        val listed = MissionRow(SESSION, MachineId("box"), "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
         var back: OnBackPressedDispatcher? = null
         compose.setContent {
             back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -464,7 +464,7 @@ class MissionControlsScreenTest {
         val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
-        val emptyMission = MissionRow(SESSION, "box", "Workstation", "Empty mission", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = null)
+        val emptyMission = MissionRow(SESSION, MachineId("box"), "Workstation", "Empty mission", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = null)
         var back: OnBackPressedDispatcher? = null
         var backed = 0
         compose.setContent {
@@ -543,7 +543,7 @@ class MissionControlsScreenTest {
             loadTimeout = 150.milliseconds,
         )
         val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
-        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
+        val listed = MissionRow(SESSION, MachineId("box"), "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
         try {
             compose.setContent { FactoryTheme { Box(Modifier.fillMaxSize()) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Connection settings").fetchSemanticsNodes().isNotEmpty() }

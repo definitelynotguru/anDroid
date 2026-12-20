@@ -83,15 +83,15 @@ import org.robolectric.annotation.GraphicsMode
 class AllSessionsScreenTest {
     @get:Rule val compose = createComposeRule()
 
+    private val machines = listOf("cachyos", "aevum").map { MachineUi(Machine(MachineId(it), it, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online) }
+    private val localId = machines[0].machine.id
+    private val remoteId = machines[1].machine.id
     private val sessions = listOf(
-        SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Working, "/repo", 300),
-        SessionSummary("s2", "aevum", "Deploy", SessionStatus.Idle, "/app", 200),
-        SessionSummary("s3", "cachyos", "Answer me", SessionStatus.WaitingForYou, "/repo", 100),
+        SessionSummary("s1", localId, "Fix CI", SessionStatus.Working, "/repo", 300),
+        SessionSummary("s2", remoteId, "Deploy", SessionStatus.Idle, "/app", 200),
+        SessionSummary("s3", localId, "Answer me", SessionStatus.WaitingForYou, "/repo", 100),
     )
     private val loaded = SessionsState.Loaded(groupProjects(sessions, emptyMap()))
-    private val machines = listOf("cachyos", "aevum").map { MachineUi(Machine(it, it, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online) }
-    private val localId = MachineId(machines[0].machine.id)
-    private val remoteId = MachineId(machines[1].machine.id)
 
     private var back: OnBackPressedDispatcher? = null
 
@@ -101,7 +101,7 @@ class AllSessionsScreenTest {
         machines: List<MachineUi> = this.machines,
         onSearch: (String, Set<MachineId>?) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
-        onOpen: (String, String, String) -> Unit = { _, _, _ -> },
+        onOpen: (MachineId, String, String) -> Unit = { _, _, _ -> },
         clock: () -> Long = System::currentTimeMillis,
     ) = compose.setContent {
         back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -155,21 +155,21 @@ class AllSessionsScreenTest {
 
     @Test
     fun bothFiltersNarrowTheListAndAMatchWithNoKnownStatusShowsOnlyUnderAll() {
-        assertEquals(listOf("s1", "s3"), filterSessions(sessions, "cachyos", null).map { it.id })
+        assertEquals(listOf("s1", "s3"), filterSessions(sessions, localId, null).map { it.id })
         assertEquals(listOf("s3"), filterSessions(sessions, null, SessionStatus.WaitingForYou).map { it.id })
-        assertEquals(emptyList<String>(), filterSessions(sessions, "aevum", SessionStatus.Working).map { it.id })
+        assertEquals(emptyList<String>(), filterSessions(sessions, remoteId, SessionStatus.Working).map { it.id })
 
-        val matches = listOf(SearchMatch("cachyos", "s1", "Fix CI", 1, null), SearchMatch("cachyos", "s7", "Unlisted", 2, null))
+        val matches = listOf(SearchMatch(localId, "s1", "Fix CI", 1, null), SearchMatch(localId, "s7", "Unlisted", 2, null))
         assertEquals(listOf("s1", "s7"), filterMatches(matches, sessions, null).map { it.sessionId })
         assertEquals(listOf("s1"), filterMatches(matches, sessions, SessionStatus.Working).map { it.sessionId })
     }
 
     private val offlineLocal = listOf(
-        MachineUi(Machine("cachyos", "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Offline),
-        MachineUi(Machine("aevum", "aevum", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+        MachineUi(Machine(localId, "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Offline),
+        MachineUi(Machine(remoteId, "aevum", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
     )
     private val keptOffline = SessionsState.Loaded(
-        groupProjects(listOf(SessionSummary("stop", "cachyos", "Stopwatch test", SessionStatus.Offline, "/repo", 100)), emptyMap()),
+        groupProjects(listOf(SessionSummary("stop", localId, "Stopwatch test", SessionStatus.Offline, "/repo", 100)), emptyMap()),
     )
 
     @Test
@@ -187,9 +187,9 @@ class AllSessionsScreenTest {
         val kept = SessionsState.Loaded(
             groupProjects(
                 listOf(
-                    SessionSummary("stop", "cachyos", "Stopwatch test", SessionStatus.Offline, "/repo", 100),
-                    SessionSummary("watch", "aevum", "Stopwatch on the computer", SessionStatus.Offline, "/app", 90),
-                    SessionSummary("other", "cachyos", "Fix CI", SessionStatus.Offline, "/repo", 80),
+                    SessionSummary("stop", localId, "Stopwatch test", SessionStatus.Offline, "/repo", 100),
+                    SessionSummary("watch", remoteId, "Stopwatch on the computer", SessionStatus.Offline, "/app", 90),
+                    SessionSummary("other", localId, "Fix CI", SessionStatus.Offline, "/repo", 80),
                 ),
                 emptyMap(),
             ),
@@ -222,7 +222,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun matchesShowWhileAMachineIsStillSearchingAndTheSpinnerNamesIt() {
-        val hosted = SearchMatch("aevum", "s9", "List files in qa-scratch", 5, snippetOf("count the Stopwatch lines"))
+        val hosted = SearchMatch(remoteId, "s9", "List files in qa-scratch", 5, snippetOf("count the Stopwatch lines"))
         show(SearchState.Results("Stopwatch", listOf(hosted), asked = setOf(localId, remoteId), searching = setOf(localId)))
         compose.onNodeWithText("List files in qa-scratch").assertIsDisplayed()
         compose.onNodeWithText("Searching cachyos").assertIsDisplayed()
@@ -230,7 +230,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun aSearchWhoseMatchesAKeptFilterHidesSaysSoAndClearFiltersShowsThem() {
-        val match = SearchMatch("aevum", "s2", "Deploy", 1_000, snippetOf("the Stopwatch class"))
+        val match = SearchMatch(remoteId, "s2", "Deploy", 1_000, snippetOf("the Stopwatch class"))
         show(SearchState.Results("Stopwatch", listOf(match), asked = setOf(localId, remoteId)))
         pickStatusFilter("Unread")
         compose.onNodeWithText("No matches with these filters.").assertIsDisplayed()
@@ -242,7 +242,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun aMatchWhoseMarkEndsInASpaceShowsItsRow() {
-        val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("the build is <mark>flaky </mark>"))
+        val match = SearchMatch(localId, "s1", "Fix CI", 1_000, snippetOf("the build is <mark>flaky </mark>"))
         show(SearchState.Results("flaky", listOf(match), asked = setOf(localId)))
         compose.onNodeWithText("the build is flaky").assertIsDisplayed()
     }
@@ -270,23 +270,23 @@ class AllSessionsScreenTest {
         val now = 1_700_000_000L
         val day = 86_400L
         val aged = listOf(
-            SessionSummary("fresh", "cachyos", "Fresh", SessionStatus.Working, null, now - day),
-            SessionSummary("two", "cachyos", "Two days", SessionStatus.Idle, null, now - day - 1),
-            SessionSummary("week", "aevum", "A week", SessionStatus.Working, null, now - 7 * day),
-            SessionSummary("old", "cachyos", "Old", SessionStatus.Working, null, now - 30 * day - 1),
-            SessionSummary("live", "aevum", "Live again", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
+            SessionSummary("fresh", localId, "Fresh", SessionStatus.Working, null, now - day),
+            SessionSummary("two", localId, "Two days", SessionStatus.Idle, null, now - day - 1),
+            SessionSummary("week", remoteId, "A week", SessionStatus.Working, null, now - 7 * day),
+            SessionSummary("old", localId, "Old", SessionStatus.Working, null, now - 30 * day - 1),
+            SessionSummary("live", remoteId, "Live again", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
         )
         val nowMillis = now * 1000
         assertEquals(listOf("live", "fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
-        assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, "cachyos", null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), nowMillis).map { it.id })
-        assertEquals(listOf("fresh", "old"), filterSessions(aged, "cachyos", SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), nowMillis).map { it.id })
+        assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, localId, null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), nowMillis).map { it.id })
+        assertEquals(listOf("fresh", "old"), filterSessions(aged, localId, SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("week"), filterSessions(aged, null, null, setOf(AgeBucket.Week), nowMillis).map { it.id })
         assertEquals(aged.size, filterSessions(aged, null, null, emptySet(), nowMillis).size)
 
         val matches = listOf(
-            SearchMatch("cachyos", "fresh", "Fresh", null, null),
-            SearchMatch("cachyos", "unknown", "Unlisted", (now - 2 * day) * 1000, null),
-            SearchMatch("cachyos", "undated", "Undated", null, null),
+            SearchMatch(localId, "fresh", "Fresh", null, null),
+            SearchMatch(localId, "unknown", "Unlisted", (now - 2 * day) * 1000, null),
+            SearchMatch(localId, "undated", "Undated", null, null),
         )
         assertEquals(listOf("fresh"), filterMatches(matches, aged, null, setOf(AgeBucket.Day), nowMillis).map { it.sessionId })
         assertEquals(listOf("unknown"), filterMatches(matches, aged, null, setOf(AgeBucket.ThreeDays), nowMillis).map { it.sessionId })
@@ -297,7 +297,7 @@ class AllSessionsScreenTest {
     fun theActivityClockIsReadOnOpenAndOnEachActivityChange() {
         val day = 86_400_000L
         var now = 1_700_000_000_000L
-        val edge = listOf(SessionSummary("edge", "cachyos", "On the edge", SessionStatus.Idle, null, (now - day) / 1000))
+        val edge = listOf(SessionSummary("edge", localId, "On the edge", SessionStatus.Idle, null, (now - day) / 1000))
         show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now })
         toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("On the edge").assertIsDisplayed()
@@ -316,8 +316,8 @@ class AllSessionsScreenTest {
     fun aPickThatBringsInANewerSessionShowsItAtTheTop() {
         val now = 1_700_000_000_000L
         val day = 86_400L
-        val old = (1..30).map { SessionSummary("o$it", "cachyos", "Old $it", SessionStatus.Idle, null, now / 1000 - 40 * day - it) }
-        val fresh = SessionSummary("fresh", "cachyos", "Fresh", SessionStatus.Idle, null, now / 1000 - 60)
+        val old = (1..30).map { SessionSummary("o$it", localId, "Old $it", SessionStatus.Idle, null, now / 1000 - 40 * day - it) }
+        val fresh = SessionSummary("fresh", localId, "Fresh", SessionStatus.Idle, null, now / 1000 - 60)
         show(sessions = SessionsState.Loaded(groupProjects(old + fresh, emptyMap())), clock = { now })
         toggleActivityBucket("Over 30 days ago")
         compose.onNodeWithText("Old 1").assertIsDisplayed()
@@ -331,8 +331,8 @@ class AllSessionsScreenTest {
         val day = 86_400_000L
         var now = 1_700_000_000_000L
         val edge = listOf(
-            SessionSummary("e1", "cachyos", "Status edge", SessionStatus.Idle, null, (now - day) / 1000),
-            SessionSummary("e2", "cachyos", "Machine edge", SessionStatus.Idle, null, (now - day + 60_000) / 1000),
+            SessionSummary("e1", localId, "Status edge", SessionStatus.Idle, null, (now - day) / 1000),
+            SessionSummary("e2", localId, "Machine edge", SessionStatus.Idle, null, (now - day + 60_000) / 1000),
         )
         val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
         show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now }, onSearch = { query, scope -> asked += query to scope })
@@ -359,8 +359,8 @@ class AllSessionsScreenTest {
     @Test
     fun agesCompareInMillisecondsSoAFractionPastADayIsOlder() {
         val now = 1_700_000_000_900L
-        val listed = listOf(SessionSummary("listed", "cachyos", "Listed", SessionStatus.Idle, null, 1_699_913_600L))
-        val matches = listOf(SearchMatch("cachyos", "match", "Matched", 1_699_913_600_400L, snippetOf("a flaky build")))
+        val listed = listOf(SessionSummary("listed", localId, "Listed", SessionStatus.Idle, null, 1_699_913_600L))
+        val matches = listOf(SearchMatch(localId, "match", "Matched", 1_699_913_600_400L, snippetOf("a flaky build")))
         assertEquals(emptyList<String>(), filterSessions(listed, null, null, setOf(AgeBucket.Day), now).map { it.id })
         assertEquals(listOf("listed"), filterSessions(listed, null, null, setOf(AgeBucket.ThreeDays), now).map { it.id })
         assertEquals(emptyList<String>(), filterMatches(matches, emptyList(), null, setOf(AgeBucket.Day), now).map { it.sessionId })
@@ -390,7 +390,7 @@ class AllSessionsScreenTest {
         val opened = mutableListOf<Pair<String, String>>()
         var state by mutableStateOf<SearchState>(SearchState.Idle)
         compose.setContent {
-            FactoryTheme { AllSessionsScreen(loaded, emptyList(), state, { query, machines -> asked += query to machines }, {}, {}, { machine, id, _ -> opened += machine to id }) }
+            FactoryTheme { AllSessionsScreen(loaded, emptyList(), state, { query, machines -> asked += query to machines }, {}, {}, { machine, id, _ -> opened += machine.value to id }) }
         }
         compose.onNodeWithText("Deploy").performClick()
         assertEquals(listOf("aevum" to "s2"), opened)
@@ -402,7 +402,7 @@ class AllSessionsScreenTest {
         assertEquals("flaky" to null, asked.last())
 
         compose.mainClock.autoAdvance = true
-        state = SearchState.Results("flaky", listOf(SearchMatch(localId.value, "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))), asked = setOf(localId))
+        state = SearchState.Results("flaky", listOf(SearchMatch(localId, "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))), asked = setOf(localId))
         compose.onNodeWithText("why is it flaky").performClick()
         assertEquals("cachyos" to "s1", opened.last())
     }
@@ -435,7 +435,7 @@ class AllSessionsScreenTest {
     fun aRowShowsTheTimeItIsSortedAndFilteredBy() {
         val now = System.currentTimeMillis() / 1000
         val stale = now - 40 * 86_400
-        val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, stale, activityAt = now - 120))
+        val listed = listOf(SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, null, stale, activityAt = now - 120))
         show(sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
         compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
@@ -444,8 +444,8 @@ class AllSessionsScreenTest {
     @Test
     fun aMatchRowShowsTheLaterOfItsOwnAndItsSessionsTime() {
         val now = System.currentTimeMillis() / 1000
-        val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, now - 120))
-        val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, snippetOf("why is it flaky"))
+        val listed = listOf(SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, null, now - 120))
+        val match = SearchMatch(localId, "s1", "Fix CI", (now - 40 * 86_400) * 1000, snippetOf("why is it flaky"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf(localId)), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
         compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
@@ -466,10 +466,10 @@ class AllSessionsScreenTest {
     fun aMatchSortsAndFiltersByTheLaterOfItsOwnAndItsSessionsTime() {
         val now = 1_700_000_000L
         val day = 86_400L
-        val listed = listOf(SessionSummary("busy", "cachyos", "Busy", SessionStatus.Idle, null, now - 60))
+        val listed = listOf(SessionSummary("busy", localId, "Busy", SessionStatus.Idle, null, now - 60))
         val matches = listOf(
-            SearchMatch("cachyos", "quiet", "Quiet", (now - 2 * 60 * 60) * 1000, null),
-            SearchMatch("cachyos", "busy", "Busy", (now - 40 * day) * 1000, null),
+            SearchMatch(localId, "quiet", "Quiet", (now - 2 * 60 * 60) * 1000, null),
+            SearchMatch(localId, "busy", "Busy", (now - 40 * day) * 1000, null),
         )
         assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, setOf(AgeBucket.Day), now * 1000).map { it.sessionId })
         assertEquals(emptyList<String>(), filterMatches(matches, listed, null, setOf(AgeBucket.Older), now * 1000).map { it.sessionId })
@@ -500,7 +500,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun matchesShowWhileAnotherMachineIsStillSearchingAndACappedMachineIsNamed() {
-        val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))
+        val match = SearchMatch(localId, "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf(localId, remoteId), searching = setOf(remoteId), capped = setOf(localId)))
         compose.onNodeWithText("why is it flaky").assertIsDisplayed()
         compose.onNodeWithText("Searching aevum").assertIsDisplayed()
@@ -509,7 +509,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun aMachineTheHostedSearchMayHaveCutShortIsNamed() {
-        val match = SearchMatch("aevum", "c1", "Deploy notes", 1_000, snippetOf("a flaky deploy"))
+        val match = SearchMatch(remoteId, "c1", "Deploy notes", 1_000, snippetOf("a flaky deploy"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf(remoteId), cloudCapped = setOf(remoteId)))
         compose.onNodeWithText("Hosted search stops at the newest 100 matches, so aevum may have more.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Showing the first 50 matches on aevum.").fetchSemanticsNodes().size)
@@ -753,9 +753,9 @@ class AllSessionsScreenTest {
         val nowMs = 1_760_980_000_000L
         val sevenDaysMs = 7L * 86_400_000L
         val aged = listOf(
-            SessionSummary("exact-7d", "cachyos", "Exact boundary", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000),
-            SessionSummary("older-7d", "cachyos", "Older than 7d", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000 - 1),
-            SessionSummary("recent", "cachyos", "Fresh session", SessionStatus.Working, "/repo", nowMs / 1000 - 60),
+            SessionSummary("exact-7d", localId, "Exact boundary", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000),
+            SessionSummary("older-7d", localId, "Older than 7d", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000 - 1),
+            SessionSummary("recent", localId, "Fresh session", SessionStatus.Working, "/repo", nowMs / 1000 - 60),
         )
         assertEquals(
             listOf("recent", "exact-7d"),
@@ -788,17 +788,17 @@ class AllSessionsScreenTest {
     fun sortByTitleAndGroupByProjectOrderAndGroupSessions() {
         val nowMs = 1_760_980_000_000L
         val unsorted = listOf(
-            SessionSummary("s-zeta", "cachyos", "Zeta task", SessionStatus.Idle, "/work/alpha", 300),
-            SessionSummary("s-alpha", "cachyos", "Alpha task", SessionStatus.Idle, "/work/beta", 100),
-            SessionSummary("s-mid", "aevum", "Middle task", SessionStatus.Working, "/work/alpha", 200),
+            SessionSummary("s-zeta", localId, "Zeta task", SessionStatus.Idle, "/work/alpha", 300),
+            SessionSummary("s-alpha", localId, "Alpha task", SessionStatus.Idle, "/work/beta", 100),
+            SessionSummary("s-mid", remoteId, "Middle task", SessionStatus.Working, "/work/alpha", 200),
         )
         assertEquals(
             listOf("s-alpha", "s-mid", "s-zeta"),
             filterSessions(unsorted, null, null, sortBy = SessionSortBy.Title).map { it.id },
         )
         val unsortedMatches = listOf(
-            SearchMatch("cachyos", "s-zeta", "Zeta task", 300_000, snippetOf("hit")),
-            SearchMatch("cachyos", "s-alpha", "Alpha task", 100_000, snippetOf("hit")),
+            SearchMatch(localId, "s-zeta", "Zeta task", 300_000, snippetOf("hit")),
+            SearchMatch(localId, "s-alpha", "Alpha task", 100_000, snippetOf("hit")),
         )
         assertEquals(
             listOf("s-alpha", "s-zeta"),
@@ -826,8 +826,8 @@ class AllSessionsScreenTest {
         val results = SearchState.Results(
             query = "token",
             matches = listOf(
-                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
-                SearchMatch("aevum", "s2", "Deploy", 200_000, snippet = null),
+                SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
+                SearchMatch(remoteId, "s2", "Deploy", 200_000, snippet = null),
             ),
             asked = setOf(localId, remoteId),
         )
@@ -841,8 +841,8 @@ class AllSessionsScreenTest {
         val results = SearchState.Results(
             query = "token",
             matches = listOf(
-                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
-                SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("another <mark>token</mark>")),
+                SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
+                SearchMatch(remoteId, "s2", "Deploy", 200_000, snippetOf("another <mark>token</mark>")),
             ),
             asked = setOf(localId, remoteId),
         )
@@ -862,7 +862,7 @@ class AllSessionsScreenTest {
         // Computer filter immediately scopes search matches to the picked machine.
         assertEquals(
             listOf("s1"),
-            filterMatches(results.matches, emptyList(), status = null, machine = "cachyos").map { it.sessionId },
+            filterMatches(results.matches, emptyList(), status = null, machine = localId).map { it.sessionId },
         )
         openFilters()
         compose.onAllNodesWithText("Computer")[0].performClick()
@@ -874,16 +874,16 @@ class AllSessionsScreenTest {
 
     @Test
     fun projectFilterNarrowsSessionsAndSearchMatches() {
-        val alphaSession = SessionSummary("s-a", "cachyos", "Alpha work", SessionStatus.Idle, "/work/alpha", 300)
-        val betaSession = SessionSummary("s-b", "cachyos", "Beta work", SessionStatus.Idle, "/work/beta", 200)
+        val alphaSession = SessionSummary("s-a", localId, "Alpha work", SessionStatus.Idle, "/work/alpha", 300)
+        val betaSession = SessionSummary("s-b", localId, "Beta work", SessionStatus.Idle, "/work/beta", 200)
         val both = listOf(alphaSession, betaSession)
         assertEquals(
             listOf("s-a"),
             filterSessions(both, machineId = null, status = null, project = "alpha").map { it.id },
         )
         val matches = listOf(
-            SearchMatch("cachyos", "s-a", "Alpha work", 300_000, snippetOf("hit")),
-            SearchMatch("cachyos", "s-b", "Beta work", 200_000, snippetOf("hit")),
+            SearchMatch(localId, "s-a", "Alpha work", 300_000, snippetOf("hit")),
+            SearchMatch(localId, "s-b", "Beta work", 200_000, snippetOf("hit")),
         )
         assertEquals(
             listOf("s-a"),
@@ -932,21 +932,23 @@ class AllSessionsScreenTest {
 
     @Test
     fun groupByComputerKeysByMachineIdAndDisambiguatesDuplicateDisplayNames() {
+        val m1 = MachineId("m1")
+        val m2 = MachineId("m2")
         val dupMachines = listOf(
-            MachineUi(Machine("m1", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
-            MachineUi(Machine("m2", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+            MachineUi(Machine(m1, "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+            MachineUi(Machine(m2, "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
         )
         val dupSessions = listOf(
-            SessionSummary("s1", "m1", "First box task", SessionStatus.Idle, "/repo", 300),
-            SessionSummary("s2", "m2", "Second box task", SessionStatus.Idle, "/repo", 200),
+            SessionSummary("s1", m1, "First box task", SessionStatus.Idle, "/repo", 300),
+            SessionSummary("s2", m2, "Second box task", SessionStatus.Idle, "/repo", 200),
         )
         val dupMatches = listOf(
-            SearchMatch("m1", "s1", "First box task", 300_000, snippetOf("hit <mark>token</mark>")),
-            SearchMatch("m2", "s2", "Second box task", 200_000, snippetOf("hit <mark>token</mark>")),
+            SearchMatch(m1, "s1", "First box task", 300_000, snippetOf("hit <mark>token</mark>")),
+            SearchMatch(m2, "s2", "Second box task", 200_000, snippetOf("hit <mark>token</mark>")),
         )
         assertEquals(
-            mapOf("m1" to "Workstation (m1)", "m2" to "Workstation (m2)"),
-            computerGroupLabels(listOf("m1", "m2"), mapOf("m1" to "Workstation", "m2" to "Workstation")),
+            mapOf(m1 to "Workstation (m1)", m2 to "Workstation (m2)"),
+            computerGroupLabels(listOf(m1, m2), mapOf(m1 to "Workstation", m2 to "Workstation")),
         )
 
         var searchState by mutableStateOf<SearchState>(SearchState.Idle)
@@ -986,8 +988,8 @@ class AllSessionsScreenTest {
             SearchState.Results(
                 query = "token",
                 matches = listOf(
-                    SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = 3),
-                    SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
+                    SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = 3),
+                    SearchMatch(remoteId, "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
                 ),
                 asked = setOf(localId, remoteId),
             ),
@@ -1002,8 +1004,8 @@ class AllSessionsScreenTest {
 
         results = results.copy(
             matches = listOf(
-                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = null),
-                SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
+                SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = null),
+                SearchMatch(remoteId, "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
             ),
         )
         compose.waitForIdle()
@@ -1074,23 +1076,4 @@ class AllSessionsScreenTest {
         assertEquals("flaky" to null, asked.last())
     }
 
-    @Test
-    fun pickingAMachineWithAnEmptyIdDoesNotCrashAndSearchesAcrossAllMachines() {
-        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
-        val withEmpty = machines + MachineUi(
-            Machine("", "Broken box", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY),
-            MachineStatus.Online,
-        )
-        show(machines = withEmpty, onSearch = { query, scope -> asked += query to scope })
-
-        pickMachineFilter("Broken box")
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.waitForIdle()
-
-        compose.onNodeWithText("Fix CI").assertIsDisplayed()
-        compose.onNodeWithText("Deploy").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).performTextInput("flaky")
-        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
-        assertEquals("flaky" to null, asked.last())
-    }
 }

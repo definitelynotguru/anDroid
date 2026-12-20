@@ -61,10 +61,10 @@ class PanelScreenshotTest {
     private val sessions = SessionsState.Loaded(
         listOf(
             ProjectGroup(
-                "box", null, "/work/anDroid", "anDroid",
+                MachineId("box"), null, "/work/anDroid", "anDroid",
                 listOf(
-                    SessionSummary(SESSION, "box", TITLE, SessionStatus.Idle, "/work/anDroid", now - 60),
-                    SessionSummary("s2", "box", "Tidy the settings store", SessionStatus.Idle, "/work/anDroid", now - 86_400),
+                    SessionSummary(SESSION, MachineId("box"), TITLE, SessionStatus.Idle, "/work/anDroid", now - 60),
+                    SessionSummary("s2", MachineId("box"), "Tidy the settings store", SessionStatus.Idle, "/work/anDroid", now - 86_400),
                 ),
             ),
         ),
@@ -82,7 +82,7 @@ class PanelScreenshotTest {
         compose.setContent {
             FactoryTheme(dark = dark) {
                 AdaptiveNav(
-                    router = remember { NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE))))) },
+                    router = remember { NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, TITLE))))) },
                     sidebarState = remember { SidebarState() },
                     sidebar = { toggle -> ShotSidebar(sessions, toggle, selected = SESSION) },
                     home = {},

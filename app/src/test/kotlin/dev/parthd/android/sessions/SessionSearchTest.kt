@@ -114,7 +114,7 @@ class SessionSearchTest {
 
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("s1", "s9", "s2"), done.matches.map { it.sessionId })
-        assertEquals(listOf("box-1", "box-2", "box-1"), done.matches.map { it.machineId })
+        assertEquals(listOf(box1, box2, box1), done.matches.map { it.machineId })
         assertEquals("why is the build flaky", done.matches.first().snippet?.text)
         assertEquals("flaky", box1Daemon.calls.single { it.first == SEARCH }.second.getValue("query").jsonPrimitive.content)
         assertEquals(setOf(box1, box2), done.asked)
@@ -179,7 +179,7 @@ class SessionSearchTest {
         search.done()
         search.search("flaky", null)
         val done = search.done { it.matches.size == 3 }
-        assertEquals(setOf("box-1", "box-2"), done.matches.map { it.machineId }.toSet())
+        assertEquals(setOf(box1, box2), done.matches.map { it.machineId }.toSet())
         assertEquals(1, box1Daemon.searches())
     }
 
@@ -564,7 +564,7 @@ class SessionSearchTest {
     @Test
     fun concurrentRenamesKeepVisibleTitleAndHostedOverlayInSync() = runBlocking {
         val machine = Machine(
-            id = "box-1",
+            id = MachineId("box-1"),
             name = "box-1",
             kind = Kind.BYOM,
             relayClientUrl = "",
@@ -662,7 +662,7 @@ class SessionSearchTest {
 
             override suspend fun hostOf(sessionId: String): SessionHost = SessionHost(computerId = "cloud-box")
         }
-        val cloudMachine = Machine("cloud-box", "Cloud", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY)
+        val cloudMachine = Machine(MachineId("cloud-box"), "Cloud", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY)
         val cloudSearch = SessionSearch(scope = scope, connections = MutableStateFlow(emptyMap()), machines = MutableStateFlow(listOf(cloudMachine)), hosted = hosted)
         cloudSearch.search("token")
         val cloudMatch = cloudSearch.done { it.matches.size == 1 }.matches.single()

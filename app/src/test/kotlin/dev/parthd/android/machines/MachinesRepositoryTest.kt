@@ -251,7 +251,7 @@ class MachinesRepositoryTest {
     }
 
     private suspend fun MachinesRepository.awaitStatus(id: String, status: MachineStatus) = withTimeout(15_000) {
-        machines.first { list -> list.any { it.machine.id == id && it.status == status } }
+        machines.first { list -> list.any { it.machine.id.value == id && it.status == status } }
     }
 
     @Test
@@ -262,7 +262,7 @@ class MachinesRepositoryTest {
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
-        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
+        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(MACHINE_1))
         val frames = relays.single().received.map { FrameCodec.json.parseToJsonElement(it).jsonObject }
         assertEquals("test-key", frames[0]["token"]?.jsonPrimitive?.content)
         assertEquals("test-key", frames[1]["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
@@ -331,7 +331,7 @@ class MachinesRepositoryTest {
         repository.setForeground(true)
         withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
         delay(300)
-        assertEquals(listOf(CACHYOS to "r1"), broker.pending.value.map { it.machineId to it.requestId })
+        assertEquals(listOf(MACHINE_1 to "r1"), broker.pending.value.map { it.machineId to it.requestId })
 
         repository.close()
         withTimeout(5_000) { broker.pending.first { it.isEmpty() } }
@@ -348,13 +348,13 @@ class MachinesRepositoryTest {
         repository.awaitStatus(CACHYOS, MachineStatus.Offline)
         withTimeout(5_000) { while (relays.size < 2) delay(10) }
         repository.setForeground(false)
-        withTimeout(5_000) { while (repository.endpointOf(CACHYOS) != null) delay(10) }
+        withTimeout(5_000) { while (repository.endpointOf(MACHINE_1) != null) delay(10) }
         val attempts = relays.size
 
         cachyosOffRelay = false
         delay(5 * RECHECK.inWholeMilliseconds)
         assertEquals(attempts, relays.size)
-        assertNull(repository.endpointOf(CACHYOS))
+        assertNull(repository.endpointOf(MACHINE_1))
     }
 
     @Test
@@ -366,7 +366,7 @@ class MachinesRepositoryTest {
         delay(5 * RECHECK.inWholeMilliseconds)
 
         assertEquals(1, aevumAttempts.get())
-        val aevum = repository.machines.value.single { it.machine.id == AEVUM }
+        val aevum = repository.machines.value.single { it.machine.id == MACHINE_2 }
         assertEquals(MachineStatus.Paused, aevum.status)
         assertEquals(true, aevum.canWake)
     }
@@ -376,16 +376,16 @@ class MachinesRepositoryTest {
         val repository = repository(MemoryPrefs())
 
         repository.setForeground(true)
-        val paused = repository.awaitStatus(AEVUM, MachineStatus.Paused).single { it.machine.id == AEVUM }
+        val paused = repository.awaitStatus(AEVUM, MachineStatus.Paused).single { it.machine.id == MACHINE_2 }
         assertEquals(true, paused.canWake)
         assertEquals(0, restarts.get())
 
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
         repository.awaitStatus(AEVUM, MachineStatus.Online)
 
         assertEquals(1, restarts.get())
         assertEquals(2, aevumAttempts.get())
-        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == MACHINE_2 }.waking.not() } }
         Unit
     }
 
@@ -395,12 +395,12 @@ class MachinesRepositoryTest {
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
 
-        val stop = repository.keepAwake(AEVUM)
+        val stop = repository.keepAwake(MACHINE_2)
         // Paused: viewing a session must not keep a computer billed that is not running.
         delay(3 * RECHECK.inWholeMilliseconds)
         assertEquals(emptyList<String>(), activity.toList())
 
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
         repository.awaitStatus(AEVUM, MachineStatus.Online)
         withTimeout(5_000) { while (activity.size < 2) delay(10) }
         stop()
@@ -417,7 +417,7 @@ class MachinesRepositoryTest {
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
-        val stop = repository.keepAwake(CACHYOS)
+        val stop = repository.keepAwake(MACHINE_1)
         delay(3 * RECHECK.inWholeMilliseconds)
         stop()
         assertEquals(emptyList<String>(), activity.toList())
@@ -430,11 +430,11 @@ class MachinesRepositoryTest {
 
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
 
         assertEquals("Could not wake aevum. Factory returned HTTP 503.", withTimeout(5_000) { repository.notice.first { it != null } })
         repository.awaitStatus(AEVUM, MachineStatus.Online)
-        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == MACHINE_2 }.waking.not() } }
         assertEquals(1, restarts.get())
         assertEquals(2, aevumAttempts.get())
         assertNull("the error clears once aevum is Connected", withTimeout(5_000) { repository.notice.first { it == null } })
@@ -449,7 +449,7 @@ class MachinesRepositoryTest {
 
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
 
         repository.awaitStatus(AEVUM, MachineStatus.Online)
         assertNull(repository.notice.value)
@@ -470,7 +470,7 @@ class MachinesRepositoryTest {
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         // A phone that cannot reach Factory times out the restart and cannot reach the relay either.
         aevumRelayDown = true
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
 
         assertEquals("Could not wake aevum. Check your connection.", withTimeout(10_000) { repository.notice.first { it != null } })
     }
@@ -483,13 +483,13 @@ class MachinesRepositoryTest {
 
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
         assertEquals("Could not wake aevum. Factory returned HTTP 503.", withTimeout(5_000) { repository.notice.first { it != null } })
-        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == MACHINE_2 }.waking.not() } }
 
         restartCode = 200
         aevumPausedAttempts = aevumAttempts.get() + 1
-        repository.wake(AEVUM)
+        repository.wake(MACHINE_2)
         repository.awaitStatus(AEVUM, MachineStatus.Online)
         assertNull("the error clears once aevum is Connected", withTimeout(5_000) { repository.notice.first { it == null } })
     }
@@ -520,7 +520,7 @@ class MachinesRepositoryTest {
 
         assertEquals(true, repository.loaded.value)
         assertNull(repository.notice.value)
-        assertEquals(listOf(CACHYOS, AEVUM), repository.machines.value.map { it.machine.id })
+        assertEquals(listOf(MACHINE_1, MACHINE_2), repository.machines.value.map { it.machine.id })
         assertEquals(3, loads.get())
     }
 
@@ -547,7 +547,7 @@ class MachinesRepositoryTest {
         // Polled: the second rejection can leave the list equal to the first one, so it may not emit again.
         withTimeout(15_000) {
             while (repository.machines.value.singleOrNull()?.status != MachineStatus.AuthRejected ||
-                repository.endpointOf(CACHYOS) != Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
+                repository.endpointOf(MACHINE_1) != Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
             ) {
                 delay(10)
             }
@@ -572,15 +572,15 @@ class MachinesRepositoryTest {
         val repository = repository(prefs)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
-        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
+        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(MACHINE_1))
 
         val address = "ws://127.0.0.1:${server.port}"
-        repository.savePrefs(CACHYOS, MachinePrefs(ConnectionMode.DIRECT, address))
+        repository.savePrefs(MACHINE_1, MachinePrefs(ConnectionMode.DIRECT, address))
         // Polled, not collected: the list shows DIRECT with the old relay link still Online before the new link opens,
         // and when the new link reaches Online the list can equal that earlier value and never emit again.
         withTimeout(15_000) {
             while (true) {
-                val cachyos = repository.machines.value.single { it.machine.id == CACHYOS }
+                val cachyos = repository.machines.value.single { it.machine.id == MACHINE_1 }
                 if (cachyos.machine.mode == ConnectionMode.DIRECT && cachyos.status == MachineStatus.Online &&
                     directs.singleOrNull()?.received?.isNotEmpty() == true
                 ) break
@@ -588,7 +588,7 @@ class MachinesRepositoryTest {
             }
         }
 
-        assertEquals(Endpoint.Direct(address), repository.endpointOf(CACHYOS))
+        assertEquals(Endpoint.Direct(address), repository.endpointOf(MACHINE_1))
         assertEquals(MachinePrefs(ConnectionMode.DIRECT, address), prefs.load()[MACHINE_1])
         val frame = FrameCodec.json.parseToJsonElement(directs.single().received.first()).jsonObject
         assertEquals("daemon.authenticate", frame["method"]?.jsonPrimitive?.content)
@@ -607,8 +607,8 @@ class MachinesRepositoryTest {
         val list = withTimeout(5_000) {
             repository.machines.first { list -> list.isNotEmpty() && list.all { it.status == MachineStatus.Connecting } }
         }
-        assertEquals(listOf(CACHYOS, AEVUM), list.map { it.machine.id })
-        assertEquals(null, repository.endpointOf(CACHYOS))
+        assertEquals(listOf(MACHINE_1, MACHINE_2), list.map { it.machine.id })
+        assertEquals(null, repository.endpointOf(MACHINE_1))
     }
 
     @Test
@@ -652,13 +652,13 @@ class MachinesRepositoryTest {
         withTimeout(15_000) { refreshStarted.await() }
         repository.setForeground(false)
         withTimeout(5_000) {
-            while (repository.endpointOf(CACHYOS) != null) delay(10)
+            while (repository.endpointOf(MACHINE_1) != null) delay(10)
         }
         refreshDone.complete(Unit)
 
         delay(250)
         repoScope.launch {}.join()
-        assertNull(repository.endpointOf(CACHYOS))
+        assertNull(repository.endpointOf(MACHINE_1))
         assertEquals(1, relays.size)
     }
 
@@ -693,7 +693,7 @@ class MachinesRepositoryTest {
 
         delay(250)
         repoScope.launch {}.join()
-        assertNull(repository.endpointOf(CACHYOS))
+        assertNull(repository.endpointOf(MACHINE_1))
         assertEquals(0, relays.size)
     }
 
@@ -731,7 +731,7 @@ class MachinesRepositoryTest {
 
         // From one task on the repository's thread, so the session ends before the wake's job gets to run.
         repoScope.launch {
-            repository.wake(AEVUM)
+            repository.wake(MACHINE_2)
             repository.setForeground(false)
         }.join()
         assertEquals(0, restarts.get())
@@ -740,7 +740,7 @@ class MachinesRepositoryTest {
         // A tap while the cancelled job is still winding down is ignored, so keep tapping as a user would.
         withTimeout(5_000) {
             while (restarts.get() == 0) {
-                repository.wake(AEVUM)
+                repository.wake(MACHINE_2)
                 delay(100)
             }
         }
@@ -758,7 +758,7 @@ class MachinesRepositoryTest {
         // From one task on the repository's thread, so the network change's reopen runs after the wake took the machine.
         repoScope.launch {
             repository.networkChanged()
-            repository.wake(AEVUM)
+            repository.wake(MACHINE_2)
         }.join()
 
         withTimeout(5_000) { while (restarts.get() == 0) delay(10) }
@@ -806,7 +806,7 @@ class MachinesRepositoryTest {
         cachyosRelayDown = false
         repository.refresh()
 
-        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == CACHYOS && it.status == MachineStatus.Online } } }
+        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == MACHINE_1 && it.status == MachineStatus.Online } } }
         Unit
     }
 
@@ -840,7 +840,7 @@ class MachinesRepositoryTest {
         repository.setForeground(false)
         repository.setForeground(true)
 
-        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == CACHYOS && it.status == MachineStatus.Online } } }
+        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == MACHINE_1 && it.status == MachineStatus.Online } } }
         Unit
     }
 
@@ -875,7 +875,7 @@ class MachinesRepositoryTest {
 
     /** Polled: the list can read Online on the old endpoint, then equal that value again on the new one. */
     private suspend fun awaitOnline(repository: MachinesRepository, endpoint: Endpoint) = withTimeout(15_000) {
-        while (repository.endpointOf(CACHYOS) != endpoint || repository.machines.value.singleOrNull { it.machine.id == CACHYOS }?.status != MachineStatus.Online) delay(10)
+        while (repository.endpointOf(MACHINE_1) != endpoint || repository.machines.value.singleOrNull { it.machine.id == MACHINE_1 }?.status != MachineStatus.Online) delay(10)
     }
 
     @Test
@@ -938,7 +938,7 @@ class MachinesRepositoryTest {
         repository.awaitStatus(CACHYOS, MachineStatus.Offline)
 
         cachyosOffRelay = false
-        repository.reconnect(CACHYOS)
+        repository.reconnect(MACHINE_1)
 
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
     }

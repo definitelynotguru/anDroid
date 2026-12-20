@@ -163,13 +163,13 @@ class SessionsRepositoryTest {
         connections.value = mapOf(MachineId("box") to connect(box), MachineId("broken") to connect(broken))
 
         val groups = repository.awaitLoaded { groups ->
-            groups.any { it.machineId == "broken" } && groups.any { g -> g.sessions.any { it.status == SessionStatus.WaitingForYou } }
+            groups.any { it.machineId == MachineId("broken") } && groups.any { g -> g.sessions.any { it.status == SessionStatus.WaitingForYou } }
         }
         assertEquals(
             listOf(
-                ProjectGroup("box", "Box", "/work/beta", "beta", listOf(SessionSummary("s2", "box", "Second page", SessionStatus.WaitingForYou, "/work/beta", 1700001000))),
-                ProjectGroup("box", "Box", "/work/alpha", "alpha", listOf(SessionSummary("s1", "box", "First page", SessionStatus.Idle, "/work/alpha", 1700000900))),
-                ProjectGroup("broken", "Broken", "/srv/gamma", "gamma", listOf(SessionSummary("b1", "broken", "Live only", SessionStatus.Working, "/srv/gamma", 1700000500))),
+                ProjectGroup(MachineId("box"), "Box", "/work/beta", "beta", listOf(SessionSummary("s2", MachineId("box"), "Second page", SessionStatus.WaitingForYou, "/work/beta", 1700001000))),
+                ProjectGroup(MachineId("box"), "Box", "/work/alpha", "alpha", listOf(SessionSummary("s1", MachineId("box"), "First page", SessionStatus.Idle, "/work/alpha", 1700000900))),
+                ProjectGroup(MachineId("broken"), "Broken", "/srv/gamma", "gamma", listOf(SessionSummary("b1", MachineId("broken"), "Live only", SessionStatus.Working, "/srv/gamma", 1700000500))),
             ),
             groups,
         )
@@ -180,9 +180,9 @@ class SessionsRepositoryTest {
         assertEquals("Broken", failure.machine)
 
         connections.value = connections.value - MachineId("box")
-        val away = repository.awaitLoaded { groups -> groups.filter { it.machineId == "box" }.flatMap { it.sessions }.all { it.status == SessionStatus.Offline } }
+        val away = repository.awaitLoaded { groups -> groups.filter { it.machineId == MachineId("box") }.flatMap { it.sessions }.all { it.status == SessionStatus.Offline } }
         assertEquals(
-            listOf("box" to SessionStatus.Offline, "box" to SessionStatus.Offline, "broken" to SessionStatus.Working),
+            listOf(MachineId("box") to SessionStatus.Offline, MachineId("box") to SessionStatus.Offline, MachineId("broken") to SessionStatus.Working),
             away.flatMap { g -> g.sessions.map { it.machineId to it.status } },
         )
     }
@@ -393,9 +393,9 @@ class SessionsRepositoryTest {
         assertTrue(shownIds.toString(), shownIds.dropWhile { "s2" !in it }.all { "s2" in it })
         assertEquals(
             listOf(
-                SessionSummary("s3", "box", "Started in the terminal", SessionStatus.Idle, "/work/alpha", 1700000300),
-                SessionSummary("s2", "box", "Was open", SessionStatus.Idle, "/work/alpha", 1700000200),
-                SessionSummary("s1", "box", "Renamed", SessionStatus.Idle, "/work/alpha", 1700000100),
+                SessionSummary("s3", MachineId("box"), "Started in the terminal", SessionStatus.Idle, "/work/alpha", 1700000300),
+                SessionSummary("s2", MachineId("box"), "Was open", SessionStatus.Idle, "/work/alpha", 1700000200),
+                SessionSummary("s1", MachineId("box"), "Renamed", SessionStatus.Idle, "/work/alpha", 1700000100),
             ),
             groups.single().sessions,
         )
@@ -930,7 +930,7 @@ class SessionsRepositoryTest {
 
         repository.markArchived(SessionKey(MachineId("box"), "s9"), null)
         val back = repository.awaitLoaded { ids(it) == listOf("s9") }.single().sessions.single()
-        assertEquals(SessionSummary("s9", "box", "Just started", SessionStatus.Idle, "/work/alpha", 1700000900), back)
+        assertEquals(SessionSummary("s9", MachineId("box"), "Just started", SessionStatus.Idle, "/work/alpha", 1700000900), back)
     }
 
     @Test
