@@ -29,6 +29,7 @@ import dev.parthd.protocol.MachineTarget
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.Workstream
 import dev.parthd.protocol.WorkstreamMachine
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkstreamSettings
 import org.junit.Rule
 import org.junit.Test
@@ -51,8 +52,8 @@ class WorkstreamsScreenshotTest {
     private val now = nowMs / 1000
     private val day = 86_400_000L
     private val lighthouse = Workstream(
-        SessionRef("o1", "Lighthouse", "idle", computerId = "cloud-1", privacyLevel = "private", createdAt = nowMs - 6 * day, updatedAt = nowMs - 6 * day, factoryCredits = 150.0),
-        listOf(SessionRef("a1", "Lighthouse codebase", "running", computerId = "cloud-2", updatedAt = nowMs - 180_000, factoryCredits = 850.0)),
+        SessionRef("o1", NonBlankString("Lighthouse"), "idle", computerId = "cloud-1", privacyLevel = "private", createdAt = nowMs - 6 * day, updatedAt = nowMs - 6 * day, factoryCredits = 150.0),
+        listOf(SessionRef("a1", NonBlankString("Lighthouse codebase"), "running", computerId = "cloud-2", updatedAt = nowMs - 180_000, factoryCredits = 850.0)),
         WorkstreamSettings(
             symbol = "terminal",
             cloudSync = "on",
@@ -63,8 +64,8 @@ class WorkstreamsScreenshotTest {
         ),
     )
     private val beacon = Workstream(
-        SessionRef("o2", "Beacon", "idle", hostId = "host-1", updatedAt = nowMs - 8 * day),
-        listOf(SessionRef("a2", "Beacon docs", "idle"), SessionRef("a3", "Beacon tests", "idle"), SessionRef("a4", "Beacon release", "idle")),
+        SessionRef("o2", NonBlankString("Beacon"), "idle", hostId = "host-1", updatedAt = nowMs - 8 * day),
+        listOf(SessionRef("a2", NonBlankString("Beacon docs"), "idle"), SessionRef("a3", NonBlankString("Beacon tests"), "idle"), SessionRef("a4", NonBlankString("Beacon release"), "idle")),
         WorkstreamSettings(symbol = "flask-conical"),
     )
     private val workstreams = CloudState.Loaded(listOf(lighthouse, beacon))

@@ -36,6 +36,7 @@ import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
 import dev.parthd.protocol.Managed
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import java.io.File
 import org.junit.Rule
 import org.junit.Test
@@ -56,8 +57,8 @@ class SettingsPagesScreenshotTest {
 
     private val machines = listOf(machine("box", "Workstation", MachineStatus.Online), machine("laptop", "Laptop", MachineStatus.Offline))
     private val models = listOf(
-        ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high")),
-        ModelInfo("m2", "Model Two"),
+        ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "medium", "high")),
+        ModelInfo("m2", NonBlankString("Model Two")),
     )
     private val defaults = mapOf(
         MachineId("box") to shownDefaults(

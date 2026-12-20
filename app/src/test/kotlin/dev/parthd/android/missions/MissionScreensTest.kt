@@ -56,6 +56,7 @@ import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -249,7 +250,7 @@ class MissionScreensTest {
         showMission()
         compose.onNodeWithText("No features defined yet").assertIsDisplayed()
 
-        mission = mission.copy(features = listOf(MissionFeature("cart-api", status = "completed", milestone = "core-api")))
+        mission = mission.copy(features = listOf(MissionFeature("cart-api", status = "completed", milestone = NonBlankString("core-api"))))
         compose.onNodeWithText("Milestone 1 · Core Api").assertIsDisplayed()
         compose.onNodeWithText("Cart api").assertIsDisplayed()
         assertEquals(2, compose.onAllNodesWithText("1/1").fetchSemanticsNodes().size)
@@ -274,7 +275,7 @@ class MissionScreensTest {
             workerStates = mapOf("w1" to WorkerState(t, completedAt = t, exitCode = 0), "w2" to WorkerState(t, completedAt = t, exitCode = 0)),
             progressLog = listOf(
                 MissionProgressEntry.WorkerCompleted(t, "w1", "a", successState = "success", exitCode = 0),
-                MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 0, reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 0, reason = NonBlankString("Worker process exited unexpectedly")),
                 MissionProgressEntry.WorkerCompleted(t, "w3", "c", successState = "partial", exitCode = 3),
             ),
         )
@@ -330,21 +331,21 @@ class MissionScreensTest {
         var snapshot by mutableStateOf(
             MissionSnapshot(
                 state = MissionState.Running,
-                features = listOf(MissionFeature("f1", "Auth flow", "m1", "completed")),
+                features = listOf(MissionFeature("f1", "Auth flow", "m1", NonBlankString("completed"))),
                 progressLog = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x")),
             ),
         )
         val models = listOf(
-            ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
-            ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),
+            ModelInfo("m1", NonBlankString("Claude Opus"), NonBlankString("Opus"), supportedReasoningEfforts = listOf("low", "high")),
+            ModelInfo("m2", NonBlankString("GPT-5"), NonBlankString("GPT-5"), supportedReasoningEfforts = listOf("medium")),
         )
         val settings = SessionSettings(
             modelId = "m1",
             reasoningEffort = "high",
             missionSettings = MissionSettings(
-                workerModel = "m2",
+                workerModel = NonBlankString("m2"),
                 workerReasoningEffort = "medium",
-                validationWorkerModel = "m1",
+                validationWorkerModel = NonBlankString("m1"),
                 validationWorkerReasoningEffort = "low",
             ),
         )
@@ -480,7 +481,7 @@ class MissionScreensTest {
             diff = patch,
             branch = "master",
             baseBranch = "master",
-            defaultBranch = "master",
+            defaultBranch = NonBlankString("master"),
             files = listOf(GitDiffFile("README.md", 1, 0, "modified")),
             totalAdditions = 1,
             unstagedDiff = patch,
@@ -557,16 +558,16 @@ class MissionScreensTest {
         try {
             val controls = MissionControls(MachineId("box"), "o1", MutableStateFlow(emptyMap()), scope)
             val models = listOf(
-                ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
-                ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),
+                ModelInfo("m1", NonBlankString("Claude Opus"), NonBlankString("Opus"), supportedReasoningEfforts = listOf("low", "high")),
+                ModelInfo("m2", NonBlankString("GPT-5"), NonBlankString("GPT-5"), supportedReasoningEfforts = listOf("medium")),
             )
             val settings = SessionSettings(
                 modelId = "m1",
                 reasoningEffort = "high",
                 missionSettings = MissionSettings(
-                    workerModel = "m2",
+                    workerModel = NonBlankString("m2"),
                     workerReasoningEffort = "medium",
-                    validationWorkerModel = "m1",
+                    validationWorkerModel = NonBlankString("m1"),
                     validationWorkerReasoningEffort = "low",
                 ),
             )

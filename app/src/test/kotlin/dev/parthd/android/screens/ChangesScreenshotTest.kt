@@ -20,6 +20,7 @@ import dev.parthd.android.chat.diff.lineDiff
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.PullRequestStatus
 import org.junit.Rule
 import org.junit.Test
@@ -56,8 +57,8 @@ private val sampleDiff = GitDiff(
     diff = sampleUnstaged,
     branch = "fix/login-race",
     baseBranch = "main",
-    defaultBranch = "main",
-    remoteUrl = "git@github.com:factory/app.git",
+    defaultBranch = NonBlankString("main"),
+    remoteUrl = NonBlankString("git@github.com:factory/app.git"),
     files = listOf(GitDiffFile("app/src/main/kotlin/Auth.kt", 3, 2, "modified"), GitDiffFile("docs/auth.md", 3, 0, "added")),
     totalAdditions = 6,
     totalDeletions = 2,

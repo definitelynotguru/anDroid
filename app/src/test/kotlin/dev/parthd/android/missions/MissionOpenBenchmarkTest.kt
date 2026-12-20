@@ -17,6 +17,7 @@ import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,13 +108,13 @@ class MissionOpenBenchmarkTest {
             val ids = (1..WORKERS).map { "w$it" }
             MissionSnapshot(
                 MissionState.Running,
-                title = "Checkout",
-                features = ids.map { MissionFeature("feature-$it", "Feature for $it", if (it == ids.last()) "in_progress" else "completed", milestone = "m1", workerSessionIds = listOf(it)) },
+                title = NonBlankString("Checkout"),
+                features = ids.map { MissionFeature("feature-$it", "Feature for $it", if (it == ids.last()) "in_progress" else "completed", milestone = NonBlankString("m1"), workerSessionIds = listOf(it)) },
                 progressLog = ids.dropLast(1).mapIndexed { n, id ->
                     if (n % 2 == 0) {
                         MissionProgressEntry.WorkerCompleted(T, id, "feature-$id", successState = "success", exitCode = 0)
                     } else {
-                        MissionProgressEntry.WorkerFailed(T, id, "s-$id", exitCode = 1, reason = "Killed by user")
+                        MissionProgressEntry.WorkerFailed(T, id, "s-$id", exitCode = 1, reason = NonBlankString("Killed by user"))
                     }
                 },
                 workerSessionIds = ids,

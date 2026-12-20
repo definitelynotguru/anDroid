@@ -75,7 +75,7 @@ data class CreateTerminalParams(
 )
 
 @Serializable
-data class CreateTerminalResult(val success: Boolean, val error: String? = null)
+data class CreateTerminalResult(val success: Boolean, val error: NullableNonBlankString = null)
 
 @Serializable
 data class WriteTerminalDataParams(val sessionId: String, val terminalId: String, val data: String)

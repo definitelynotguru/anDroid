@@ -118,6 +118,7 @@ import dev.parthd.protocol.PullRequestStatus
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.Workstream
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkstreamSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,8 +155,8 @@ class LayoutGauntletTest {
 
     private val longModel = ModelInfo(
         id = "claude-opus-4-5-extended",
-        displayName = "Claude Opus 4.5 Extended Thinking",
-        shortDisplayName = "Claude Opus 4.5 Extended Thinking",
+        displayName = NonBlankString("Claude Opus 4.5 Extended Thinking"),
+        shortDisplayName = NonBlankString("Claude Opus 4.5 Extended Thinking"),
         modelProvider = "anthropic",
         supportedReasoningEfforts = listOf("low", "medium", "high"),
         defaultReasoningEffort = "high",
@@ -285,12 +286,12 @@ class LayoutGauntletTest {
         val now = System.currentTimeMillis() / 1000
         val workstreams = CloudState.Loaded(
             listOf(
-                Workstream(SessionRef("w1", "Refactor Multi-Region Sync Orchestrator", droidStatus = "working"), listOf(SessionRef("a1", "Worker 1")), WorkstreamSettings(symbol = "terminal")),
-                Workstream(SessionRef("w2", "Audit Keystore Rotation Pipeline", droidStatus = "idle"), emptyList(), WorkstreamSettings()),
-                Workstream(SessionRef("w3", "Migrate Telemetry Storage Schema", droidStatus = "idle"), emptyList(), WorkstreamSettings()),
-                Workstream(SessionRef("w4", "Harden Relay Reconnect Backoff", droidStatus = "idle"), emptyList(), WorkstreamSettings()),
-                Workstream(SessionRef("w5", "Verify Offline Queue Recovery", droidStatus = "idle"), emptyList(), WorkstreamSettings()),
-                Workstream(SessionRef("w6", "Final Workstream Entry", droidStatus = "idle"), emptyList(), WorkstreamSettings()),
+                Workstream(SessionRef("w1", NonBlankString("Refactor Multi-Region Sync Orchestrator"), droidStatus = "working"), listOf(SessionRef("a1", NonBlankString("Worker 1"))), WorkstreamSettings(symbol = "terminal")),
+                Workstream(SessionRef("w2", NonBlankString("Audit Keystore Rotation Pipeline"), droidStatus = "idle"), emptyList(), WorkstreamSettings()),
+                Workstream(SessionRef("w3", NonBlankString("Migrate Telemetry Storage Schema"), droidStatus = "idle"), emptyList(), WorkstreamSettings()),
+                Workstream(SessionRef("w4", NonBlankString("Harden Relay Reconnect Backoff"), droidStatus = "idle"), emptyList(), WorkstreamSettings()),
+                Workstream(SessionRef("w5", NonBlankString("Verify Offline Queue Recovery"), droidStatus = "idle"), emptyList(), WorkstreamSettings()),
+                Workstream(SessionRef("w6", NonBlankString("Final Workstream Entry"), droidStatus = "idle"), emptyList(), WorkstreamSettings()),
             ),
         )
         val sessions = SessionsState.Loaded(
@@ -676,8 +677,8 @@ class LayoutGauntletTest {
             diff = longPatch,
             branch = "feature/multi-region-diff-viewer-restyle-verification",
             baseBranch = "main",
-            defaultBranch = "main",
-            remoteUrl = "git@github.com:factory/app.git",
+            defaultBranch = NonBlankString("main"),
+            remoteUrl = NonBlankString("git@github.com:factory/app.git"),
             files = listOf(GitDiffFile("app/src/main/kotlin/ResponsiveDiffLayout.kt", 22, 1, "modified")),
             totalAdditions = 22,
             totalDeletions = 1,

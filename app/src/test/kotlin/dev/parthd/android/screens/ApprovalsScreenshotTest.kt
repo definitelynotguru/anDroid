@@ -26,6 +26,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,15 +37,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-private val models = listOf(ModelInfo("claude-opus-5-5", "Claude Opus 5.5", "Opus 5.5", "anthropic", listOf("low", "medium", "high"), "high"))
+private val models = listOf(ModelInfo("claude-opus-5-5", NonBlankString("Claude Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", listOf("low", "medium", "high"), "high"))
 private val settings = SessionSettings("claude-opus-5-5", "high", interactionMode = "auto", autonomyLevel = "low")
 
 private fun input(vararg pairs: Pair<String, String>) = JsonObject(pairs.associate { (key, value) -> key to JsonPrimitive(value) })
 
 private val options = listOf(
-    PermissionOption("Yes, allow", "proceed_once"),
-    PermissionOption("Yes, and always allow low impact commands (file edits and read-only commands)", "proceed_always"),
-    PermissionOption("No, cancel", "cancel"),
+    PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+    PermissionOption(NonBlankString("Yes, and always allow low impact commands (file edits and read-only commands)"), NonBlankString("proceed_always")),
+    PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
 )
 
 private val execute = PermissionRequest(
@@ -62,7 +63,7 @@ private val execute = PermissionRequest(
                 ),
             ),
             "exec",
-            ConfirmationDetails("exec", impactLevel = "medium", riskLevelReason = "Pushes to a remote"),
+            ConfirmationDetails("exec", impactLevel = "medium", riskLevelReason = NonBlankString("Pushes to a remote")),
         ),
         ToolConfirmation(ToolUse("t2", "Edit", input("file_path" to "app/src/main/res/values/strings.xml")), "edit", ConfirmationDetails("edit", impactLevel = "low")),
     ),
@@ -76,10 +77,10 @@ private val shield = PermissionRequest(
         ToolConfirmation(
             ToolUse("t3", "Execute", input("command" to "git commit -am 'Add the API client'")),
             ToolConfirmation.DROID_SHIELD,
-            ConfirmationDetails(ToolConfirmation.DROID_SHIELD, command = "git commit", reason = "The staged diff adds what looks like an API key to local.properties."),
+            ConfirmationDetails(ToolConfirmation.DROID_SHIELD, command = NonBlankString("git commit"), reason = NonBlankString("The staged diff adds what looks like an API key to local.properties.")),
         ),
     ),
-    options = listOf(PermissionOption("Yes, commit anyway", "proceed_once"), PermissionOption("Report a false positive", "proceed_report_false_positive"), PermissionOption("No, cancel", "cancel")),
+    options = listOf(PermissionOption(NonBlankString("Yes, commit anyway"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("Report a false positive"), NonBlankString("proceed_report_false_positive")), PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel"))),
 )
 
 private val questions = AskUserRequest(
@@ -102,8 +103,8 @@ private val missionProposal = PermissionRequest(
             "propose_mission",
             ConfirmationDetails(
                 "propose_mission",
-                title = "Checkout redesign",
-                proposal = """
+                title = NonBlankString("Checkout redesign"),
+                proposal = NonBlankString("""
                     Rebuild checkout as a single page with saved addresses and retryable payments.
 
                     ### Milestone 1 · Core API
@@ -115,11 +116,11 @@ private val missionProposal = PermissionRequest(
                     - **Address autofill** from saved addresses
 
                     Each milestone ends with a scrutiny validator run.
-                """.trimIndent(),
+                """.trimIndent()),
             ),
         ),
     ),
-    options = listOf(PermissionOption("Yes, approve the mission", "proceed_once"), PermissionOption("Edit plan", "proceed_edit"), PermissionOption("No, keep planning", "cancel")),
+    options = listOf(PermissionOption(NonBlankString("Yes, approve the mission"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("Edit plan"), NonBlankString("proceed_edit")), PermissionOption(NonBlankString("No, keep planning"), NonBlankString("cancel"))),
 )
 
 @RunWith(RobolectricTestRunner::class)

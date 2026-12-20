@@ -54,9 +54,9 @@ class MissionDecodeTest {
         assertEquals(listOf("calendar-integration", "api"), event.features.map { it.id })
         val first = event.features.first()
         assertEquals("in_progress", first.status)
-        assertEquals("fullstack-worker", first.skillName)
+        assertEquals(NonBlankString("fullstack-worker"), first.skillName)
         assertEquals(listOf("walking-skeleton-shell"), first.preconditions)
-        assertEquals("calendar", first.milestone)
+        assertEquals(NonBlankString("calendar"), first.milestone)
         assertEquals("w-1", first.currentWorkerSessionId)
         assertNull(first.completedWorkerSessionId)
         assertEquals(emptyList<String>(), event.features.last().fulfills)
@@ -71,8 +71,8 @@ class MissionDecodeTest {
         assertEquals(MissionProgressEntry.MissionAccepted("2026-06-02T09:39:48.089Z", "F1 Race Strategy AI Advisor"), log[0])
         assertEquals(MissionProgressEntry.MissionPaused("t1", "feature_retry_limit_exceeded"), log[1])
         assertEquals(MissionProgressEntry.MissionResumed("t2", "w-1"), log[2])
-        assertEquals(MissionProgressEntry.MissionRunStarted("t3", "9 features across 7 milestones."), log[3])
-        assertEquals(MissionProgressEntry.WorkerStarted("t4", "w-1", "worker_2138a031", "calendar-integration", "glm-5", null), log[4])
+        assertEquals(MissionProgressEntry.MissionRunStarted("t3", NonBlankString("9 features across 7 milestones.")), log[3])
+        assertEquals(MissionProgressEntry.WorkerStarted("t4", "w-1", "worker_2138a031", "calendar-integration", NonBlankString("glm-5"), null), log[4])
         assertEquals(MissionProgressEntry.WorkerSelectedFeature("t5", "w-1", "calendar-integration"), log[5])
         val completed = log[6] as MissionProgressEntry.WorkerCompleted
         assertEquals("success", completed.successState)
@@ -86,7 +86,7 @@ class MissionDecodeTest {
         assertEquals("non_blocking", handoff.discoveredIssues.single().severity)
         assertEquals(true, handoff.skillFeedback?.followedProcedure)
         assertEquals(
-            MissionProgressEntry.WorkerFailed("t7", null, "worker_df667ac1", null, "Spawn error: RPC Error", null),
+            MissionProgressEntry.WorkerFailed("t7", null, "worker_df667ac1", null, NonBlankString("Spawn error: RPC Error"), null),
             log[7],
         )
         assertEquals(MissionProgressEntry.WorkerPaused("t8", "w-2", null), log[8])
@@ -164,7 +164,16 @@ class MissionDecodeTest {
         )
 
         assertEquals(
-            MissionSummary(MissionState.Running, "F1 Advisor", "/home/p/f1", "2026-06-02T09:39:48.089Z", null, 2160000, 3, 9),
+            MissionSummary(
+                MissionState.Running,
+                NonBlankString("F1 Advisor"),
+                NonBlankString("/home/p/f1"),
+                "2026-06-02T09:39:48.089Z",
+                null,
+                2160000,
+                3,
+                9,
+            ),
             result.sessions[0].mission,
         )
         assertNull(result.sessions[1].mission)
@@ -174,7 +183,7 @@ class MissionDecodeTest {
     fun malformedMissionSummaryDropsOnlyTheMission() {
         val row = decode(AvailableSession.serializer(), """{"sessionId":"orch-1","updatedAt":1,"title":"Kept","mission":{"title":"no state"}}""")
 
-        assertEquals("Kept", row.title)
+        assertEquals(NonBlankString("Kept"), row.title)
         assertNull(row.mission)
     }
 
@@ -201,7 +210,7 @@ class MissionDecodeTest {
         val mission = result.mission!!
 
         assertEquals(MissionState.Paused, mission.state)
-        assertEquals("F1 Advisor", mission.title)
+        assertEquals(NonBlankString("F1 Advisor"), mission.title)
         assertEquals("calendar-integration", mission.features.single().id)
         assertEquals(MissionProgressEntry.MissionPaused("t1"), mission.progressLog.last())
         assertEquals(listOf("w-1", "w-2"), mission.workerSessionIds)
@@ -231,8 +240,8 @@ class MissionDecodeTest {
                 "details":{"type":"start_mission_run","runningMissionCount":2,"runningMissionSessionIds":["a","b"]}}""",
         )
 
-        assertEquals("# Plan\n\n- calendar", propose.details?.proposal)
-        assertEquals("F1 Advisor", propose.details?.title)
+        assertEquals(NonBlankString("# Plan\n\n- calendar"), propose.details?.proposal)
+        assertEquals(NonBlankString("F1 Advisor"), propose.details?.title)
         assertEquals(2, start.details?.runningMissionCount)
         assertEquals(listOf("a", "b"), start.details?.runningMissionSessionIds)
     }
@@ -282,7 +291,7 @@ class MissionDecodeTest {
 
     @Test
     fun settingsParamsCarryMissionSettingsOnlyWhenSet() {
-        val settings = MissionSettings(workerModel = "glm-5", workerReasoningEffort = "high", skipScrutiny = true)
+        val settings = MissionSettings(workerModel = NonBlankString("glm-5"), workerReasoningEffort = "high", skipScrutiny = true)
         val init = InitializeSessionParams(cwd = "/home/p/f1", token = "<token>", interactionMode = "mission", missionSettings = settings)
         val update = UpdateSessionSettingsParams(sessionId = "orch-1", interactionMode = "mission", missionSettings = settings)
 
@@ -310,9 +319,9 @@ class MissionDecodeTest {
         )
 
         val recorded = MissionSettings(
-            workerModel = "custom:DeepSeek-V4-Flash---OpenCode-Go-5",
+            workerModel = NonBlankString("custom:DeepSeek-V4-Flash---OpenCode-Go-5"),
             workerReasoningEffort = "max",
-            validationWorkerModel = "custom:GLM-5.3-Flash-[GMI-Cloud]-0",
+            validationWorkerModel = NonBlankString("custom:GLM-5.3-Flash-[GMI-Cloud]-0"),
             validationWorkerReasoningEffort = "high",
             skipScrutiny = true,
             skipUserTesting = true,
@@ -350,11 +359,11 @@ class MissionDecodeTest {
             json.encodeToString(DaemonMethods.ValidateWorkingDirectory.params, WorkingDirectoryParams("/home/p/f1")),
         )
         assertEquals(
-            WorkingDirectoryCheck(isValid = false, error = "Directory not found"),
+            WorkingDirectoryCheck(isValid = false, error = NonBlankString("Directory not found")),
             decode(DaemonMethods.ValidateWorkingDirectory.result, """{"isValid":false,"error":"Directory not found"}"""),
         )
         assertEquals(
-            WorkingDirectoryCheck(isValid = true, resolvedPath = "/home/p/f1"),
+            WorkingDirectoryCheck(isValid = true, resolvedPath = NonBlankString("/home/p/f1")),
             decode(DaemonMethods.ValidateWorkingDirectory.result, """{"isValid":true,"resolvedPath":"/home/p/f1"}"""),
         )
     }

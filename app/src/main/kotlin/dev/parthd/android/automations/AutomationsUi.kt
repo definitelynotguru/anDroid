@@ -76,8 +76,8 @@ internal fun AutomationLists.itemsFor(tab: AutomationsTab): List<AutomationItem>
 internal fun AutomationLists.countFor(tab: AutomationsTab): Int = itemsFor(tab).size
 
 internal fun AutomationItem.runsOnLabel(cloudLabel: String, computerLabel: String): String = when (this) {
-    is AutomationItem.Managed -> automation.computerName?.trim()?.takeIf { it.isNotEmpty() }
-        ?: automation.computerId?.trim()?.takeIf { it.isNotEmpty() }?.let { computerLabel }
+    is AutomationItem.Managed -> automation.computerName?.value?.trim()
+        ?: automation.computerId?.let { computerLabel }
         ?: cloudLabel
     is AutomationItem.Workflow -> workflow.repoFullName.trim().ifEmpty { cloudLabel }
 }
@@ -96,23 +96,23 @@ internal fun AutomationItem.matches(
     val fields = when (this) {
         is AutomationItem.Managed -> listOfNotNull(
             automation.name,
-            automation.description,
+            automation.description?.value,
             automation.triggerType,
             triggerSearchKeyword(triggerFilter),
-            automation.schedule,
-            automation.schedule?.let(::formatSchedule),
+            automation.schedule?.value,
+            automation.schedule?.value?.let(::formatSchedule),
             runsOnLabel(cloudLabel, computerLabel),
-            automation.model,
+            automation.model?.value,
         )
         is AutomationItem.Workflow -> listOfNotNull(
             workflow.workflowName,
             workflow.repoFullName,
             workflow.filePath,
             "github",
-            workflow.scheduleCron,
-            workflow.scheduleCron?.let(::formatSchedule),
-            workflow.authoredBy?.name,
-            workflow.authoredBy?.login,
+            workflow.scheduleCron?.value,
+            workflow.scheduleCron?.value?.let(::formatSchedule),
+            workflow.authoredBy?.name?.value,
+            workflow.authoredBy?.login?.value,
         ) + workflow.triggerEvents + workflow.triggerEvents.map(::formatEventName)
     }
     return fields.any { it.contains(q, ignoreCase = true) }

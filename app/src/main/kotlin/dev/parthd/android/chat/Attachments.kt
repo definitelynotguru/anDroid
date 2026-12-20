@@ -9,6 +9,8 @@ import androidx.exifinterface.media.ExifInterface
 import dev.parthd.android.R
 import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ImageSource
+import dev.parthd.protocol.codePointSafeEnd
+import dev.parthd.protocol.codePointSafeStart
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -242,7 +244,7 @@ fun skippedText(resources: Resources, skipped: Skipped): String {
 }
 
 /** Keeps the start and the extension of a long name. */
-private fun shortName(name: String): String = if (name.length <= 24) name else name.take(14) + "…" + name.takeLast(9)
+private fun shortName(name: String): String = if (name.length <= 24) name else name.substring(0, name.codePointSafeEnd(14)) + "…" + name.substring(name.codePointSafeStart(name.length - 9))
 
 internal fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 

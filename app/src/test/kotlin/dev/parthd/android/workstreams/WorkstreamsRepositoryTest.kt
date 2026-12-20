@@ -238,7 +238,7 @@ class WorkstreamsRepositoryTest {
     private fun AuthController.who() = (state.value as? AuthState.SignedIn)?.credential?.bearer ?: "nobody"
 
     private fun WorkstreamsRepository.settledList() =
-        (value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
+        (value as CloudState.Loaded).value.map { it.title?.value to it.agents.map { agent -> agent.id } }
 
     private suspend fun WorkstreamsRepository.loaded(): List<Workstream> =
         (withTimeout(5.seconds) { state.first { it is CloudState.Loaded } } as CloudState.Loaded).value
@@ -258,7 +258,7 @@ class WorkstreamsRepositoryTest {
         val hide = repo.show()
         val found = repo.loaded()
 
-        assertEquals(listOf("Alpha" to listOf("a1")), found.map { it.title to it.agents.map { agent -> agent.id } })
+        assertEquals(listOf("Alpha" to listOf("a1")), found.map { it.title?.value to it.agents.map { agent -> agent.id } })
         assertEquals(2, server.requestCount)
         hide()
     }
@@ -273,13 +273,13 @@ class WorkstreamsRepositoryTest {
 
         failing.set(false)
         repo.refresh()
-        assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+        assertEquals(listOf("Alpha"), repo.loaded().map { it.title?.value })
 
         failing.set(true)
         repo.refresh()
         withTimeout(5.seconds) { repo.refreshing.first { !it } }
         assertEquals(3, server.requestCount)
-        assertEquals(listOf("Alpha"), (repo.value as CloudState.Loaded).value.map { it.title })
+        assertEquals(listOf("Alpha"), (repo.value as CloudState.Loaded).value.map { it.title?.value })
     }
 
     @Test
@@ -323,7 +323,7 @@ class WorkstreamsRepositoryTest {
         val repo = repo()
         repo.show()
 
-        assertEquals(listOf("Alpha" to listOf("a1")), repo.loaded().map { it.title to it.agents.map { agent -> agent.id } })
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.loaded().map { it.title?.value to it.agents.map { agent -> agent.id } })
         assertEquals(22, server.requestCount)
     }
 
@@ -343,7 +343,7 @@ class WorkstreamsRepositoryTest {
         auth.signInWithApiKey("old")
 
         val next = checkNotNull(active)
-        assertEquals(listOf("Alpha"), next.loaded().map { it.title })
+        assertEquals(listOf("Alpha"), next.loaded().map { it.title?.value })
         assertEquals(2, server.requestCount)
     }
 
@@ -697,7 +697,7 @@ class WorkstreamsRepositoryTest {
         val nextSession = checkNotNull(sessions.current.value)
         nextSession.workstreams.show()
         val loaded = nextSession.workstreams.loaded()
-        assertEquals(listOf("Lantern" to listOf("a1")), loaded.map { it.title to it.agents.map { a -> a.id } })
+        assertEquals(listOf("Lantern" to listOf("a1")), loaded.map { it.title?.value to it.agents.map { a -> a.id } })
         assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks.toList())
         nextSession.close(purgeStorage = false)
 
@@ -775,7 +775,7 @@ class WorkstreamsRepositoryTest {
             expiryAuth.signInWithApiKey("new")
             val afterExpiry = checkNotNull(expirySessions.current.value)
             afterExpiry.workstreams.show()
-            assertEquals(listOf("Lantern" to listOf("a1")), afterExpiry.workstreams.loaded().map { it.title to it.agents.map { a -> a.id } })
+            assertEquals(listOf("Lantern" to listOf("a1")), afterExpiry.workstreams.loaded().map { it.title?.value to it.agents.map { a -> a.id } })
             assertEquals(listOf("first Bearer $oldToken", "first Bearer new", "after2 Bearer new"), asks.filterNot { it.startsWith("first null") })
             afterExpiry.close(purgeStorage = false)
         } finally {
@@ -834,12 +834,12 @@ class WorkstreamsRepositoryTest {
             assertTrue("AccountSession must record the isolated teardown failure", "account session close failed" in debug.messages(Category.Auth))
             assertTrue(
                 "old account answer must never publish",
-                seen.none { state -> state is CloudState.Loaded && state.value.any { it.title == "Harbor" } },
+                seen.none { state -> state is CloudState.Loaded && state.value.any { it.title?.value == "Harbor" } },
             )
             auth.signInWithApiKey("new")
             val nextSession = checkNotNull(sessions.current.value)
             nextSession.workstreams.show()
-            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title })
+            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title?.value })
             assertEquals(listOf("first Bearer old", "first Bearer new"), asks.toList())
             nextSession.close(purgeStorage = false)
         } finally {
@@ -904,13 +904,13 @@ class WorkstreamsRepositoryTest {
             assertTrue("expiry must isolate chats teardown failure", "account session close failed" in expiryDebug.messages(Category.Auth))
             assertTrue(
                 "expired account answer must never publish",
-                expirySeen.none { state -> state is CloudState.Loaded && state.value.any { it.title == "Harbor" } },
+                expirySeen.none { state -> state is CloudState.Loaded && state.value.any { it.title?.value == "Harbor" } },
             )
             expiryArmed.set(false)
             expiryAuth.signInWithApiKey("new")
             val nextSession = checkNotNull(expirySessions.current.value)
             nextSession.workstreams.show()
-            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title })
+            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title?.value })
             assertEquals(listOf("first Bearer $oldToken", "first Bearer new"), asks.filterNot { it.startsWith("first null") })
             nextSession.close(purgeStorage = false)
         } finally {
@@ -1299,7 +1299,7 @@ class WorkstreamsRepositoryTest {
         auth.signInWithApiKey("old")
 
         try {
-            assertEquals(listOf("Alpha"), checkNotNull(active).loaded().map { it.title })
+            assertEquals(listOf("Alpha"), checkNotNull(active).loaded().map { it.title?.value })
         } finally {
             held.countDown()
         }

@@ -7,9 +7,12 @@ import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.MissionSummary
 import dev.parthd.protocol.SessionTag
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,15 +27,15 @@ class MissionsTest {
                 sessionId = "o1",
                 createdAt = 1_700_000_000,
                 updatedAt = 1_700_000_500,
-                title = "Session title",
-                cwd = "/elsewhere",
+                title = NonBlankString("Session title"),
+                cwd = NonBlankString("/elsewhere"),
                 tags = listOf(tag(ROLE_ORCHESTRATOR)),
-                mission = MissionSummary(MissionState.Running, title = "Checkout redesign", workingDirectory = "/work/shop/", completedFeatures = 3, totalFeatures = 8, elapsedMs = 60_000),
+                mission = MissionSummary(MissionState.Running, title = NonBlankString("Checkout redesign"), workingDirectory = NonBlankString("/work/shop/"), completedFeatures = 3, totalFeatures = 8, elapsedMs = 60_000),
             ),
             AvailableSession(sessionId = "w1", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
             AvailableSession(sessionId = "gone", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", mission = MissionSummary(MissionState.Completed)),
-            AvailableSession(sessionId = "plain", updatedAt = 1, title = "Not a mission"),
-            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = "/work/api", tags = listOf(tag(ROLE_ORCHESTRATOR))),
+            AvailableSession(sessionId = "plain", updatedAt = 1, title = NonBlankString("Not a mission")),
+            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = NonBlankString("/work/api"), tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
@@ -49,27 +52,28 @@ class MissionsTest {
     fun anyWorkerTagOrArchiveDropsARowAndBlankTitlesAndMissingTimesFallBack() {
         val sessions = listOf(
             AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR), tag(ROLE_WORKER))),
-            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER)), mission = MissionSummary(MissionState.Running, title = "Worker")),
+            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER)), mission = MissionSummary(MissionState.Running, title = NonBlankString("Worker"))),
             AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(ROLE_ORCHESTRATOR))),
-            AvailableSession(
-                sessionId = "blank",
-                updatedAt = 1_700_000_500,
-                title = "Session title",
-                mission = MissionSummary(MissionState.Running, title = "  ", createdAt = "2023-11-14T22:13:20Z"),
+            FrameCodec.json.decodeFromString(
+                AvailableSession.serializer(),
+                """{"sessionId":"blank","updatedAt":1700000500,"title":"Session title","mission":{"state":"running","title":"  ","createdAt":"2023-11-14T22:13:20Z"}}""",
             ),
-            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(ROLE_ORCHESTRATOR))),
+            FrameCodec.json.decodeFromString(
+                AvailableSession.serializer(),
+                """{"sessionId":"untimed","updatedAt":1700000400,"title":" ","tags":[{"name":"$MISSION_TAG","metadata":{"role":"$ROLE_ORCHESTRATOR","missionId":"m"}}]}""",
+            ),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
 
         assertEquals(listOf("blank", "untimed"), rows.map { it.sessionId })
-        assertEquals(listOf("Mission", "Mission"), rows.map { it.title })
+        assertEquals(listOf("Session title", "Mission"), rows.map { it.title })
         assertEquals(listOf(1_700_000_000L, 1_700_000_400L), rows.map { it.createdAt })
     }
 
     @Test
     fun anOrchestratorIsKnownByItsTypeItsTagOrALegacyTagAndOtherSessionsStayOut() {
-        val listed = MissionSummary(MissionState.Running, title = "Listed")
+        val listed = MissionSummary(MissionState.Running, title = NonBlankString("Listed"))
         val sessions = listOf(
             AvailableSession(sessionId = "by-type", updatedAt = 6, decompSessionType = "orchestrator"),
             AvailableSession(sessionId = "by-tag", updatedAt = 5, tags = listOf(tag(ROLE_ORCHESTRATOR))),
@@ -82,9 +86,9 @@ class MissionsTest {
             AvailableSession(
                 sessionId = "chat",
                 updatedAt = 1,
-                title = "user?chat.Responding to user greeting message.",
+                title = NonBlankString("user?chat.Responding to user greeting message."),
                 tags = listOf(SessionTag("btw-fork")),
-                mission = MissionSummary(MissionState.Running, title = "user?chat.Responding to user greeting message."),
+                mission = MissionSummary(MissionState.Running, title = NonBlankString("user?chat.Responding to user greeting message.")),
             ),
         )
         assertEquals(listOf("by-type", "by-tag", "legacy", "untagged"), missionRows("box", "Workstation", sessions).map { it.sessionId })
@@ -95,7 +99,7 @@ class MissionsTest {
         val row = missionRows(
             "box",
             "Workstation",
-            listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)), mission = MissionSummary(MissionState.Running, title = "Lunex VM - 8-bit Virtual CPU &amp; Assembly Emulator"))),
+            listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)), mission = MissionSummary(MissionState.Running, title = NonBlankString("Lunex VM - 8-bit Virtual CPU &amp; Assembly Emulator")))),
         ).single()
         assertEquals("Lunex VM - 8-bit Virtual CPU & Assembly Emulator", row.title)
         assertEquals("<a href=\"x\">Tom's</a> & co", decodeEntities("&lt;a href=&quot;x&quot;&gt;Tom&#39;s&lt;/a&gt; &amp; co"))
@@ -120,7 +124,7 @@ class MissionsTest {
     }
 
     private fun feature(id: String, status: String, milestone: String? = null, skill: String? = null, workers: List<String> = emptyList()) =
-        MissionFeature(id = id, status = status, milestone = milestone, skillName = skill, workerSessionIds = workers)
+        MissionFeature(id = id, status = status, milestone = NonBlankString.of(milestone), skillName = NonBlankString.of(skill), workerSessionIds = workers)
 
     @Test
     fun featuresGroupByMilestoneFinishedFirstThenStartedThenPending() {
@@ -219,12 +223,12 @@ class MissionsTest {
             workerStates = mapOf("ok" to ended, "crashed" to ended, "broke-later" to ended, "exit-only" to WorkerState(t, exitCode = 137), "exit-zero" to ended),
             progressLog = listOf(
                 MissionProgressEntry.WorkerCompleted(t, "ok", "a", successState = "success", exitCode = 0),
-                MissionProgressEntry.WorkerFailed(t, "crashed", "s", reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerFailed(t, "crashed", "s", reason = NonBlankString("Worker process exited unexpectedly")),
                 MissionProgressEntry.WorkerCompleted(t, "partial", "a", successState = "partial", exitCode = 0),
                 MissionProgressEntry.WorkerCompleted(t, "broke", "a", successState = "failure", exitCode = 1),
                 MissionProgressEntry.WorkerCompleted(t, "broke-later", "a", successState = "success", exitCode = 0),
-                MissionProgressEntry.WorkerFailed(t, "broke-later", "s", exitCode = 2, reason = " ", failureReason = "worker_exited_without_handoff"),
-                MissionProgressEntry.WorkerFailed(t, "credits", "s", reason = "", failureReason = "unrecoverable_usage_402"),
+                MissionProgressEntry.WorkerFailed(t, "broke-later", "s", exitCode = 2, reason = null, failureReason = "worker_exited_without_handoff"),
+                MissionProgressEntry.WorkerFailed(t, "credits", "s", reason = null, failureReason = "unrecoverable_usage_402"),
             ),
         )
         assertEquals(
@@ -243,18 +247,28 @@ class MissionsTest {
     }
 
     @Test
+    fun aBlankWorkerFailedReasonFromWireIsAbsent() {
+        val entry = FrameCodec.json.decodeFromString(
+            MissionProgressEntry.serializer(),
+            """{"timestamp":"t","type":"worker_failed","workerSessionId":"w1","spawnId":"s","exitCode":2,"reason":"   "}""",
+        ) as MissionProgressEntry.WorkerFailed
+        assertNull(entry.reason)
+        assertNull((workerStatus(MissionSnapshot(MissionState.Running, progressLog = listOf(entry)), "w1") as WorkerStatus.Failed).reason)
+    }
+
+    @Test
     fun logLinesFollowDesktopsTemplates() {
         val t = "2025-06-01T10:00:00Z"
         val lines = listOf(
             MissionProgressEntry.MissionAccepted(t, "Checkout"),
             MissionProgressEntry.MissionRunStarted(t),
-            MissionProgressEntry.MissionRunStarted(t, "Starting with the API"),
+            MissionProgressEntry.MissionRunStarted(t, NonBlankString("Starting with the API")),
             MissionProgressEntry.WorkerStarted(t, "w2", "s2", featureId = "cart-api"),
-            MissionProgressEntry.WorkerStarted(t, "w2", "s3", featureId = "cart-api", modelId = "m-small", substitutedFromModelId = "m-big"),
+            MissionProgressEntry.WorkerStarted(t, "w2", "s3", featureId = "cart-api", modelId = NonBlankString("m-small"), substitutedFromModelId = NonBlankString("m-big")),
             MissionProgressEntry.WorkerSelectedFeature(t, "w1", "checkout-form"),
             MissionProgressEntry.WorkerCompleted(t, "w1", "checkout-form", successState = "success", exitCode = 0),
-            MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 1, reason = "Exited without a handoff"),
-            MissionProgressEntry.WorkerFailed(t, null, "s9", reason = "Out of credits"),
+            MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 1, reason = NonBlankString("Exited without a handoff")),
+            MissionProgressEntry.WorkerFailed(t, null, "s9", reason = NonBlankString("Out of credits")),
             MissionProgressEntry.WorkerPaused(t, "w2"),
             MissionProgressEntry.WorkerStarted(t, "v1", "s4", featureId = "scrutiny-core"),
             MissionProgressEntry.MilestoneValidationTriggered(t, "core-api", "scrutiny-core"),

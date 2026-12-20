@@ -13,6 +13,7 @@ import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionListFilter
+import dev.parthd.protocol.WireCursor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -202,7 +203,7 @@ class MissionsRepository(
      */
     private suspend fun listMissions(stretch: ReadyStretch): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
-        var cursor: Long? = null
+        var cursor: WireCursor? = null
         while (true) {
             val page = stretch.call(
                 DaemonMethods.ListAvailableSessions,

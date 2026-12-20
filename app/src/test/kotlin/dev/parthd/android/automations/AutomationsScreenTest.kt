@@ -44,6 +44,7 @@ import dev.parthd.protocol.Automation
 import dev.parthd.protocol.CiJob
 import dev.parthd.protocol.CiWorkflow
 import dev.parthd.protocol.GithubAuthor
+import dev.parthd.protocol.NonBlankString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,22 +75,22 @@ class AutomationsScreenTest {
             Automation(
                 id = "a1",
                 name = "Nightly gate on main",
-                description = "Checks every module nightly",
+                description = NonBlankString("Checks every module nightly"),
                 prompt = "Run the full test suite on main and summarize failures.",
                 triggerType = "schedule",
-                schedule = "0 2 * * *",
+                schedule = NonBlankString("0 2 * * *"),
                 status = "active",
                 privacyLevel = "private",
-                model = "claude-sonnet-4-5",
+                model = NonBlankString("claude-sonnet-4-5"),
                 reasoningEffort = "high",
-                computerName = "build-runner",
+                computerName = NonBlankString("build-runner"),
                 runCount = 42,
                 lastRunStatus = "success",
             ),
             Automation(
                 id = "a2",
                 name = "Triage new GitHub issues",
-                description = "issue opened",
+                description = NonBlankString("issue opened"),
                 triggerType = "ci",
                 status = "paused",
                 privacyLevel = "private",
@@ -97,7 +98,7 @@ class AutomationsScreenTest {
             Automation(
                 id = "a3",
                 name = "Org digest",
-                description = "Weekly engineering summary",
+                description = NonBlankString("Weekly engineering summary"),
                 triggerType = "slack",
                 status = "active",
                 privacyLevel = "organization",
@@ -110,8 +111,8 @@ class AutomationsScreenTest {
                 filePath = ".github/workflows/droid-review.yml",
                 workflowName = "Droid Review",
                 triggerEvents = listOf("pull_request_target"),
-                githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
-                authoredBy = GithubAuthor(login = "example-author", name = "Example Author"),
+                githubUrl = NonBlankString("https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml"),
+                authoredBy = GithubAuthor(login = NonBlankString("example-author"), name = NonBlankString("Example Author")),
                 userPermission = "write",
             ),
         ),
@@ -122,7 +123,7 @@ class AutomationsScreenTest {
                 filePath = ".github/workflows/droid-review.yml",
                 action = "update",
                 status = "ready",
-                prUrl = "https://github.com/example-org/example-repo/pull/7",
+                prUrl = NonBlankString("https://github.com/example-org/example-repo/pull/7"),
                 updatedAt = 1_700_000_000_000L,
             ),
         ),
@@ -274,13 +275,13 @@ class AutomationsScreenTest {
                     repoFullName = "example-org/example-repo",
                     filePath = ".github/workflows/ci.yml",
                     workflowName = "Hostile links",
-                    githubUrl = "javascript:alert(1)",
+                    githubUrl = NonBlankString("javascript:alert(1)"),
                 ),
                 CiWorkflow(
                     repoFullName = "example-org/example-repo",
                     filePath = ".github/workflows/spoof.yml",
                     workflowName = "Spoofed host",
-                    githubUrl = "https://github.com@evil.example/example-org/example-repo/blob/main/.github/workflows/spoof.yml",
+                    githubUrl = NonBlankString("https://github.com@evil.example/example-org/example-repo/blob/main/.github/workflows/spoof.yml"),
                 ),
             ),
             ciJobs = listOf(
@@ -290,7 +291,7 @@ class AutomationsScreenTest {
                     filePath = ".github/workflows/ci.yml",
                     action = "update",
                     status = "ready",
-                    prUrl = "http://example.com/pull/1",
+                    prUrl = NonBlankString("http://example.com/pull/1"),
                 ),
             ),
             githubConnected = true,
@@ -470,7 +471,7 @@ class AutomationsScreenTest {
                     triggerType = "schedule",
                     status = "active",
                     privacyLevel = "private",
-                    computerId = "comp-99",
+                    computerId = NonBlankString("comp-99"),
                     computerName = null,
                 ),
             ),

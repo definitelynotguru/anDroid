@@ -7,6 +7,7 @@ import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionTag
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -123,8 +124,8 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
     }
     .map { session ->
         val mission = session.mission
-        val cwd = mission?.workingDirectory ?: session.cwd
-        val title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() }
+        val cwd = (mission?.workingDirectory ?: session.cwd)?.value
+        val title = (mission?.title ?: session.title)?.value?.let(::decodeEntities)?.takeIf { it.isNotBlank() }
         MissionRow(
             sessionId = session.sessionId,
             machineId = machineId,
@@ -233,7 +234,7 @@ fun formatElapsed(ms: Long): String {
 
 private val VALIDATOR_SKILLS = setOf("scrutiny-validator", "user-testing-validator")
 
-fun isValidator(feature: MissionFeature?) = feature?.skillName in VALIDATOR_SKILLS
+fun isValidator(feature: MissionFeature?) = feature?.skillName?.value in VALIDATOR_SKILLS
 
 /** Desktop's label for an id: dashes become spaces and the first letter is capitalized. */
 fun featureLabel(id: String): String = id.replace('-', ' ').replaceFirstChar { it.uppercaseChar() }
@@ -260,7 +261,7 @@ fun groupFeatures(features: List<MissionFeature>): List<MilestoneGroup> {
     val firstIndex = mutableMapOf<String, Int>()
     val firstWorkIndex = mutableMapOf<String, Int>()
     features.forEachIndexed { index, feature ->
-        val key = feature.milestone?.takeIf { it.isNotBlank() } ?: UNASSIGNED
+        val key = feature.milestone?.value ?: UNASSIGNED
         groups.getOrPut(key) { mutableListOf() } += feature
         firstIndex.putIfAbsent(key, index)
         if (!isValidator(feature)) firstWorkIndex.putIfAbsent(key, index)
@@ -319,7 +320,7 @@ internal fun workerStatus(mission: MissionSnapshot, workerSessionId: String): Wo
     }
     return when (last) {
         is MissionProgressEntry.WorkerFailed ->
-            WorkerStatus.Failed(last.exitCode ?: state?.exitCode, last.reason.trim().ifEmpty { null }, last.failureReason)
+            WorkerStatus.Failed(last.exitCode ?: state?.exitCode, last.reason?.value?.trim(), last.failureReason)
         is MissionProgressEntry.WorkerCompleted ->
             if (last.successState == "success") WorkerStatus.Done else WorkerStatus.Failed(last.exitCode)
         else -> when {
@@ -352,8 +353,8 @@ fun modelPick(role: MissionRole, current: MissionSettings, model: ModelInfo): Mi
     val keep = model.supportedReasoningEfforts.isEmpty() || effort in model.supportedReasoningEfforts
     val next = if (keep) null else model.defaultReasoningEffort
     return when (role) {
-        MissionRole.Worker -> MissionSettings(workerModel = model.id, workerReasoningEffort = next)
-        MissionRole.Validator -> MissionSettings(validationWorkerModel = model.id, validationWorkerReasoningEffort = next)
+        MissionRole.Worker -> MissionSettings(workerModel = NonBlankString.of(model.id), workerReasoningEffort = next)
+        MissionRole.Validator -> MissionSettings(validationWorkerModel = NonBlankString.of(model.id), validationWorkerReasoningEffort = next)
     }
 }
 
@@ -391,7 +392,7 @@ fun logLine(entry: MissionProgressEntry, mission: MissionSnapshot, orchestratorI
         is MissionProgressEntry.MissionAccepted -> "Mission accepted"
         is MissionProgressEntry.MissionPaused -> "Mission paused"
         is MissionProgressEntry.MissionResumed -> "Mission resumed"
-        is MissionProgressEntry.MissionRunStarted -> entry.message?.takeIf { it.isNotBlank() }?.let { "Run started · $it" } ?: "Run started"
+        is MissionProgressEntry.MissionRunStarted -> entry.message?.value?.let { "Run started · $it" } ?: "Run started"
         is MissionProgressEntry.HandoffItemsDismissed -> "Handoff items dismissed"
         is MissionProgressEntry.MilestoneValidationTriggered -> "Validator started ${milestoneTitle(entry.milestone)}"
         is MissionProgressEntry.WorkerStarted -> {
@@ -411,7 +412,7 @@ fun logLine(entry: MissionProgressEntry, mission: MissionSnapshot, orchestratorI
         is MissionProgressEntry.WorkerFailed -> {
             val who = role(entry.workerSessionId, feature(null, entry.workerSessionId))
             val what = target(null, entry.workerSessionId)
-            val reason = entry.reason.trim().takeIf { it.isNotEmpty() }
+            val reason = entry.reason?.value?.trim()
             buildString {
                 append("$who failed")
                 what?.let { append(" $it") }

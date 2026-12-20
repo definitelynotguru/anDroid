@@ -14,8 +14,8 @@ data class GetGitDiffParams(
 data class GetGitDiffResult(
     val success: Boolean,
     val data: GitDiff? = null,
-    val unavailableReason: String? = null,
-    val unavailableMessage: String? = null,
+    val unavailableReason: NullableNonBlankString = null,
+    val unavailableMessage: NullableNonBlankString = null,
 )
 
 @Serializable
@@ -26,7 +26,7 @@ data class GitDiff(
     val files: List<GitDiffFile> = emptyList(),
     val totalAdditions: Int = 0,
     val totalDeletions: Int = 0,
-    val remoteUrl: String? = null,
+    val remoteUrl: NullableNonBlankString = null,
     val commits: List<GitCommit> = emptyList(),
     val committedDiff: String = "",
     val committedFiles: List<GitDiffFile> = emptyList(),
@@ -42,7 +42,7 @@ data class GitDiff(
     val unstagedTotalDeletions: Int = 0,
     val pushableCommitCount: Int? = null,
     val isDetachedHead: Boolean? = null,
-    val defaultBranch: String? = null,
+    val defaultBranch: NullableNonBlankString = null,
     val pullRequestStatus: PullRequestStatus? = null,
     /** `github` or `gitlab`, for remotes on hosts other than github.com and gitlab.com. */
     val pullRequestProvider: String? = null,
@@ -69,8 +69,8 @@ data class GitBranches(
     val isGitRepository: Boolean,
     val branches: List<String> = emptyList(),
     val originBranches: List<String> = emptyList(),
-    val currentBranch: String? = null,
-    val defaultBranch: String? = null,
+    val currentBranch: NullableNonBlankString = null,
+    val defaultBranch: NullableNonBlankString = null,
     val checkedOutBranches: List<CheckedOutBranch> = emptyList(),
 )
 
@@ -135,19 +135,19 @@ data class ResolvePullRequestStatusesResult(val statuses: List<PullRequestStatus
 @Serializable
 data class PullRequestStatusResult(
     val subject: PullRequestSubject,
-    val branch: String? = null,
+    val branch: NullableNonBlankString = null,
     val status: PullRequestStatus? = null,
-    val resolvedAt: Long,
-    val staleAfterMs: Long,
+    val resolvedAt: WireTimestamp,
+    val staleAfterMs: WireTimestamp,
     val provider: String? = null,
-    val remoteUrl: String? = null,
+    val remoteUrl: NullableNonBlankString = null,
 )
 
 @Serializable
 data class PullRequestStatus(
     /** `open`, `none`, or `unavailable`. */
     val state: String,
-    val url: String? = null,
-    val title: String? = null,
-    val reason: String? = null,
+    val url: NullableNonBlankString = null,
+    val title: NullableNonBlankString = null,
+    val reason: NullableNonBlankString = null,
 )

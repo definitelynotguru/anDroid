@@ -59,12 +59,12 @@ internal fun slashCommands(custom: List<CustomCommand>, skills: List<SkillInfo>)
     val commands = custom.filter { taken.add(it.name.lowercase()) }.map { SlashCommand(it.name, CommandSource.Custom, commandDescription(it)) }
     val runnable = skills
         .filter { it.enabled != false && it.userInvocable != false && taken.add(it.name.lowercase()) }
-        .map { SlashCommand(it.name, CommandSource.Skill, it.description.orEmpty()) }
+        .map { SlashCommand(it.name, CommandSource.Skill, it.description?.value.orEmpty()) }
     return BUILT_IN_COMMANDS + commands + runnable
 }
 
 internal fun commandDescription(command: CustomCommand): String =
-    command.argumentHint?.takeIf { it.isNotBlank() }?.let { "${command.description} • $it" } ?: command.description
+    command.argumentHint?.value?.let { "${command.description} • $it" } ?: command.description
 
 private fun group(source: CommandSource) = when (source) {
     is CommandSource.BuiltIn -> 0

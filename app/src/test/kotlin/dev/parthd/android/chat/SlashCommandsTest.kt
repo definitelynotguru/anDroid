@@ -3,6 +3,8 @@ package dev.parthd.android.chat
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.protocol.CustomCommand
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SkillInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -54,20 +56,20 @@ class SlashCommandsTest {
 
     @Test
     fun aCustomCommandsHintFollowsItsDescription() {
-        assertEquals("Say hi • <name>", commandDescription(CustomCommand("greet", "Say hi", "<name>")))
+        assertEquals("Say hi • <name>", commandDescription(CustomCommand("greet", "Say hi", NonBlankString("<name>"))))
         assertEquals("Say hi", commandDescription(CustomCommand("greet", "Say hi")))
-        assertEquals("Say hi", commandDescription(CustomCommand("greet", "Say hi", " ")))
+        assertEquals("Say hi", commandDescription(FrameCodec.json.decodeFromString(CustomCommand.serializer(), """{"name":"greet","description":"Say hi","argumentHint":" "}""")))
     }
 
     @Test
     fun theListLeavesOutSkillsAUserCannotRunAndNamesThatAreTaken() {
         val list = slashCommands(
-            custom = listOf(CustomCommand("greet", "Say hi", "<name>"), CustomCommand("Compress", "Shadowed"), CustomCommand("verify", "Check")),
+            custom = listOf(CustomCommand("greet", "Say hi", NonBlankString("<name>")), CustomCommand("Compress", "Shadowed"), CustomCommand("verify", "Check")),
             skills = listOf(
-                SkillInfo("review", "Reviews a diff"),
+                SkillInfo("review", NonBlankString("Reviews a diff")),
                 SkillInfo("off", enabled = false),
                 SkillInfo("auto", userInvocable = false),
-                SkillInfo("GREET", "Shadowed"),
+                SkillInfo("GREET", NonBlankString("Shadowed")),
                 SkillInfo("probe-skill", enabled = true, userInvocable = true),
             ),
         )

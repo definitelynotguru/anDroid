@@ -31,6 +31,7 @@ import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -91,8 +92,8 @@ class AccessibilityNodesTest {
      */
     @Test
     fun theSelectedReasoningSegmentIsACheckedRadioButton() {
-        val models = listOf(ModelInfo("m1", "Model One", "One", "anthropic", listOf("low", "medium", "high"), "high"))
-        val settings = MissionSettings(workerModel = "m1", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low")
+        val models = listOf(ModelInfo("m1", NonBlankString("Model One"), NonBlankString("One"), "anthropic", listOf("low", "medium", "high"), "high"))
+        val settings = MissionSettings(workerModel = NonBlankString("m1"), workerReasoningEffort = "high", validationWorkerModel = NonBlankString("m1"), validationWorkerReasoningEffort = "low")
         compose.setContent { FactoryTheme { MissionSettingsSheet(true, MissionSettingsState(settings, fromSession = true), models, {}, {}) } }
         val high = nodeInfo(compose.onAllNodesWithText("High")[0].fetchSemanticsNode().id)
         val low = nodeInfo(compose.onAllNodesWithText("Low")[0].fetchSemanticsNode().id)

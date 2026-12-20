@@ -46,11 +46,11 @@ object MissionStateSerializer : KSerializer<MissionState> {
 @Serializable
 data class MissionSummary(
     val state: MissionState,
-    val title: String? = null,
-    val workingDirectory: String? = null,
+    val title: NullableNonBlankString = null,
+    val workingDirectory: NullableNonBlankString = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
-    val elapsedMs: Long? = null,
+    val elapsedMs: WireTimestamp? = null,
     val completedFeatures: Int? = null,
     val totalFeatures: Int? = null,
 )
@@ -60,8 +60,8 @@ data class MissionSummary(
 data class MissionSnapshot(
     val state: MissionState,
     val updatedAt: String? = null,
-    val title: String? = null,
-    val workingDirectory: String? = null,
+    val title: NullableNonBlankString = null,
+    val workingDirectory: NullableNonBlankString = null,
     val features: List<MissionFeature> = emptyList(),
     val progressLog: List<MissionProgressEntry> = emptyList(),
     val workerSessionIds: List<String> = emptyList(),
@@ -83,11 +83,11 @@ data class MissionFeature(
     val description: String = "",
     /** `pending`, `in_progress`, `completed` or `cancelled`. */
     val status: String,
-    val skillName: String? = null,
+    val skillName: NullableNonBlankString = null,
     val preconditions: List<String> = emptyList(),
     val expectedBehavior: List<String> = emptyList(),
     val fulfills: List<String> = emptyList(),
-    val milestone: String? = null,
+    val milestone: NullableNonBlankString = null,
     val workerSessionIds: List<String> = emptyList(),
     val currentWorkerSessionId: String? = null,
     val completedWorkerSessionId: String? = null,
@@ -112,7 +112,7 @@ sealed interface MissionProgressEntry {
     data class MissionResumed(override val timestamp: String, val resumeWorkerSessionId: String? = null) : MissionProgressEntry
 
     @Serializable
-    data class MissionRunStarted(override val timestamp: String, val message: String? = null) : MissionProgressEntry
+    data class MissionRunStarted(override val timestamp: String, val message: NullableNonBlankString = null) : MissionProgressEntry
 
     @Serializable
     data class WorkerStarted(
@@ -120,8 +120,8 @@ sealed interface MissionProgressEntry {
         val workerSessionId: String,
         val spawnId: String,
         val featureId: String? = null,
-        val modelId: String? = null,
-        val substitutedFromModelId: String? = null,
+        val modelId: NullableNonBlankString = null,
+        val substitutedFromModelId: NullableNonBlankString = null,
     ) : MissionProgressEntry
 
     @Serializable
@@ -153,7 +153,7 @@ sealed interface MissionProgressEntry {
         val workerSessionId: String? = null,
         val spawnId: String,
         val exitCode: Int? = null,
-        val reason: String,
+        val reason: NullableNonBlankString = null,
         /** `unrecoverable_usage_402` or `worker_exited_without_handoff`. */
         val failureReason: String? = null,
     ) : MissionProgressEntry
@@ -249,9 +249,9 @@ data class WorkerHandoff(
 /** Model overrides for a mission's workers and validators. */
 @Serializable
 data class MissionSettings(
-    val workerModel: String? = null,
+    val workerModel: NullableNonBlankString = null,
     val workerReasoningEffort: String? = null,
-    val validationWorkerModel: String? = null,
+    val validationWorkerModel: NullableNonBlankString = null,
     val validationWorkerReasoningEffort: String? = null,
     val skipScrutiny: Boolean? = null,
     val skipUserTesting: Boolean? = null,
@@ -265,7 +265,11 @@ data class WorkingDirectoryParams(val workingDirectory: String)
 
 /** Checked on the daemon's machine. [error] is e.g. `Directory not found`, `Permission denied` or `Path is not a directory`. */
 @Serializable
-data class WorkingDirectoryCheck(val isValid: Boolean, val error: String? = null, val resolvedPath: String? = null)
+data class WorkingDirectoryCheck(
+    val isValid: Boolean,
+    val error: NullableNonBlankString = null,
+    val resolvedPath: NullableNonBlankString = null,
+)
 
 @Serializable
 data class MissionReadiness(

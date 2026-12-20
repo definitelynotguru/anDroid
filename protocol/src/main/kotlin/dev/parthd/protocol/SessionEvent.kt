@@ -57,7 +57,7 @@ sealed interface SessionEvent {
         override val sessionId: String,
         val messageId: String,
         val blockIndex: Int,
-        val durationMs: Long? = null,
+        val durationMs: WireTimestamp? = null,
     ) : SessionEvent
 
     /** [message] is a full transcript message, rendered by the chat screen. */
@@ -140,7 +140,7 @@ sealed interface SessionEvent {
     @Serializable
     data class TitleUpdated(
         override val sessionId: String,
-        val title: String,
+        val title: NullableNonBlankString = null,
         val updateType: String? = null,
     ) : SessionEvent
 
@@ -195,7 +195,7 @@ sealed interface SessionEvent {
         val reason: String,
         val turnId: String? = null,
         val tokenUsage: TokenUsage? = null,
-        val durationMs: Long? = null,
+        val durationMs: WireTimestamp? = null,
     ) : SessionEvent
 
     @Serializable

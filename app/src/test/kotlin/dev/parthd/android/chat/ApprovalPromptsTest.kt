@@ -38,6 +38,7 @@ import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,9 +60,9 @@ import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.TimeUnit
 
 private val options = listOf(
-    PermissionOption("Yes, allow", "proceed_once"),
-    PermissionOption("Yes, and always allow", "proceed_always"),
-    PermissionOption("No, cancel", "cancel"),
+    PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+    PermissionOption(NonBlankString("Yes, and always allow"), NonBlankString("proceed_always")),
+    PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
 )
 
 private val permission = PermissionRequest(
@@ -76,7 +77,7 @@ private val shield = permission.copy(
         ToolConfirmation(
             ToolUse("t2", "Execute", input("command" to "git push")),
             ToolConfirmation.DROID_SHIELD,
-            ConfirmationDetails(ToolConfirmation.DROID_SHIELD, command = "git push", reason = "A secret is staged in .env"),
+            ConfirmationDetails(ToolConfirmation.DROID_SHIELD, command = NonBlankString("git push"), reason = NonBlankString("A secret is staged in .env")),
         ),
     ),
 )
@@ -165,7 +166,7 @@ class ApprovalPromptsTest {
 
     @Test
     fun aLoneEditOptionStillExplainsWhyOnlyCancelIsLeft() {
-        showPermission(permission.copy(options = listOf(PermissionOption("Edit plan", "proceed_edit"))))
+        showPermission(permission.copy(options = listOf(PermissionOption(NonBlankString("Edit plan"), NonBlankString("proceed_edit")))))
         compose.onNodeWithText("Cancel").assertIsDisplayed()
         compose.onNodeWithText("Editing the plan is only available on desktop.").assertIsDisplayed()
     }

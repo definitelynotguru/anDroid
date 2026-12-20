@@ -1123,7 +1123,7 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
                     )
                 }
             }
-            skill.description?.let {
+            skill.description?.value?.let {
                 BasicText(
                     it,
                     style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
@@ -1141,10 +1141,10 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
 private fun SkillDetails(skill: SkillInfo) {
     val colors = FactoryTheme.colors
     val caption = FactoryTheme.type.caption
-    BasicText(skillLocation(skill.location), style = caption.copy(color = colors.textTertiary))
-    skill.filePath?.let { BasicText(it, style = FactoryTheme.type.mono.copy(fontSize = 12.sp, color = colors.textTertiary)) }
+    BasicText(skillLocation(skill.location?.value), style = caption.copy(color = colors.textTertiary))
+    skill.filePath?.value?.let { BasicText(it, style = FactoryTheme.type.mono.copy(fontSize = 12.sp, color = colors.textTertiary)) }
     Spacer(Modifier.height(4.dp))
-    val content = skill.content?.takeIf { it.isNotBlank() }
+    val content = skill.content?.value
     if (content != null) {
         Markdown(content, caption.copy(color = colors.textPrimary))
     } else {

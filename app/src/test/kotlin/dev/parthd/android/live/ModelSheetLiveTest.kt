@@ -159,7 +159,7 @@ class ModelSheetLiveTest {
         val live = live()
         val models = decoded(live)
         val groups = groupModels(models)
-        val legacy = groups.legacy.map { it.displayName }
+        val legacy = groups.legacy.map { it.displayName?.value ?: it.id }
         println("LIVE legacy=${groups.legacy.map { it.id }}")
         val chat = live.chat(live.newSession("anDroid live models legacy").sessionId)
         show { ChatScreen(chat, "Live models", onBack = {}) }
@@ -263,7 +263,7 @@ class ModelSheetLiveTest {
         val live = live()
         val models = decoded(live)
         val groups = groupModels(models)
-        val expected = groups.legacy.filter { matchesModel("opus", it) }.map { it.displayName }
+        val expected = groups.legacy.filter { matchesModel("opus", it) }.map { it.displayName?.value ?: it.id }
         println("LIVE search opus expects legacy=$expected")
         assertTrue(expected.isNotEmpty())
         val chat = live.chat(live.newSession("anDroid live models search").sessionId)
@@ -308,7 +308,7 @@ class ModelSheetLiveTest {
         val fresh = models.filter { it.isNew }
         println("LIVE new session NEW badges=$badges isNew=${fresh.map { it.id }} legacy=${groups.legacy.size}")
         assertEquals(fresh.size, badges)
-        fresh.forEach { compose.onNode(row(it.displayName) and hasText("NEW")).assertExists() }
+        fresh.forEach { compose.onNode(row(it.displayName?.value ?: it.id) and hasText("NEW")).assertExists() }
         compose.onNode(hasText("Legacy") and inSheet, useUnmergedTree = true).assertExists()
         scrollTo(hasText("Show legacy models (${groups.legacy.size})"))
         shot(live, "models-new-session")
@@ -480,7 +480,7 @@ class ModelSheetLiveTest {
         compose.waitForIdle()
     }
 
-    private fun short(models: List<ModelInfo>, id: String) = models.first { it.id == id }.let { it.shortDisplayName ?: it.displayName }
+    private fun short(models: List<ModelInfo>, id: String) = models.first { it.id == id }.let { (it.shortDisplayName ?: it.displayName)?.value ?: it.id }
 
     private fun rawModels(live: LiveDaemon): List<JsonObject> =
         live.raw("daemon.list_models", JsonObject(emptyMap())).getValue("models").jsonArray.map { it.jsonObject }.filterNot { it.flag("disabled") }

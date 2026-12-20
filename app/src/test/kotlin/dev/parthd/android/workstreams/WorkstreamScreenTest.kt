@@ -35,6 +35,7 @@ import dev.parthd.protocol.MachineTarget
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.Workstream
 import dev.parthd.protocol.WorkstreamMachine
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkstreamSettings
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -48,7 +49,7 @@ private const val HOUR = 3_600_000L
 
 internal val lighthouseOrchestrator = SessionRef(
     "o1",
-    "Lighthouse",
+    NonBlankString("Lighthouse"),
     droidStatus = "idle",
     computerId = "box",
     privacyLevel = "private",
@@ -56,8 +57,8 @@ internal val lighthouseOrchestrator = SessionRef(
     updatedAt = NOW - 2 * HOUR,
     factoryCredits = 300.0,
 )
-internal val lanternAgent = SessionRef("a1", "Lantern agent", droidStatus = "running", computerId = "box", updatedAt = NOW - 3 * 60_000, factoryCredits = 600.0)
-internal val beaconAgent = SessionRef("a2", "Beacon agent", droidStatus = "idle", computerId = "cloud-9", updatedAt = NOW - 5 * HOUR, factoryCredits = 100.0)
+internal val lanternAgent = SessionRef("a1", NonBlankString("Lantern agent"), droidStatus = "running", computerId = "box", updatedAt = NOW - 3 * 60_000, factoryCredits = 600.0)
+internal val beaconAgent = SessionRef("a2", NonBlankString("Beacon agent"), droidStatus = "idle", computerId = "cloud-9", updatedAt = NOW - 5 * HOUR, factoryCredits = 100.0)
 internal val lighthouse = Workstream(
     lighthouseOrchestrator,
     listOf(lanternAgent, beaconAgent),
@@ -173,7 +174,7 @@ class WorkstreamScreenTest {
 
     @Test
     fun theSheetLeavesOutWhatTheListDoesNotSay() {
-        val bare = Workstream(SessionRef("o1", "Lighthouse"), listOf(SessionRef("a1", "Lantern agent")), WorkstreamSettings())
+        val bare = Workstream(SessionRef("o1", NonBlankString("Lighthouse")), listOf(SessionRef("a1", NonBlankString("Lantern agent"))), WorkstreamSettings())
         show(state = CloudState.Loaded(listOf(bare)))
         compose.onNodeWithContentDescription("This workstream").performClick()
         compose.waitForIdle()
@@ -235,7 +236,7 @@ class WorkstreamScreenTest {
 
     @Test
     fun anotherWorkstreamOpensWithItsOwnComposerAndTheSheetClosed() {
-        val beacon = Workstream(SessionRef("o2", "Beacon", computerId = "box"), emptyList(), WorkstreamSettings())
+        val beacon = Workstream(SessionRef("o2", NonBlankString("Beacon"), computerId = "box"), emptyList(), WorkstreamSettings())
         var id by mutableStateOf("o1")
         compose.setContent {
             FactoryTheme {
@@ -280,13 +281,13 @@ class WorkstreamScreenTest {
 
     @Test
     fun aTuiSessionReachesTheMachineOnItsHost() {
-        val tui = SessionRef("a3", "Pier agent", hostId = "host-1", machineConnectionType = "tui")
+        val tui = SessionRef("a3", NonBlankString("Pier agent"), hostId = "host-1", machineConnectionType = "tui")
         assertEquals(Reach.Ready("box", "Harbor"), reachOf(tui, listOf(MachineUi(harbor, MachineStatus.Online))))
     }
 
     @Test
     fun aComputerSessionNotListedDoesNotFallBackToItsHost() {
-        val mission = SessionRef("a4", "Mission agent", computerId = "cloud-9", hostId = "host-1")
+        val mission = SessionRef("a4", NonBlankString("Mission agent"), computerId = "cloud-9", hostId = "host-1")
         assertEquals(Reach.NotListed, reachOf(mission, listOf(MachineUi(harbor, MachineStatus.Online))))
     }
 

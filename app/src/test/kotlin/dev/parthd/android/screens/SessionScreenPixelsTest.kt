@@ -36,6 +36,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -108,7 +109,7 @@ class SessionScreenPixelsTest {
                 ToolConfirmation(ToolUse("t1", "ExitSpecMode", JsonObject(mapOf("plan" to JsonPrimitive("- one")))), "exit_spec_mode", ConfirmationDetails("exit_spec_mode")),
                 ToolConfirmation(ToolUse("t2", "Edit", JsonObject(mapOf("file_path" to JsonPrimitive("a.kt")))), "edit", ConfirmationDetails("edit", impactLevel = "low")),
             ),
-            options = listOf(PermissionOption("Yes", "proceed_once"), PermissionOption("No", "cancel")),
+            options = listOf(PermissionOption(NonBlankString("Yes"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No"), NonBlankString("cancel"))),
         )
         var accent = Color.Unspecified
         compose.setContent {

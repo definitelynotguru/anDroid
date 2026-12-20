@@ -381,6 +381,33 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun fractionalCursorsKeepMovingOlderAndSendExactEndBefore() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":101,"mission":{"state":"running","title":"First"}}],"hasMore":true,"nextCursor":100.8}"""
+                    "100.8" -> """{"sessions":[{"sessionId":"o2","updatedAt":100,"mission":{"state":"paused","title":"Second"}}],"hasMore":true,"nextCursor":100.5}"""
+                    "100.5" -> """{"sessions":[{"sessionId":"o3","updatedAt":99,"mission":{"state":"completed","title":"Third"}}],"hasMore":false}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
+        val endBefores = daemon.calls
+            .filter { it.first == "daemon.list_available_sessions" }
+            .map { it.second["endBefore"] }
+        assertEquals(listOf(null, "100.8", "100.5"), endBefores.map { it?.jsonPrimitive?.content })
+        assertEquals(listOf(false, false), endBefores.drop(1).map { it!!.jsonPrimitive.isString })
+    }
+
+    @Test
     fun anEmptyMachineDoesNotShowAnEmptyListWhileAnotherIsStillLoading() = runBlocking {
         val empty = FakeDaemon { _, _ -> """{"sessions":[]}""" }
         val release = CountDownLatch(1)

@@ -81,6 +81,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
@@ -107,14 +108,13 @@ private val RISK_LEVELS = setOf("low", "medium", "high")
 private val FILE_TOOLS = setOf("Create", "Edit", "MultiEdit", "Read", "ApplyPatch")
 
 /**
- * A blank label would leave its row empty, so it is named from its value instead, as in "Proceed always".
- * An option with a blank value cannot be sent back as an answer, so it is left out.
+ * A missing label would leave its row empty, so it is named from its value instead, as in "Proceed always".
  */
 internal fun answerableOptions(request: PermissionRequest): List<PermissionOption> =
     request.options
-        .filter { it.value != PROCEED_EDIT && it.value.isNotBlank() }
-        .ifEmpty { listOf(PermissionOption("Cancel", CANCEL)) }
-        .map { if (it.label.isBlank()) it.copy(label = labelFromValue(it.value)) else it }
+        .filter { it.value.value != PROCEED_EDIT }
+        .ifEmpty { listOf(PermissionOption(NonBlankString("Cancel"), NonBlankString(CANCEL))) }
+        .map { if (it.label == null) it.copy(label = NonBlankString(labelFromValue(it.value.value))) else it }
 
 private fun labelFromValue(value: String): String =
     value.replace('_', ' ').trim().replaceFirstChar(Char::uppercaseChar).ifEmpty { value }
@@ -122,16 +122,20 @@ private fun labelFromValue(value: String): String =
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 /**
- * One row per tool use, with a Script's calls spread into a row each. Calls without a type or name
- * are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is approved blind.
+ * One row per tool use, with a Script's calls spread into a row each. Calls without a confirmation
+ * type are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is
+ * approved blind. Blank or missing call names keep their confirmation with a fallback display name
+ * so READ_FIRST gating and review rendering still see them.
  */
 internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = request.toolUses.flatMap { tool ->
     val calls = tool.details?.calls.orEmpty()
     if (tool.confirmationType != ToolConfirmation.SCRIPT || calls.isEmpty()) return@flatMap listOf(tool)
     calls.mapIndexedNotNull { index, call ->
-        val confirmation = call.confirmation?.takeIf { it.type.isNotEmpty() }
-        val name = call.toolName?.takeIf { it.isNotEmpty() }
-        if (confirmation == null || name == null) return@mapIndexedNotNull null
+        val confirmation = call.confirmation?.takeIf { it.type.isNotBlank() } ?: return@mapIndexedNotNull null
+        val name = call.toolName?.value
+            ?: confirmation.toolName?.value
+            ?: tool.toolUse.name.takeIf { it.isNotBlank() }
+            ?: "Tool"
         val input = call.toolInput as? JsonObject ?: JsonObject(emptyMap())
         ToolConfirmation(ToolUse("${tool.toolUse.id}:$index", name, input), confirmation.type, confirmation)
     }.ifEmpty { listOf(tool) }
@@ -142,11 +146,11 @@ internal fun riskLevel(tool: ToolConfirmation): String? =
     (tool.details?.impactLevel ?: tool.toolUse.input.text("riskLevel"))?.lowercase()?.takeIf { it in RISK_LEVELS }
 
 internal fun riskReason(tool: ToolConfirmation): String? =
-    tool.details?.riskLevelReason?.takeIf { it.isNotBlank() } ?: tool.toolUse.input.text("riskLevelReason")
+    tool.details?.riskLevelReason?.value ?: tool.toolUse.input.text("riskLevelReason")
 
 internal fun toolTitle(tool: ToolConfirmation): String {
     val name = tool.toolUse.name
-    if (tool.confirmationType == PROPOSE_MISSION) tool.details?.title?.takeIf { it.isNotBlank() }?.let { return it }
+    if (tool.confirmationType == PROPOSE_MISSION) tool.details?.title?.value?.let { return it }
     if (name == "Execute") tool.toolUse.input.text("summary")?.let { return it }
     return toolDisplay(name).title
 }
@@ -156,18 +160,18 @@ internal fun toolCommand(tool: ToolConfirmation): String? {
     val details = tool.details
     val name = tool.toolUse.name
     val command = when (name) {
-        "Execute" -> input.text("command") ?: details?.fullCommand ?: details?.command
-        in FILE_TOOLS -> input.text("file_path") ?: details?.filePath
-        else -> details?.fullCommand ?: details?.command ?: details?.filePath ?: toolDisplay(name).header(input)
+        "Execute" -> input.text("command") ?: details?.fullCommand?.value ?: details?.command?.value
+        in FILE_TOOLS -> input.text("file_path") ?: details?.filePath?.value
+        else -> details?.fullCommand?.value ?: details?.command?.value ?: details?.filePath?.value ?: toolDisplay(name).header(input)
     }
     return command?.takeIf { it.isNotBlank() }
 }
 
 /** The markdown a spec or mission review shows in full. */
 internal fun reviewMarkdown(tool: ToolConfirmation): String? = when (tool.confirmationType) {
-    PROPOSE_MISSION -> tool.details?.proposal
-    else -> tool.details?.plan
-}?.takeIf { it.isNotBlank() }
+    PROPOSE_MISSION -> tool.details?.proposal?.value
+    else -> tool.details?.plan?.value
+}
 
 /**
  * Desktop's autonomy choices for carrying out an approved spec, in its order, with the value each
@@ -205,7 +209,7 @@ internal data class SpecOffer(val thisChat: List<SpecAutonomy>, val newChat: Lis
  */
 internal fun specOffer(request: PermissionRequest, newChatAllowed: Boolean): SpecOffer? {
     val spec = pendingTools(request).firstOrNull { it.confirmationType == EXIT_SPEC_MODE } ?: return null
-    val offered = request.options.mapTo(HashSet()) { it.value }
+    val offered = request.options.mapTo(HashSet()) { it.value.value }
     val handoff = newChatAllowed && spec.details?.supportsClientStartedHandoff == true
     val thisChat = SpecAutonomy.entries.filter { it.value in offered }
     val newChat = if (handoff) SpecAutonomy.entries.filter { it.newChatValue in offered } else emptyList()
@@ -222,7 +226,7 @@ internal fun specAnswer(level: SpecAutonomy, target: SpecTarget): PermissionAnsw
 
 /** Why the agent suggests a mission, which desktop shows as plain text under the title. */
 internal fun recommendReason(tool: ToolConfirmation): String? =
-    if (tool.confirmationType != RECOMMEND_MISSION) null else tool.details?.reason?.takeIf { it.isNotBlank() } ?: tool.toolUse.input.text("reason")
+    if (tool.confirmationType != RECOMMEND_MISSION) null else tool.details?.reason?.value ?: tool.toolUse.input.text("reason")
 
 /** How many other missions already run on the machine, for `start_mission_run`; null when none. */
 internal fun otherRunningMissions(tool: ToolConfirmation): Int? =
@@ -433,8 +437,8 @@ internal fun PermissionPrompt(
                                 onAnswer = send,
                             )
                         } else {
-                            PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
-                            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                            PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value.value)) }
+                            if (request.options.any { it.value.value == PROCEED_EDIT }) EditUnsupportedNote()
                         }
                     }
                 }
@@ -629,7 +633,7 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
                     .onFocusChanged { if (it.isFocused) highlight = index },
             ) {
                 BasicText(
-                    option.label,
+                    option.label?.value ?: option.value.value,
                     Modifier.weight(1f),
                     style = FactoryTheme.type.ui.copy(
                         color = when {
@@ -736,7 +740,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
                 style = FactoryTheme.type.caption.copy(color = colors.warningText),
             )
         }
-        val shieldReason = tool.details?.reason?.takeIf { it.isNotBlank() }
+        val shieldReason = tool.details?.reason?.value
         if (shield && shieldReason != null) {
             BasicText(
                 stringResource(if (shieldOpen) R.string.chat_droid_shield_hide else R.string.chat_droid_shield_show),

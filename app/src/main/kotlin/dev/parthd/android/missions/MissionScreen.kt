@@ -247,7 +247,7 @@ private fun MissionScreenBody(
         MissionContent(
             orchestratorId = controller.sessionId,
             // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
-            title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.takeUnless { it.untitled }?.title
+            title = state.mission?.title?.value?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.takeUnless { it.untitled }?.title
                 ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle ?: listed?.title,
             mission = state.mission,
             listed = listed,
@@ -405,7 +405,7 @@ private fun MissionContentBody(
     val waiting = workers.count { waitOf(it.sessionId) != null }
     val ready = status == ChatStatus.Ready
     val gone = (status as? ChatStatus.Failed)?.gone == true
-    val cwdPath = mission?.workingDirectory?.let(::shortPath) ?: listed?.workingDirectory?.let(::shortPath) ?: listed?.repository
+    val cwdPath = mission?.workingDirectory?.value?.let(::shortPath) ?: listed?.workingDirectory?.let(::shortPath) ?: listed?.repository
     val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
     val elapsedText = activeTime(elapsed)
     // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
@@ -788,10 +788,10 @@ private fun MissionOverviewPane(
             sessionSettings?.modelId?.takeIf { it.isNotBlank() }?.let {
                 add(RoleModelSpec(R.string.mission_role_orchestrator, it, sessionSettings.reasoningEffort, editable = false))
             }
-            missionSettings?.workerModel?.takeIf { it.isNotBlank() }?.let {
+            missionSettings?.workerModel?.value?.let {
                 add(RoleModelSpec(R.string.mission_role_worker, it, missionSettings.workerReasoningEffort, editable = true))
             }
-            missionSettings?.validationWorkerModel?.takeIf { it.isNotBlank() }?.let {
+            missionSettings?.validationWorkerModel?.value?.let {
                 add(RoleModelSpec(R.string.mission_role_validator, it, missionSettings.validationWorkerReasoningEffort, editable = true))
             }
         }

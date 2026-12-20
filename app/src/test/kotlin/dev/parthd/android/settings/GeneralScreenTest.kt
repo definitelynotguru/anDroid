@@ -35,6 +35,7 @@ import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
 import dev.parthd.protocol.Managed
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -194,7 +195,7 @@ class GeneralScreenTest {
         waitForRow("Default model", "Model One")
     }
 
-    private val models = listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high")))
+    private val models = listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "medium", "high")))
     private val read = DefaultSettings(modelId = "m1", reasoningEffort = "high", autonomyLevel = "high", availableAutonomyLevels = listOf("off", "low", "medium", "high"))
 
     @Test

@@ -29,6 +29,7 @@ import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -55,7 +56,7 @@ class NewSessionScreenTest {
     private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
-        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+        listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
     )
 
     private fun show(machines: List<MachineUi> = listOf(box)) {
@@ -479,8 +480,8 @@ class NewSessionScreenTest {
     fun keepingALegacyModelPicksItForTheMachineAndTheNextPickAsksNoMore() {
         var kept by mutableStateOf(emptyList<String>())
         val keeps = mutableListOf<Pair<String, String>>()
-        val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
-        val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
+        val opus55 = ModelInfo("claude-opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", tokenMultiplier = 1.6)
+        val opus5 = ModelInfo("claude-opus-5", NonBlankString("Opus 5"), NonBlankString("Opus 5"), "anthropic", tokenMultiplier = 2.0)
         val legacy = SessionDefaults(SessionSettings(opus55.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(opus55, opus5))
         compose.setContent {
             FactoryTheme {
@@ -530,7 +531,7 @@ class NewSessionScreenTest {
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
-                listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+                listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
             ),
         )
         restoration.setContent {
@@ -569,8 +570,8 @@ class NewSessionScreenTest {
 
     @Test
     fun aReasoningChangeForcedByAModelPickCountsAsAPickWhileUntouchedFieldsFollowDefaults() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -616,7 +617,7 @@ class NewSessionScreenTest {
         var current by mutableStateOf<SessionDefaults?>(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
-                listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+                listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
             ),
         )
         restoration.setContent {
@@ -650,9 +651,9 @@ class NewSessionScreenTest {
 
     @Test
     fun aPickedModelRemovedFromFreshDefaultsFallsBackToFreshDefaults() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
-        val m3 = ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m3 = ModelInfo("m3", NonBlankString("Model Three"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -694,8 +695,8 @@ class NewSessionScreenTest {
 
     @Test
     fun anIncompatibleReasoningPickFallsBackToTheMachineDefaultForANewDefaultModel() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -732,9 +733,9 @@ class NewSessionScreenTest {
 
     @Test
     fun anExplicitReasoningPickSurvivesWhenAPickedModelDisappearsAndTheFallbackSupportsIt() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
-        val m3 = ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m3 = ModelInfo("m3", NonBlankString("Model Three"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -781,9 +782,9 @@ class NewSessionScreenTest {
 
     @Test
     fun anIncompatibleExplicitReasoningPickFallsBackToSavedDefaultWhenFallbackModelHasNoCatalogDefault() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
-        val m3 = ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = null)
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m3 = ModelInfo("m3", NonBlankString("Model Three"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = null)
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -829,8 +830,8 @@ class NewSessionScreenTest {
 
     @Test
     fun pickingAModelThatSupportsAnEarlierExplicitReasoningPickKeepsThatPick() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -872,8 +873,8 @@ class NewSessionScreenTest {
 
     @Test
     fun anIncompatibleReasoningPickFallsBackToTheModelDefaultWhenTheFreshDefaultEffortIsUnsupported() {
-        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
-        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
         var current by mutableStateOf(
             SessionDefaults(
                 SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
@@ -919,7 +920,7 @@ class NewSessionScreenTest {
                     autonomyLevel = "high",
                     availableAutonomyLevels = listOf("high"),
                 ),
-                listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+                listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
             ),
         )
         restoration.setContent {

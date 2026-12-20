@@ -156,9 +156,9 @@ class InboxLiveTest {
 
     private fun proceedLabel(live: LiveDaemon, id: String): String {
         val request = live.broker.pending.value.filterIsInstance<PendingRequest.Permission>().single { it.sessionId == id }.request
-        val option = request.options.firstOrNull { it.value == "proceed_once" } ?: request.options.first { it.value.startsWith("proceed") }
-        println("LIVE options ${request.options.map { it.value }}")
-        return option.label
+        val option = request.options.firstOrNull { it.value.value == "proceed_once" } ?: request.options.first { it.value.value.startsWith("proceed") }
+        println("LIVE options ${request.options.map { it.value.value }}")
+        return option.label?.value ?: option.value.value
     }
 
     private fun count(text: String) = compose.onAllNodes(hasText(text, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size

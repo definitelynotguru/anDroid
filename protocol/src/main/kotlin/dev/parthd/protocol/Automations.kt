@@ -7,28 +7,28 @@ import kotlinx.serialization.Serializable
 data class Automation(
     val id: String,
     val name: String,
-    val description: String? = null,
+    val description: NullableNonBlankString = null,
     val prompt: String? = null,
     /** `schedule`, `ci`, `slack`, `webhook`, or `automation`. */
     val triggerType: String = "schedule",
     /** A cron expression, for a scheduled automation. */
-    val schedule: String? = null,
+    val schedule: NullableNonBlankString = null,
     /** `active`, `paused`, or `degraded`. */
     val status: String? = null,
     /** `private` or `organization`. Desktop's Shared tab lists `organization`. */
     val privacyLevel: String? = null,
-    val model: String? = null,
+    val model: NullableNonBlankString = null,
     val reasoningEffort: String? = null,
-    val computerId: String? = null,
-    val computerName: String? = null,
+    val computerId: NullableNonBlankString = null,
+    val computerName: NullableNonBlankString = null,
     val workstreamId: String? = null,
     val lastRunAt: String? = null,
     val lastRunStatus: String? = null,
     val runCount: Int? = null,
     /** Unix epoch milliseconds. */
-    val createdAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
     /** Unix epoch milliseconds. */
-    val updatedAt: Long? = null,
+    val updatedAt: WireTimestamp? = null,
 )
 
 /** A GitHub workflow that runs Droid, from `GET /api/v0/automations/ci/scan`. Desktop lists it under Shared. */
@@ -40,8 +40,8 @@ data class CiWorkflow(
     val workflowName: String,
     /** GitHub events, such as `pull_request_target`. */
     val triggerEvents: List<String> = emptyList(),
-    val scheduleCron: String? = null,
-    val githubUrl: String? = null,
+    val scheduleCron: NullableNonBlankString = null,
+    val githubUrl: NullableNonBlankString = null,
     val authoredBy: GithubAuthor? = null,
     /** `admin`, `write`, or `read`. */
     val userPermission: String? = null,
@@ -49,7 +49,11 @@ data class CiWorkflow(
 )
 
 @Serializable
-data class GithubAuthor(val login: String? = null, val name: String? = null, val avatarUrl: String? = null)
+data class GithubAuthor(
+    val login: NullableNonBlankString = null,
+    val name: NullableNonBlankString = null,
+    val avatarUrl: NullableNonBlankString = null,
+)
 
 @Serializable
 data class CiScan(val workflows: List<CiWorkflow> = emptyList(), val integration: CiIntegration = CiIntegration())
@@ -66,12 +70,12 @@ data class CiJob(
     val action: String? = null,
     /** `pending`, `ready` once its PR is open, `failed`, or `closed`. */
     val status: String? = null,
-    val prUrl: String? = null,
-    val error: String? = null,
+    val prUrl: NullableNonBlankString = null,
+    val error: NullableNonBlankString = null,
     /** Unix epoch milliseconds. */
-    val createdAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
     /** Unix epoch milliseconds. */
-    val updatedAt: Long? = null,
+    val updatedAt: WireTimestamp? = null,
 )
 
 @Serializable

@@ -54,6 +54,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ConfirmationDetails
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -322,8 +323,8 @@ class TabletopChatTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         var answered: PermissionAnswer? = null
@@ -598,8 +599,8 @@ class TabletopChatTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }
@@ -869,8 +870,8 @@ class TabletopChatTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         var answered: PermissionAnswer? = null
@@ -903,14 +904,14 @@ class TabletopChatTest {
                     "exit_spec_mode",
                     ConfirmationDetails(
                         "exit_spec_mode",
-                        plan = "## Rollout plan\n\n- Step 1\n- Step 2\n- Step 3",
+                        plan = NonBlankString("## Rollout plan\n\n- Step 1\n- Step 2\n- Step 3"),
                     ),
                 ),
             ),
             listOf(
-                PermissionOption("", "proceed_once"),
-                PermissionOption("", "proceed_auto_run_medium"),
-                PermissionOption("", "cancel"),
+                PermissionOption(null, NonBlankString("proceed_once")),
+                PermissionOption(null, NonBlankString("proceed_auto_run_medium")),
+                PermissionOption(null, NonBlankString("cancel")),
             ),
         )
         var specAnswered: PermissionAnswer? = null
@@ -1101,8 +1102,8 @@ class TabletopChatTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }

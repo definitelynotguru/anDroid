@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -22,12 +23,12 @@ import org.robolectric.RobolectricTestRunner
 class MissionSettingsSheetTest {
     @get:Rule val compose = createComposeRule()
 
-    private val models = listOf(ModelInfo("m1", "Model One", "One", "anthropic", listOf("low", "medium", "high"), "high"))
+    private val models = listOf(ModelInfo("m1", NonBlankString("Model One"), NonBlankString("One"), "anthropic", listOf("low", "medium", "high"), "high"))
 
     @Test
     fun eachRolesLevelIsOneSelectedSegmentInAGroup() {
         var change: MissionSettings? = null
-        val settings = MissionSettings(workerModel = "m1", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low")
+        val settings = MissionSettings(workerModel = NonBlankString("m1"), workerReasoningEffort = "high", validationWorkerModel = NonBlankString("m1"), validationWorkerReasoningEffort = "low")
         compose.setContent {
             FactoryTheme { MissionSettingsSheet(true, MissionSettingsState(settings, fromSession = true), models, { change = it }, {}) }
         }
@@ -56,8 +57,8 @@ class MissionSettingsSheetTest {
 
     @Test
     fun theOpenModelListMarksTheCurrentModelInAGroup() {
-        val two = models + ModelInfo("m2", "Model Two", "Two", "anthropic", listOf("low"), "low")
-        val settings = MissionSettings(workerModel = "m1", validationWorkerModel = "m2")
+        val two = models + ModelInfo("m2", NonBlankString("Model Two"), NonBlankString("Two"), "anthropic", listOf("low"), "low")
+        val settings = MissionSettings(workerModel = NonBlankString("m1"), validationWorkerModel = NonBlankString("m2"))
         compose.setContent { FactoryTheme { MissionSettingsSheet(true, MissionSettingsState(settings, fromSession = true), two, {}, {}) } }
         compose.onAllNodesWithText("One")[0].performClick()
         compose.onAllNodesWithText("One")[1].assertIsSelected()

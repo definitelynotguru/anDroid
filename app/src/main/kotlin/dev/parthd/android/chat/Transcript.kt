@@ -4,6 +4,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.parseGitActionMarker
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.toolDiff
+import dev.parthd.protocol.truncateCodePoints
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -109,7 +110,7 @@ fun resultText(content: JsonElement?): String? {
             .joinToString("\n")
         else -> null
     } ?: return null
-    return text.take(RESULT_PREVIEW_CHARS)
+    return text.truncateCodePoints(RESULT_PREVIEW_CHARS, ellipsis = "")
 }
 
 fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, messageId: String? = null): TranscriptItem.ToolRun {

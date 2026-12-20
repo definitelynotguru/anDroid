@@ -32,6 +32,7 @@ import dev.parthd.android.settings.AppSettings
 import dev.parthd.android.settings.AppearanceScreen
 import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +86,7 @@ class SettingsScreenshotTest {
 
     private fun home(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
+        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
         Box(Modifier.size(400.dp, 800.dp)) {
             NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _, _ -> true })
         }

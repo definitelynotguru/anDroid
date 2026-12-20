@@ -17,6 +17,7 @@ import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.SearchSessionsResult
 import dev.parthd.protocol.SessionHost
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSearchResult
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
@@ -580,8 +581,8 @@ class SessionSearchTest {
                     sessions = listOf(
                         SessionSearchResult(
                             sessionId = "s1",
-                            title = "Original",
-                            updatedAt = 1_000.0,
+                            title = NonBlankString("Original"),
+                            updatedAt = 1_000L,
                             hits = emptyList(),
                         ),
                     ),
@@ -652,8 +653,8 @@ class SessionSearchTest {
                 sessions = listOf(
                     SessionSearchResult(
                         sessionId = "cloud-1",
-                        title = "Hosted",
-                        updatedAt = 5000.0,
+                        title = NonBlankString("Hosted"),
+                        updatedAt = 5000L,
                         hits = listOf(dev.parthd.protocol.SessionSearchHit("h1", "message_text", messageRole = "user", snippets = listOf("a <mark>token</mark>"))),
                     ),
                 ),

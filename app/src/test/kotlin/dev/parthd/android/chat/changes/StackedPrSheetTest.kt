@@ -20,6 +20,7 @@ import dev.parthd.android.chat.TranscriptRow
 import dev.parthd.android.screens.screenshot
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.PullRequestStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,11 +43,11 @@ class StackedPrSheetTest {
         diff = "",
         branch = "fix/login-race",
         baseBranch = "main",
-        defaultBranch = "main",
-        remoteUrl = "git@github.com:factory/app.git",
+        defaultBranch = NonBlankString("main"),
+        remoteUrl = NonBlankString("git@github.com:factory/app.git"),
         unstagedFiles = if (dirty) listOf(edit) else emptyList(),
         pushableCommitCount = 0,
-        pullRequestStatus = PullRequestStatus("open", url = "https://github.com/factory/app/pull/42"),
+        pullRequestStatus = PullRequestStatus("open", url = NonBlankString("https://github.com/factory/app/pull/42")),
     )
 
     private fun showSheet(diff: GitDiff, name: String, picked: MutableList<GitAction>) {

@@ -111,7 +111,7 @@ internal fun WorkstreamScreen(
             ) {
                 Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
                     Header(
-                        title = workstream?.title ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
+                        title = workstream?.title?.value ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
                         machineLabel = workstream?.settings?.defaultMachineLabel,
                         onBack = onBack,
                         onMore = workstream?.let { { sheetOpen = true } },
@@ -193,7 +193,7 @@ private fun Tabs(workstream: Workstream, selected: String, onSelect: (String) ->
             Tab(agent.id, selected, onSelect) {
                 if (agent.working) StatusDot(colors.warningFill)
                 BasicText(
-                    agent.title ?: stringResource(R.string.workstream_untitled),
+                    agent.title?.value ?: stringResource(R.string.workstream_untitled),
                     style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -268,7 +268,7 @@ private fun SessionCard(session: SessionRef, model: String?, reach: Reach, nowMs
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 BasicText(
-                    session.title ?: stringResource(R.string.workstream_untitled),
+                    session.title?.value ?: stringResource(R.string.workstream_untitled),
                     style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -281,7 +281,7 @@ private fun SessionCard(session: SessionRef, model: String?, reach: Reach, nowMs
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) { onOpen(OpenSession(reach.machineId, session.id, session.title.orEmpty())) }
+                        .clickable(role = Role.Button) { onOpen(OpenSession(reach.machineId, session.id, session.title?.value.orEmpty())) }
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -315,7 +315,7 @@ internal fun ThisWorkstreamSheet(visible: Boolean, workstream: Workstream, orche
         BottomSheet(visible, onDismiss) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 BasicText(stringResource(R.string.workstream_sheet_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
-                val title = workstream.title ?: stringResource(R.string.workstream_untitled)
+                val title = workstream.title?.value ?: stringResource(R.string.workstream_untitled)
                 BasicText(
                     orchestrator.createdAt?.let { stringResource(R.string.workstream_sheet_started, title, relativeAge(nowMs / 1000, it / 1000)) } ?: title,
                     Modifier.padding(top = 2.dp),
@@ -399,7 +399,7 @@ private fun ColumnScope.UsageShare(workstream: Workstream) {
         val share = credits / total
         Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicText(
-                if (session.id == workstream.id) stringResource(R.string.workstream_orchestrator) else session.title ?: stringResource(R.string.workstream_untitled),
+                if (session.id == workstream.id) stringResource(R.string.workstream_orchestrator) else session.title?.value ?: stringResource(R.string.workstream_untitled),
                 Modifier.weight(1f),
                 style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
                 maxLines = 1,

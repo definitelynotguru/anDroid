@@ -50,6 +50,30 @@ class AlertsTest {
     }
 
     @Test
+    fun blankNamedScriptCallWithReadFirstConfirmationStillBlocksLockScreenApprove() {
+        for (type in listOf("droid_shield_violation", "exit_spec_mode", "propose_mission", "start_mission_run", "recommend_mission")) {
+            val solo = decode(
+                """{"sessionId":"s1","requestId":"r1","toolUses":[{"toolUse":{"id":"t1","name":"Script","input":{}},"confirmationType":"script",
+                    "details":{"type":"script","calls":[
+                        {"toolName":"   ","toolInput":{},"confirmation":{"type":"$type","reason":"Review required","plan":"Plan"}}]}}],
+                    "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
+            )
+            assertNull("solo $type", approveOption(solo))
+            assertEquals("solo $type", "cancel", denyOption(solo))
+
+            val bundled = decode(
+                """{"sessionId":"s1","requestId":"r2","toolUses":[{"toolUse":{"id":"t2","name":"Script","input":{}},"confirmationType":"script",
+                    "details":{"type":"script","calls":[
+                        {"toolName":"Execute","toolInput":{"command":"ls"},"confirmation":{"type":"exec","command":"ls"}},
+                        {"toolName":"  \t ","toolInput":{},"confirmation":{"type":"$type","reason":"Review required","plan":"Plan"}}]}}],
+                    "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
+            )
+            assertNull("bundled $type", approveOption(bundled))
+            assertEquals("bundled $type", "cancel", denyOption(bundled))
+        }
+    }
+
+    @Test
     fun aQuestionShowsItsFirstQuestionWithNoButtons() {
         val question = AskUserRequest("s1", "q1", "tool-1", listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red")), AskUserQuestion(2, "Name", "Name it", emptyList())))
         val alert = inputAlert(PendingRequest.Question("box", question), "Fix the build")
@@ -118,6 +142,17 @@ class AlertsTest {
         watch.update(listOf(session(SessionStatus.Working)), 0)
         watch.update(listOf(session(SessionStatus.Offline)), 30_000)
         assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 90_000))
+    }
+
+    @Test
+    fun blankPermissionOptionsDroppedAtDecodeNeverExposeLockScreenActions() {
+        val blankApprove = permission("exec", options = """[{"label":"Yes","value":"   "},{"label":"No","value":"cancel"}]""")
+        assertNull(approveOption(blankApprove))
+        assertEquals("cancel", denyOption(blankApprove))
+
+        val blankDeny = permission("exec", options = """[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"   "}]""")
+        assertEquals("proceed_once", approveOption(blankDeny))
+        assertNull(denyOption(blankDeny))
     }
 
     private fun session(status: SessionStatus) = SessionSummary("s1", "box", "Fix the build", status, "/repo", 0)

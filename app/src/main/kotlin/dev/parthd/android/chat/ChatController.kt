@@ -43,6 +43,7 @@ import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
 import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.truncateCodePoints
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RenameSessionParams
@@ -1349,7 +1350,7 @@ class ChatController internal constructor(
         if (_commands.value == null) {
             launch { _commands.value = optional("list_commands") { stretch.call(DaemonMethods.ListCommands, SessionIdParams(sessionId)).commands }.orEmpty() }
         }
-        val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
+        val folder = loaded.mission?.let { it.workingDirectory?.value ?: loaded.cwd?.value }
         missionFolder = folder
         if (folder != null) launch { checkFolder(stretch, folder) }
         var mcp: SessionEvent.McpStatusChanged? = null
@@ -1630,13 +1631,8 @@ data class Rewound(val sessionId: String, val text: String)
 private const val REWIND_PREVIEW_LENGTH = 160
 
 /** Desktop's preview of the message a rewind goes back to: whitespace collapsed, cut at 160 characters. */
-internal fun rewindPreview(text: String): String {
-    val collapsed = text.replace(Regex("\\s+"), " ").trim()
-    if (collapsed.length <= REWIND_PREVIEW_LENGTH) return collapsed
-    // Cutting between a surrogate pair would leave half an emoji.
-    val end = if (collapsed[REWIND_PREVIEW_LENGTH - 1].isHighSurrogate()) REWIND_PREVIEW_LENGTH - 1 else REWIND_PREVIEW_LENGTH
-    return collapsed.take(end) + "\u2026"
-}
+internal fun rewindPreview(text: String): String =
+    text.replace(Regex("\\s+"), " ").trim().truncateCodePoints(REWIND_PREVIEW_LENGTH)
 
 /** Identity of an unanswered send attempt, carried by its restored draft so an explicit resend dedups. */
 data class RetryAttempt(val messageId: String, val fingerprint: String)

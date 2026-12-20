@@ -23,6 +23,7 @@ import dev.parthd.android.screens.saveShot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.NonBlankString
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -284,7 +285,7 @@ private val onMaster = GitDiff(
     diff = readme,
     branch = "master",
     baseBranch = "master",
-    defaultBranch = "master",
+    defaultBranch = NonBlankString("master"),
     files = listOf(GitDiffFile("README.md", 1, 0, "modified")),
     totalAdditions = 1,
     unstagedDiff = readme,
@@ -296,7 +297,7 @@ private val multiAndLong = GitDiff(
     diff = longFilePatch,
     branch = "feature/filter",
     baseBranch = "main",
-    defaultBranch = "main",
+    defaultBranch = NonBlankString("main"),
     files = listOf(GitDiffFile("Long.kt", 27, 0, "modified"), GitDiffFile("notes.md", 1, 0, "added")),
     totalAdditions = 28,
     unstagedDiff = longFilePatch,

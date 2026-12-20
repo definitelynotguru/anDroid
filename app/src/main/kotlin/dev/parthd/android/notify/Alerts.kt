@@ -50,13 +50,13 @@ private val READ_FIRST = setOf(
 
 /** `proceed_once`, when the request offers it and nothing in it must be read first. Never a broader option. */
 fun approveOption(request: PermissionRequest): String? {
-    if (request.options.none { it.value == PROCEED_ONCE }) return null
+    if (request.options.none { it.value.value == PROCEED_ONCE }) return null
     val tools = pendingTools(request)
     if (tools.isEmpty() || tools.any { it.confirmationType in READ_FIRST }) return null
     return PROCEED_ONCE
 }
 
-fun denyOption(request: PermissionRequest): String? = CANCEL.takeIf { value -> request.options.any { it.value == value } }
+fun denyOption(request: PermissionRequest): String? = CANCEL.takeIf { value -> request.options.any { it.value.value == value } }
 
 fun inputAlert(request: PendingRequest, sessionTitle: String): InputAlert = when (request) {
     is PendingRequest.Permission -> {

@@ -44,6 +44,7 @@ import dev.parthd.android.ui.components.PullToRefresh
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,7 +148,7 @@ class HomeScreenTest {
         val broker = ApprovalsBroker()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val request = PermissionRequest("s1", "r1", options = listOf(PermissionOption("Yes, allow", "proceed_once")))
+            val request = PermissionRequest("s1", "r1", options = listOf(PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once"))))
             val firstMachine = MachineId("machine-1")
             val secondMachine = MachineId("machine-2")
             scope.async { broker.handlersFor(firstMachine).onPermission(request) }

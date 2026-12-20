@@ -81,7 +81,7 @@ private const val DIRECTORY_NOT_FOUND = "Directory not found"
  */
 internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: DebugLog): Boolean? = try {
     val check = stretch.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))
-    check.isValid || check.error != DIRECTORY_NOT_FOUND
+    check.isValid || check.error?.value != DIRECTORY_NOT_FOUND
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {

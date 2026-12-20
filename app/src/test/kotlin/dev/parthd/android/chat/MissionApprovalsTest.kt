@@ -9,6 +9,8 @@ import dev.parthd.protocol.ConfirmationDetails
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,7 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-internal fun missionRequest(name: String, details: ConfirmationDetails, options: List<PermissionOption> = listOf(PermissionOption("Yes", "proceed_once"), PermissionOption("No", "cancel"))) =
+internal fun missionRequest(name: String, details: ConfirmationDetails, options: List<PermissionOption> = listOf(PermissionOption(NonBlankString("Yes"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No"), NonBlankString("cancel")))) =
     PermissionRequest("s1", "r1", listOf(ToolConfirmation(ToolUse("t1", name), details.type, details)), options)
 
 internal val proposal = """
@@ -39,8 +41,8 @@ class MissionApprovalsTest {
         show(
             missionRequest(
                 "ProposeMission",
-                ConfirmationDetails("propose_mission", title = "Checkout redesign plan", proposal = proposal),
-                options = listOf(PermissionOption("Approve", "proceed_once"), PermissionOption("Edit", "proceed_edit"), PermissionOption("No", "cancel")),
+                ConfirmationDetails("propose_mission", title = NonBlankString("Checkout redesign plan"), proposal = NonBlankString(proposal)),
+                options = listOf(PermissionOption(NonBlankString("Approve"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("Edit"), NonBlankString("proceed_edit")), PermissionOption(NonBlankString("No"), NonBlankString("cancel"))),
             ),
         )
         compose.onNodeWithText("Checkout redesign plan").assertIsDisplayed()
@@ -53,7 +55,7 @@ class MissionApprovalsTest {
 
     @Test
     fun aSpecPlanStillRendersItsMarkdown() {
-        show(missionRequest("ExitSpecMode", ConfirmationDetails("exit_spec_mode", plan = "## Spec plan\n\n- **Step one** wire the API")))
+        show(missionRequest("ExitSpecMode", ConfirmationDetails("exit_spec_mode", plan = NonBlankString("## Spec plan\n\n- **Step one** wire the API"))))
         compose.onNodeWithText("Spec plan").assertIsDisplayed()
         compose.onNodeWithText("Step one", substring = true).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("## Spec plan", substring = true).fetchSemanticsNodes().size)
@@ -61,7 +63,7 @@ class MissionApprovalsTest {
 
     @Test
     fun aProposalWithoutATitleUsesDesktopsToolName() {
-        show(missionRequest("ProposeMission", ConfirmationDetails("propose_mission", proposal = proposal)))
+        show(missionRequest("ProposeMission", ConfirmationDetails("propose_mission", proposal = NonBlankString(proposal))))
         compose.onNodeWithText("Propose Mission").assertIsDisplayed()
     }
 
@@ -83,7 +85,7 @@ class MissionApprovalsTest {
 
     @Test
     fun aRecommendationShowsItsReasonUnderTheTitle() {
-        show(missionRequest("RecommendMission", ConfirmationDetails("recommend_mission", reason = "This spans six services and needs parallel workers.")))
+        show(missionRequest("RecommendMission", ConfirmationDetails("recommend_mission", reason = NonBlankString("This spans six services and needs parallel workers."))))
         compose.onNodeWithText("Recommend Mission").assertIsDisplayed()
         compose.onNodeWithText("This spans six services and needs parallel workers.").assertIsDisplayed()
     }
@@ -93,10 +95,10 @@ class MissionApprovalsTest {
         val blank = ToolConfirmation(
             ToolUse("t1", "RecommendMission", JsonObject(mapOf("reason" to JsonPrimitive("fallback")))),
             "recommend_mission",
-            ConfirmationDetails("recommend_mission", reason = " "),
+            FrameCodec.json.decodeFromString(ConfirmationDetails.serializer(), """{"type":"recommend_mission","reason":" "}"""),
         )
         assertEquals("fallback", recommendReason(blank))
-        val start = missionRequest("StartMissionRun", ConfirmationDetails("start_mission_run", reason = "ignored")).toolUses.single()
+        val start = missionRequest("StartMissionRun", ConfirmationDetails("start_mission_run", reason = NonBlankString("ignored"))).toolUses.single()
         assertEquals(null, recommendReason(start))
     }
 }

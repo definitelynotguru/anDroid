@@ -80,7 +80,7 @@ data class GitAvailability(
 fun availabilityOf(diff: GitDiff?): GitAvailability {
     if (diff == null) return GitAvailability()
     val committed = diff.commits.isNotEmpty() || diff.committedFiles.isNotEmpty()
-    val remote = remoteOf(diff.remoteUrl, Provider.entries.firstOrNull { it.wire == diff.pullRequestProvider })
+    val remote = remoteOf(diff.remoteUrl?.value, Provider.entries.firstOrNull { it.wire == diff.pullRequestProvider })
     val state = when (diff.pullRequestStatus?.state) {
         "open" -> RequestState.Open
         "none" -> RequestState.None
@@ -93,7 +93,7 @@ fun availabilityOf(diff: GitDiff?): GitAvailability {
         hasUncommitted = diff.unstagedFiles.isNotEmpty(),
         remote = remote,
         requestState = state,
-        requestUrl = if (state == RequestState.Open && remote != null) trustedRequestUrl(diff.pullRequestStatus?.url, remote) else null,
+        requestUrl = if (state == RequestState.Open && remote != null) trustedRequestUrl(diff.pullRequestStatus?.url?.value, remote) else null,
     )
 }
 

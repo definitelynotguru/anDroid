@@ -43,6 +43,7 @@ import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,12 +81,12 @@ class MissionControlsScreenTest {
         workerStates = mapOf("w1" to WorkerState(t, completedAt = t, exitCode = 0), "w2" to WorkerState(t, completedAt = t, exitCode = 1), "w3" to WorkerState(t)),
         progressLog = listOf(
             MissionProgressEntry.WorkerCompleted(t, "w1", "a", successState = "success", exitCode = 0),
-            MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 1, reason = "Killed by user"),
+            MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 1, reason = NonBlankString("Killed by user")),
         ),
     )
     private val models = listOf(
-        ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
-        ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
+        ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
+        ModelInfo("m3", NonBlankString("Model Three"), supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
     )
 
     private fun show(daemon: ScriptedDaemon, tab: MissionTab = MissionTab.Workers): MissionControls {

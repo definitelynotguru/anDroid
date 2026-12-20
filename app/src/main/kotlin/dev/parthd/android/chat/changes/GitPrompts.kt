@@ -72,7 +72,8 @@ private fun branchTarget(branch: String, detached: Boolean) = (if (detached) "De
 fun gitActionPrompt(action: GitAction, diff: GitDiff, workingDirectory: String?): String? {
     val branch = shortBranch(diff.branch)
     val detached = diff.isDetachedHead ?: detachedRef.matches(branch)
-    val onDefault = diff.defaultBranch != null && branch == shortBranch(diff.defaultBranch!!)
+    val defaultBranch = diff.defaultBranch?.value
+    val onDefault = defaultBranch != null && branch == shortBranch(defaultBranch)
     return when (action) {
         GitAction.Commit, GitAction.CommitAndPush -> commitPrompt(branch, detached, onDefault, diff.defaultBranch == null, action == GitAction.CommitAndPush, workingDirectory)
         GitAction.Push -> pushPrompt(branch, detached, onDefault, diff.defaultBranch == null, workingDirectory)

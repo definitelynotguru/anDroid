@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,10 +51,10 @@ class ModelSheetPolishTest {
         daemons.close()
     }
 
-    private val sonnet55 = ModelInfo("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", tokenMultiplier = 0.8)
-    private val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
-    private val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
-    private val gmi = ModelInfo("custom:GLM-5.3-Flash-[GMI-Cloud]-0", "GLM-5.3-Flash [GMI Cloud]", modelProvider = "generic-chat-completion-api", isCustom = true)
+    private val sonnet55 = ModelInfo("claude-sonnet-5-5", NonBlankString("Sonnet 5.5"), NonBlankString("Sonnet 5.5"), "anthropic", tokenMultiplier = 0.8)
+    private val opus55 = ModelInfo("claude-opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", tokenMultiplier = 1.6)
+    private val opus5 = ModelInfo("claude-opus-5", NonBlankString("Opus 5"), NonBlankString("Opus 5"), "anthropic", tokenMultiplier = 2.0)
+    private val gmi = ModelInfo("custom:GLM-5.3-Flash-[GMI-Cloud]-0", NonBlankString("GLM-5.3-Flash [GMI Cloud]"), modelProvider = "generic-chat-completion-api", isCustom = true)
 
     private fun sheet(models: List<ModelInfo>, picks: MutableList<String>) = compose.setContent {
         FactoryTheme {
@@ -90,7 +91,7 @@ class ModelSheetPolishTest {
     @Test
     fun cancelStaysReachableOnASupersededPromptTallerThanTheSheet() {
         val long = "Opus 5" + " with a very long name".repeat(40)
-        val tall = opus5.copy(displayName = long, shortDisplayName = long)
+        val tall = opus5.copy(displayName = NonBlankString(long), shortDisplayName = NonBlankString(long))
         val picks = mutableListOf<String>()
         compose.setContent {
             FactoryTheme {

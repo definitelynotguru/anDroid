@@ -69,7 +69,7 @@ fun MissionSettingsSheet(
             }
             if (settings != null && state.gone == null) {
                 for (role in MissionRole.entries) {
-                    val modelId = if (role == MissionRole.Worker) settings.workerModel else settings.validationWorkerModel
+                    val modelId = (if (role == MissionRole.Worker) settings.workerModel else settings.validationWorkerModel)?.value
                     val effort = if (role == MissionRole.Worker) settings.workerReasoningEffort else settings.validationWorkerReasoningEffort
                     ModelField(
                         label = stringResource(if (role == MissionRole.Worker) R.string.mission_worker_model else R.string.mission_validator_model),

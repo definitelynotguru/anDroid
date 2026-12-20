@@ -64,7 +64,7 @@ class LiveHarnessTest {
         assertTrue("The daemon listed no models", models.isNotEmpty())
         println("LIVE models=${models.size} first=${models.first().id}")
         live.screenshot(compose, "harness-connect") {
-            Lines(listOf("Ready on ${live.url}", "${models.size} models") + models.take(24).map { it.displayName })
+            Lines(listOf("Ready on ${live.url}", "${models.size} models") + models.take(24).map { it.displayName?.value ?: it.id })
         }
     }
 

@@ -138,7 +138,7 @@ class LiveDaemonTest {
         assertEquals(sessionId, permission.sessionId)
         assertEquals("exec", permission.toolUses.single().confirmationType)
         assertEquals("Execute", permission.toolUses.single().toolUse.name)
-        assertTrue(permission.options.any { it.label == "Yes, allow" && it.value == "proceed_once" })
+        assertTrue(permission.options.any { it.label?.value == "Yes, allow" && it.value.value == "proceed_once" })
 
         val resolved = awaitEvent(90.seconds, "permission_resolved") { it is SessionEvent.PermissionResolved } as SessionEvent.PermissionResolved
         assertEquals("proceed_once", resolved.selectedOption)
@@ -176,7 +176,7 @@ class LiveDaemonTest {
         assertEquals("", diff.data.diff)
         val branches = connection.call(DaemonMethods.ListGitBranches, ListGitBranchesParams(cwd = repo.toString()))
         assertTrue(branches.isGitRepository)
-        assertEquals("main", branches.currentBranch)
+        assertEquals("main", branches.currentBranch?.value)
 
         // Files: read with fingerprint, write, then write stale.
         val read = connection.call(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, "seed.txt"))

@@ -40,6 +40,7 @@ import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,7 @@ class FirstTurnActivityTest {
     private val harbor = MachineUi(Machine("box", "Harbor", Kind.BYOM, "", "", listOf("/home/dev/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
-        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+        listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
     )
 
     private val appContext: Context get() = ApplicationProvider.getApplicationContext()

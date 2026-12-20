@@ -36,6 +36,7 @@ import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SkillInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +74,7 @@ class ComposerPolishTest {
         daemons.close()
     }
 
-    private val skills = (1..40).map { SkillInfo("skill%02d".format(it), "Skill number $it") }
+    private val skills = (1..40).map { SkillInfo("skill%02d".format(it), NonBlankString("Skill number $it")) }
 
     @Test
     fun theSlashMenuScrollsBackToTheTopWhenTheQueryChanges() {
@@ -94,7 +95,7 @@ class ComposerPolishTest {
         compose.setContent { FactoryTheme { Column { SlashMenu(draft, emptyList(), listed) } } }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
         assertEquals(0, compose.onAllNodesWithText("/skill01").fetchSemanticsNodes().size)
-        listed = skills + SkillInfo("skill41", "Skill number 41")
+        listed = skills + SkillInfo("skill41", NonBlankString("Skill number 41"))
         compose.waitForIdle()
         compose.onNode(hasScrollToIndexAction()).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("/skill01").fetchSemanticsNodes().size)
@@ -153,7 +154,7 @@ class ComposerPolishTest {
         compose.setContent {
             FactoryTheme {
                 Column {
-                    SlashMenu(TextFieldState("/rev"), emptyList(), listOf(SkillInfo("review", "Reviews a diff")))
+                    SlashMenu(TextFieldState("/rev"), emptyList(), listOf(SkillInfo("review", NonBlankString("Reviews a diff"))))
                     MentionMenu(TextFieldState("@"), FileMatches("", listOf("src/main.kt"), searching = false)) {}
                 }
             }
@@ -225,7 +226,7 @@ class ComposerPolishTest {
 
     /** Opens New session on [machines], sends from the first one's first folder, and fails that start. */
     private fun failFirstStart(machines: List<MachineUi>, restoration: StateRestorationTester? = null) {
-        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
+        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 if (screenShown) {
