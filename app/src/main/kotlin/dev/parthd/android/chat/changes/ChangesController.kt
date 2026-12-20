@@ -164,29 +164,34 @@ class ChangesController(
                 }
             },
         ) { ticket ->
-            when (val outcome = callOutcome(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))) {
-                is RpcOutcome.Ok -> {
-                    val result = outcome.value
-                    val data = result.data
-                    if (!result.success || data == null) {
-                        ticket.commit {
-                            Loadable.Content(DiffContent.Unavailable(result.unavailableReason?.value ?: "unknown", result.unavailableMessage?.value))
-                        }
-                        return@run
-                    }
+            val outcome = runRpcOutcome {
+                val result = connection().call(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))
+                val data = result.data
+                if (!result.success || data == null) {
+                    DiffContent.Unavailable(result.unavailableReason?.value ?: "unknown", result.unavailableMessage?.value)
+                } else {
                     // A stats-only answer carries no diff text. Old hunks would no longer match the new
                     // counts, so they are dropped; opening the pane fetches a full diff again.
                     val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
-                    if (!ticket.commit { Loadable.Content(DiffContent.Available(data, parsed)) }) return@run
-                    val asking = invalidation?.takeIf { it.fresh || !holding(data) }
-                    if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
-                        val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
-                        val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
-                        ticket.commit { current ->
-                            if (current is Loadable.Content && current.data is DiffContent.Available) {
-                                current.copy(data = current.data.copy(diff = withStatus))
-                            } else {
-                                current
+                    DiffContent.Available(data, parsed)
+                }
+            }
+            when (outcome) {
+                is RpcOutcome.Ok -> {
+                    val content = outcome.value
+                    if (!ticket.commit { Loadable.Content(content) }) return@run
+                    if (content is DiffContent.Available) {
+                        val data = content.diff
+                        val asking = invalidation?.takeIf { it.fresh || !holding(data) }
+                        if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
+                            val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
+                            val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
+                            ticket.commit { current ->
+                                if (current is Loadable.Content && current.data is DiffContent.Available) {
+                                    current.copy(data = current.data.copy(diff = withStatus))
+                                } else {
+                                    current
+                                }
                             }
                         }
                     }
