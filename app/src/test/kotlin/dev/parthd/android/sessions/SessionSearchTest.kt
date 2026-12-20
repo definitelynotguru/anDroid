@@ -1,5 +1,7 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
@@ -67,12 +69,14 @@ class SessionSearchTest {
         }
     }]}"""
 
-    private val cachyos = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L), Triple("s2", "Old chat", 100L))))
-    private val aevum = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s9", "Flaky deploy", 500L))))
+    private val box1 = MachineId("box-1")
+    private val box2 = MachineId("box-2")
+    private val box1Daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L), Triple("s2", "Old chat", 100L))))
+    private val box2Daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s9", "Flaky deploy", 500L))))
 
     private fun connect(daemon: ScriptedDaemon): ReadyStretch = runBlocking { daemons.connect(daemon) }
 
-    private fun search(vararg machines: Pair<String, ScriptedDaemon>): SessionSearch =
+    private fun search(vararg machines: Pair<MachineId, ScriptedDaemon>): SessionSearch =
         SessionSearch(scope, MutableStateFlow(machines.associate { (id, daemon) -> id to connect(daemon) }))
 
     private suspend fun SessionSearch.done(predicate: (SearchState.Results) -> Boolean = { true }): SearchState.Results =
@@ -104,48 +108,48 @@ class SessionSearchTest {
 
     @Test
     fun everyReadyMachineIsSearchedAndTheNewestMatchComesFirst() = runBlocking {
-        val search = search("cachyos" to cachyos, "aevum" to aevum)
+        val search = search(box1 to box1Daemon, box2 to box2Daemon)
         search.search("  flaky ")
 
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("s1", "s9", "s2"), done.matches.map { it.sessionId })
-        assertEquals(listOf("cachyos", "aevum", "cachyos"), done.matches.map { it.machineId })
+        assertEquals(listOf("box-1", "box-2", "box-1"), done.matches.map { it.machineId })
         assertEquals("why is the build flaky", done.matches.first().snippet?.text)
-        assertEquals("flaky", cachyos.calls.single { it.first == SEARCH }.second.getValue("query").jsonPrimitive.content)
-        assertEquals(setOf("cachyos", "aevum"), done.asked)
-        assertEquals(emptySet<String>(), done.failed)
+        assertEquals("flaky", box1Daemon.calls.single { it.first == SEARCH }.second.getValue("query").jsonPrimitive.content)
+        assertEquals(setOf(box1, box2), done.asked)
+        assertEquals(emptySet<MachineId>(), done.failed)
     }
 
     @Test
     fun aMachineThatFailsIsNamedAndTheOthersStillShow() = runBlocking {
         val broken = ScriptedDaemon("[]", failing = setOf(SEARCH))
-        val search = search("cachyos" to cachyos, "aevum" to broken)
+        val search = search(box1 to box1Daemon, box2 to broken)
         search.search("flaky")
 
         val done = search.done()
-        assertEquals(setOf("aevum"), done.failed)
+        assertEquals(setOf(box2), done.failed)
         assertEquals(listOf("s1", "s2"), done.matches.map { it.sessionId })
     }
 
     @Test
     fun theMachineFilterAsksOnlyThatMachineAndTheSameSearchIsNotRepeated() = runBlocking {
-        val search = search("cachyos" to cachyos, "aevum" to aevum)
-        search.search("flaky", setOf("aevum"))
+        val search = search(box1 to box1Daemon, box2 to box2Daemon)
+        search.search("flaky", setOf(box2))
         search.done()
-        search.search("flaky", setOf("aevum"))
+        search.search("flaky", setOf(box2))
         delay(200)
 
-        assertEquals(0, cachyos.searches())
-        assertEquals(1, aevum.searches())
+        assertEquals(0, box1Daemon.searches())
+        assertEquals(1, box2Daemon.searches())
     }
 
     @Test
     fun aSlowAnswerToAnOlderQueryNeverReplacesTheNewerOne() = runBlocking {
         val slow = CountDownLatch(1)
-        cachyos.deferUntil = { _, params -> slow.takeIf { params["query"]?.toString() == "\"flak\"" } }
-        val search = search("cachyos" to cachyos)
+        box1Daemon.deferUntil = { _, params -> slow.takeIf { params["query"]?.toString() == "\"flak\"" } }
+        val search = search(box1 to box1Daemon)
         search.search("flak")
-        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+        withTimeout(5_000) { while (box1Daemon.searches() == 0) delay(10) }
         search.search("flaky")
         assertEquals("flaky", search.done().query)
         slow.countDown()
@@ -160,7 +164,7 @@ class SessionSearchTest {
             "[]",
             answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s0","title":"Undated","hits":[]},{"sessionId":"s5","title":"Dated","updatedAt":5,"hits":[]}]}"""),
         )
-        val search = search("cachyos" to noTime)
+        val search = search(box1 to noTime)
         search.search("flaky")
         val done = search.done()
         assertEquals(listOf("s5", "s0"), done.matches.map { it.sessionId })
@@ -169,18 +173,18 @@ class SessionSearchTest {
 
     @Test
     fun theSameQueryOnOtherMachinesAsksAgain() = runBlocking {
-        val search = search("cachyos" to cachyos, "aevum" to aevum)
-        search.search("flaky", setOf("aevum"))
+        val search = search(box1 to box1Daemon, box2 to box2Daemon)
+        search.search("flaky", setOf(box2))
         search.done()
         search.search("flaky", null)
         val done = search.done { it.matches.size == 3 }
-        assertEquals(setOf("cachyos", "aevum"), done.matches.map { it.machineId }.toSet())
-        assertEquals(1, cachyos.searches())
+        assertEquals(setOf("box-1", "box-2"), done.matches.map { it.machineId }.toSet())
+        assertEquals(1, box1Daemon.searches())
     }
 
     @Test
     fun aBlankQueryShowsTheListAgain() = runBlocking {
-        val search = search("cachyos" to cachyos)
+        val search = search(box1 to box1Daemon)
         search.search("flaky")
         search.done()
         search.search("   ")
@@ -189,39 +193,39 @@ class SessionSearchTest {
 
     @Test
     fun aMachineThatBecomesReadyMidQueryIsSearched() = runBlocking {
-        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos)))
+        val ready = MutableStateFlow(mapOf(box1 to connect(box1Daemon)))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.done { it.matches.size == 2 }
 
-        ready.value = ready.value + ("aevum" to connect(aevum))
+        ready.value = ready.value + (box2 to connect(box2Daemon))
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("s1", "s9", "s2"), done.matches.map { it.sessionId })
-        assertEquals(setOf("cachyos", "aevum"), done.asked)
-        assertEquals(1, cachyos.searches())
-        assertEquals(1, aevum.searches())
+        assertEquals(setOf(box1, box2), done.asked)
+        assertEquals(1, box1Daemon.searches())
+        assertEquals(1, box2Daemon.searches())
     }
 
     @Test
     fun withNoReadyMachineNothingIsAskedUntilOneIsReady() = runBlocking {
-        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val ready = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         assertEquals(SearchState.Results("flaky"), search.state.value)
 
-        ready.value = mapOf("cachyos" to connect(cachyos))
+        ready.value = mapOf(box1 to connect(box1Daemon))
         assertEquals(listOf("s1", "s2"), search.done { it.matches.isNotEmpty() }.matches.map { it.sessionId })
     }
 
     @Test
     fun aReconnectedMachineIsSearchedAgainAndReplacesItsOldMatches() = runBlocking {
-        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos)))
+        val ready = MutableStateFlow(mapOf(box1 to connect(box1Daemon)))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.done { it.matches.size == 2 }
 
         val again = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s4", "New chat", 2_000L))))
-        ready.value = mapOf("cachyos" to connect(again))
+        ready.value = mapOf(box1 to connect(again))
         val done = search.done { it.matches.size == 1 }
         assertEquals(listOf("s4"), done.matches.map { it.sessionId })
         assertEquals(1, again.searches())
@@ -230,9 +234,9 @@ class SessionSearchTest {
     @Test
     fun retryAsksAgainAfterAFailure() = runBlocking {
         val flaky = ScriptedDaemon("[]", failing = setOf(SEARCH), answers = mapOf(SEARCH to hits(Triple("s9", "Flaky deploy", 500L))))
-        val search = search("aevum" to flaky)
+        val search = search(box2 to flaky)
         search.search("flaky")
-        assertEquals(setOf("aevum"), search.done().failed)
+        assertEquals(setOf(box2), search.done().failed)
         search.search("flaky")
         delay(200)
         assertEquals(1, flaky.searches())
@@ -240,7 +244,7 @@ class SessionSearchTest {
         flaky.failing = emptySet()
         search.retry()
         val done = search.done { it.matches.isNotEmpty() }
-        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(emptySet<MachineId>(), done.failed)
         assertEquals(listOf("s9"), done.matches.map { it.sessionId })
         assertEquals(2, flaky.searches())
     }
@@ -248,13 +252,13 @@ class SessionSearchTest {
     @Test
     fun eachMachineShowsItsMatchesWithoutWaitingForASlowOne() = runBlocking {
         val stalled = CountDownLatch(1)
-        aevum.deferUntil = { method, _ -> stalled.takeIf { method == SEARCH } }
-        val search = search("cachyos" to cachyos, "aevum" to aevum)
+        box2Daemon.deferUntil = { method, _ -> stalled.takeIf { method == SEARCH } }
+        val search = search(box1 to box1Daemon, box2 to box2Daemon)
         search.search("flaky")
 
         val partial = search.state.await { it is SearchState.Results && it.matches.isNotEmpty() } as SearchState.Results
         assertEquals(listOf("s1", "s2"), partial.matches.map { it.sessionId })
-        assertEquals(setOf("aevum"), partial.searching)
+        assertEquals(setOf(box2), partial.searching)
         stalled.countDown()
         assertEquals(listOf("s1", "s9", "s2"), search.done().matches.map { it.sessionId })
     }
@@ -262,10 +266,10 @@ class SessionSearchTest {
     @Test
     fun aMachineThatAnswersTheLimitIsMarkedCapped() = runBlocking {
         val full = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(*Array(SessionSearch.LIMIT_SESSIONS) { Triple("s$it", "Chat $it", it.toLong()) })))
-        val search = search("cachyos" to full, "aevum" to aevum)
+        val search = search(box1 to full, box2 to box2Daemon)
         search.search("flaky")
         val done = search.done { it.matches.size == SessionSearch.LIMIT_SESSIONS + 1 }
-        assertEquals(setOf("cachyos"), done.capped)
+        assertEquals(setOf(box1), done.capped)
     }
 
     @Test
@@ -274,10 +278,10 @@ class SessionSearchTest {
             "[]",
             answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1793031051857.0483,"jsonlPath":"/x.jsonl","hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["a <mark>flaky</mark> build"]}]}]}"""),
         )
-        val search = search("cachyos" to real)
+        val search = search(box1 to real)
         search.search("flaky")
         val done = search.done()
-        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(emptySet<MachineId>(), done.failed)
         assertEquals(listOf(1_793_031_051_857L), done.matches.map { it.updatedAt })
         assertEquals("a flaky build", done.matches.single().snippet?.text)
     }
@@ -296,7 +300,7 @@ class SessionSearchTest {
                     |{"sessionId":"s2","title":"Read the bundle","updatedAt":1,"hits":[$toolOutput,$toolCall]}]}""".trimMargin().replace("\n", ""),
             ),
         )
-        val search = search("cachyos" to real)
+        val search = search(box1 to real)
         search.search("stopwatch")
         val done = search.done()
         assertEquals(listOf("Add stopwatch", "Read the bundle"), done.matches.map { it.title })
@@ -307,10 +311,10 @@ class SessionSearchTest {
     @Test
     fun aLateAnswerAfterClearLeavesTheListShown() = runBlocking {
         val held = CountDownLatch(1)
-        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
-        val search = search("cachyos" to cachyos)
+        box1Daemon.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val search = search(box1 to box1Daemon)
         search.search("flaky")
-        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+        withTimeout(5_000) { while (box1Daemon.searches() == 0) delay(10) }
         search.clear()
         held.countDown()
         delay(300)
@@ -323,7 +327,7 @@ class SessionSearchTest {
             "[]",
             answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"  ","updatedAt":5,"hits":[{"docId":"a","kind":"message_text","messageRole":"user","snippets":["  "]},{"docId":"b","kind":"message_text","messageRole":"user","snippets":["", "  the flaky one  "]}]}]}"""),
         )
-        val search = search("cachyos" to blank)
+        val search = search(box1 to blank)
         search.search("flaky")
         val match = search.done().matches.single()
         assertEquals(null, match.title)
@@ -332,16 +336,16 @@ class SessionSearchTest {
 
     @Test
     fun aMachineThatReconnectsOnTheSameConnectionIsSearchedAgain() = runBlocking {
-        val connection = connect(cachyos)
-        val ready = MutableStateFlow(mapOf("cachyos" to connection))
+        val connection = connect(box1Daemon)
+        val ready = MutableStateFlow(mapOf(box1 to connection))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.done { it.matches.size == 2 }
 
         ready.value = emptyMap()
         delay(200)
-        ready.value = mapOf("cachyos" to connection)
-        withTimeout(5_000) { while (cachyos.searches() < 2) delay(10) }
+        ready.value = mapOf(box1 to connection)
+        withTimeout(5_000) { while (box1Daemon.searches() < 2) delay(10) }
         assertEquals(listOf("s1", "s2"), search.done { it.matches.size == 2 }.matches.map { it.sessionId })
     }
 
@@ -349,14 +353,14 @@ class SessionSearchTest {
     fun aSameConnectionReconnectWithoutAMissingMapEntryIsSearchedAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L))))
         val first = daemons.connect(daemon, sockets = 2)
-        val ready = MutableStateFlow(mapOf("box" to first))
+        val ready = MutableStateFlow(mapOf(MachineId("box") to first))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.done { it.matches.size == 1 }
 
         checkNotNull(daemon.socket).close(1001, "drop")
         val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        ready.value = mapOf("box" to second)
+        ready.value = mapOf(MachineId("box") to second)
         withTimeout(5_000) { while (daemon.searches() < 2) delay(10) }
         assertEquals(listOf("s1"), search.done { it.matches.size == 1 }.matches.map { it.sessionId })
     }
@@ -406,9 +410,9 @@ class SessionSearchTest {
         val client = OkHttpClient()
         val base = server.url("/").toString().removeSuffix("/")
         val prefs = object : MachinePrefsStorage {
-            private val map = mutableMapOf<String, MachinePrefs>()
-            override fun load(): Map<String, MachinePrefs> = map.toMap()
-            override fun save(machineId: String, prefs: MachinePrefs) { map[machineId] = prefs }
+            private val map = mutableMapOf<MachineId, MachinePrefs>()
+            override fun load(): Map<MachineId, MachinePrefs> = map.toMap()
+            override fun save(machineId: MachineId, prefs: MachinePrefs) { map[machineId] = prefs }
         }
         val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val repo = MachinesRepository(
@@ -422,14 +426,15 @@ class SessionSearchTest {
         )
         try {
             repo.setForeground(true)
-            val first = repo.readyConnections.await { it[machineId] != null }[machineId]!!
+            val key = MachineId(machineId)
+            val first = repo.readyConnections.await { it[key] != null }[key]!!
             val search = SessionSearch(scope, repo.readyConnections)
             search.search("flaky")
             search.done { it.matches.size == 1 }
             assertEquals(1, searches.get())
 
             sockets.first().close(1001, "drop")
-            val second = repo.readyConnections.await { it[machineId] != null && it[machineId] !== first }[machineId]!!
+            val second = repo.readyConnections.await { it[key] != null && it[key] !== first }[key]!!
             assertTrue("same DaemonConnection must be reused across socket reconnect", first.connection === second.connection)
             assertTrue("reconnected ReadyStretch must be a distinct instance", first !== second)
             withTimeout(5_000) { while (searches.get() < 2) delay(10) }
@@ -448,22 +453,22 @@ class SessionSearchTest {
     @Test
     fun aMachineThatStopsBeingReadyBeforeItAnswersIsNamedAsFailed() = runBlocking {
         val held = CountDownLatch(1)
-        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
-        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos), "aevum" to connect(aevum)))
+        box1Daemon.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val ready = MutableStateFlow(mapOf(box1 to connect(box1Daemon), box2 to connect(box2Daemon)))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.state.await { it is SearchState.Results && it.matches.isNotEmpty() }
 
-        ready.value = ready.value - "cachyos"
+        ready.value = ready.value - box1
         val done = search.done()
         held.countDown()
-        assertEquals(setOf("cachyos"), done.failed)
+        assertEquals(setOf(box1), done.failed)
         assertEquals(listOf("s9"), done.matches.map { it.sessionId })
     }
 
     @Test
     fun anExpiredSessionClearsTheSearchSoTheNextAccountStartsBlank() = runBlocking {
-        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos)))
+        val ready = MutableStateFlow(mapOf(box1 to connect(box1Daemon)))
         val oldSearch = SessionSearch(scope, ready)
         oldSearch.search("flaky")
         oldSearch.done { it.matches.size == 2 }
@@ -471,12 +476,12 @@ class SessionSearchTest {
         oldSearch.close()
         assertEquals(SearchState.Idle, oldSearch.state.value)
         ready.value = emptyMap()
-        val nextReady = MutableStateFlow(mapOf("aevum" to connect(aevum)))
+        val nextReady = MutableStateFlow(mapOf(box2 to connect(box2Daemon)))
         val nextSearch = SessionSearch(scope, nextReady)
         delay(300)
         assertEquals(SearchState.Idle, oldSearch.state.value)
         assertEquals(SearchState.Idle, nextSearch.state.value)
-        assertEquals(0, aevum.searches())
+        assertEquals(0, box2Daemon.searches())
     }
 
     @Test
@@ -498,21 +503,21 @@ class SessionSearchTest {
         }
         val second = CountDownLatch(1)
         val asks = AtomicInteger()
-        cachyos.deferUntil = { method, _ -> second.takeIf { method == SEARCH && asks.incrementAndGet() == 2 } }
-        val connection = connect(cachyos)
-        val ready = MutableStateFlow(mapOf("cachyos" to connection))
+        box1Daemon.deferUntil = { method, _ -> second.takeIf { method == SEARCH && asks.incrementAndGet() == 2 } }
+        val connection = connect(box1Daemon)
+        val ready = MutableStateFlow(mapOf(box1 to connection))
         val search = SessionSearch(scope, ready, debug)
         search.search("flaky")
         assertTrue(paused.await(5, TimeUnit.SECONDS))
 
         ready.value = emptyMap()
-        search.state.await { it is SearchState.Results && "cachyos" in it.failed }
-        ready.value = mapOf("cachyos" to connection)
-        withTimeout(5_000) { while (cachyos.searches() < 2) delay(10) }
+        search.state.await { it is SearchState.Results && box1 in it.failed }
+        ready.value = mapOf(box1 to connection)
+        withTimeout(5_000) { while (box1Daemon.searches() < 2) delay(10) }
         resume.countDown()
         delay(300)
         val shown = search.state.value as SearchState.Results
-        assertEquals(setOf("cachyos"), shown.searching)
+        assertEquals(setOf(box1), shown.searching)
         assertEquals(emptyList<String>(), shown.matches.map { it.sessionId })
 
         second.countDown()
@@ -521,29 +526,29 @@ class SessionSearchTest {
 
     @Test
     fun aRenamedMatchShowsItsNewTitleAndAnArchivedOneStaysOutOfLaterAnswers() = runBlocking {
-        val search = search("cachyos" to cachyos, "aevum" to aevum)
+        val search = search(box1 to box1Daemon, box2 to box2Daemon)
         search.search("flaky")
         search.done { it.matches.size == 3 }
 
-        search.renamed("cachyos", "s1", "Fix CI for good")
+        search.renamed(SessionKey(box1, "s1"), "Fix CI for good")
         assertEquals(listOf("Fix CI for good", "Flaky deploy", "Old chat"), (search.state.value as SearchState.Results).matches.map { it.title })
-        search.archived("cachyos", "s2", "2026-10-27T13:53:20.664Z")
+        search.archived(SessionKey(box1, "s2"), "2026-10-27T13:53:20.664Z")
         assertEquals(listOf("s1", "s9"), (search.state.value as SearchState.Results).matches.map { it.sessionId })
 
         search.retry()
-        assertEquals(listOf("s1", "s9"), search.done { cachyos.searches() == 2 && aevum.searches() == 2 }.matches.map { it.sessionId })
-        search.archived("cachyos", "s2", null)
+        assertEquals(listOf("s1", "s9"), search.done { box1Daemon.searches() == 2 && box2Daemon.searches() == 2 }.matches.map { it.sessionId })
+        search.archived(SessionKey(box1, "s2"), null)
         search.retry()
-        assertEquals(listOf("s1", "s9", "s2"), search.done { cachyos.searches() == 3 && it.matches.size == 3 }.matches.map { it.sessionId })
+        assertEquals(listOf("s1", "s9", "s2"), search.done { box1Daemon.searches() == 3 && it.matches.size == 3 }.matches.map { it.sessionId })
     }
 
     @Test
     fun aClosedSearchIgnoresSearchRetryAndDelayedDaemonAnswers() = runBlocking {
         val held = CountDownLatch(1)
-        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
-        val search = search("cachyos" to cachyos)
+        box1Daemon.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val search = search(box1 to box1Daemon)
         search.search("flaky")
-        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+        withTimeout(5_000) { while (box1Daemon.searches() == 0) delay(10) }
 
         search.close()
         search.search("after")
@@ -552,7 +557,7 @@ class SessionSearchTest {
         delay(200)
 
         assertEquals(SearchState.Idle, search.state.value)
-        assertEquals(1, cachyos.searches())
+        assertEquals(1, box1Daemon.searches())
     }
 
     @Test
@@ -597,7 +602,7 @@ class SessionSearchTest {
         val jobs = List(8) { worker ->
             launch(Dispatchers.Default) {
                 repeat(50) { step ->
-                    search.renamed("box-1", "s1", "title-$worker-$step")
+                    search.renamed(SessionKey(box1, "s1"), "title-$worker-$step")
                 }
             }
         }
@@ -630,7 +635,7 @@ class SessionSearchTest {
                     """]}""",
             ),
         )
-        val search = search("cachyos" to daemon)
+        val search = search(box1 to daemon)
         search.search("token")
         val matches = search.done { it.matches.size == 3 }.matches.associateBy { it.sessionId }
         val requestParams = daemon.calls.first { it.first == SEARCH }.second

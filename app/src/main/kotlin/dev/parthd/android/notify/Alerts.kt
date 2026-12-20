@@ -1,11 +1,15 @@
 package dev.parthd.android.notify
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.pendingTools
 import dev.parthd.android.chat.toolCommand
 import dev.parthd.android.chat.toolTitle
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.key
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
 
@@ -19,9 +23,15 @@ data class InputAlert(
     val approve: String?,
     val deny: String?,
 ) {
+    val key: RequestKey get() = RequestKey(MachineId(machineId), requestId)
+
     /** One notification per request, so a second request in the same session gets its own buttons. */
-    val tag: String get() = "$machineId/$requestId"
+    val tag: String get() = requestTag(key)
 }
+
+internal fun requestTag(key: RequestKey): String = "${key.machineId.value.length}:${key.machineId.value}/${key.requestId}"
+
+internal fun sessionTag(key: SessionKey): String = "${key.machineId.value.length}:${key.machineId.value}/${key.sessionId}"
 
 private const val PROCEED_ONCE = "proceed_once"
 private const val CANCEL = "cancel"
@@ -86,15 +96,15 @@ fun inputAlert(request: PendingRequest, sessionTitle: String): InputAlert = when
  * out: a notification for every quick reply is noise.
  */
 class TurnWatch(private val minTurnMillis: Long = MIN_TURN_MILLIS) {
-    private val since = mutableMapOf<Pair<String, String>, Long>()
+    private val since = mutableMapOf<SessionKey, Long>()
 
     /** The sessions that finished a long enough turn since the last call. */
     fun update(sessions: List<SessionSummary>, now: Long): List<SessionSummary> {
         val finished = mutableListOf<SessionSummary>()
-        val seen = mutableSetOf<Pair<String, String>>()
+        val seen = mutableSetOf<SessionKey>()
         for (session in sessions) {
             if (session.status == SessionStatus.Offline) continue
-            val key = session.machineId to session.id
+            val key = session.key
             seen += key
             when (session.status) {
                 SessionStatus.Working, SessionStatus.WaitingForYou -> since.getOrPut(key) { now }

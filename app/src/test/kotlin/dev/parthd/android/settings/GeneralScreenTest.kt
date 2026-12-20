@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.AuthController
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
@@ -77,12 +78,12 @@ class GeneralScreenTest {
     private val boxA = machine("a", "Box A")
     private val boxB = machine("b", "Box B")
 
-    private fun showEditor(connections: Map<String, ReadyStretch>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor =
+    private fun showEditor(connections: Map<MachineId, ReadyStretch>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor =
         showEditor(MutableStateFlow(connections), machines)
 
     /** The screen shows a computer online while [connections] has it, as MainActivity passes the ready connections' keys. */
     private fun showEditor(
-        connections: MutableStateFlow<Map<String, ReadyStretch>>,
+        connections: MutableStateFlow<Map<MachineId, ReadyStretch>>,
         machines: List<MachineUi> = listOf(boxA, boxB),
         beforeWrite: () -> Unit = {},
     ): SessionDefaultsEditor {
@@ -127,7 +128,7 @@ class GeneralScreenTest {
     fun generalShowsTheAccountAndEachComputersOwnDefaults() {
         val a = ScriptedDaemon("[]")
         val b = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m3","reasoningEffort":"low","autonomyLevel":"off","availableAutonomyLevels":["off","low","medium","high"]}""")
-        showEditor(mapOf("a" to runBlocking { daemons.connect(a) }, "b" to runBlocking { daemons.connect(b) }))
+        showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(a) }, MachineId("b") to runBlocking { daemons.connect(b) }))
         compose.onNodeWithText("Your account").assertIsDisplayed()
         compose.onNodeWithText("ada@example.com").assertIsDisplayed()
         waitForRow("Default model", "Model One")
@@ -150,7 +151,7 @@ class GeneralScreenTest {
             errors = mapOf("daemon.update_session_defaults" to """{"code":-32602,"message":"Invalid session defaults request."}"""),
         )
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.update_session_defaults" } }
-        showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForRow("Default autonomy level", "High")
 
         row("Default autonomy level", "High").performClick()
@@ -172,7 +173,7 @@ class GeneralScreenTest {
             """{"success":true,"defaults":{"modelId":"m1","reasoningEffort":"medium","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}}"""
                 .takeIf { method == "daemon.update_session_defaults" }
         }
-        showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForRow("Default reasoning level", "High")
 
         row("Default reasoning level", "High").performClick()
@@ -186,7 +187,7 @@ class GeneralScreenTest {
     @Test
     fun aFailedReadShowsItsReasonAndRetryReadsAgain() {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.get_default_settings"))
-        showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForText("daemon.get_default_settings refused")
         daemon.failing = emptySet()
         compose.onNodeWithText("Retry").performClick()
@@ -198,7 +199,7 @@ class GeneralScreenTest {
 
     @Test
     fun anOfflineComputerShowsItsLastDefaultsReadOnlyAndOneNeverReadShowsTheLineAlone() {
-        val loads = mutableListOf<String>()
+        val loads = mutableListOf<MachineId>()
         val writes = mutableListOf<DefaultsWrite>()
         compose.setContent {
             FactoryTheme(dark = true) {
@@ -206,7 +207,7 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(machine("a", "Box A", MachineStatus.Offline), machine("b", "Box B", MachineStatus.Offline)),
                     online = emptySet(),
-                    defaults = mapOf("a" to shownDefaults("a", read, models)),
+                    defaults = mapOf(MachineId("a") to shownDefaults("a", read, models)),
                     onLoad = { loads += it },
                     onWrite = { _, write -> writes += write },
                     onBack = {},
@@ -221,7 +222,7 @@ class GeneralScreenTest {
         compose.onNodeWithText("Box B").performClick()
         compose.onNodeWithText("Box B is offline. Its defaults can be changed once it reconnects.").assertIsDisplayed()
         compose.onAllNodesWithText("Default model").assertCountEquals(0)
-        assertEquals(emptyList<String>(), loads)
+        assertEquals(emptyList<MachineId>(), loads)
         assertEquals(emptyList<DefaultsWrite>(), writes)
     }
 
@@ -233,8 +234,8 @@ class GeneralScreenTest {
                 GeneralScreen(
                     account = Account("ada@example.com"),
                     machines = listOf(boxA),
-                    online = setOf("a"),
-                    defaults = mapOf("a" to shownDefaults("a", managed, models)),
+                    online = setOf(MachineId("a")),
+                    defaults = mapOf(MachineId("a") to shownDefaults("a", managed, models)),
                     onLoad = {},
                     onWrite = { _, _ -> },
                     onBack = {},
@@ -249,15 +250,15 @@ class GeneralScreenTest {
 
     @Test
     fun aPickerOpenForTheShownComputerClosesWhenAnotherComputerTakesItsPlace() {
-        var online by mutableStateOf(setOf("a", "b"))
-        val writes = mutableListOf<Pair<String, DefaultsWrite>>()
+        var online by mutableStateOf(setOf(MachineId("a"), MachineId("b")))
+        val writes = mutableListOf<Pair<MachineId, DefaultsWrite>>()
         compose.setContent {
             FactoryTheme(dark = true) {
                 GeneralScreen(
                     account = Account("ada@example.com"),
                     machines = listOf(boxA, boxB),
                     online = online,
-                    defaults = mapOf("a" to shownDefaults("a", read, models), "b" to shownDefaults("b", read, models)),
+                    defaults = mapOf(MachineId("a") to shownDefaults("a", read, models), MachineId("b") to shownDefaults("b", read, models)),
                     onLoad = {},
                     onWrite = { source, write -> writes += source.machineId to write },
                     onBack = {},
@@ -267,10 +268,10 @@ class GeneralScreenTest {
         row("Default autonomy level", "High").performClick()
         compose.onNodeWithText("Low").assertIsDisplayed()
 
-        online = setOf("b")
+        online = setOf(MachineId("b"))
         compose.waitForIdle()
         compose.onAllNodesWithText("Low").assertCountEquals(0)
-        assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
+        assertEquals(emptyList<Pair<MachineId, DefaultsWrite>>(), writes)
     }
 
     /** A daemon with Opus 5.5 and its legacy Opus 5, which keeps the default model and the acknowledged legacy models it is sent. */
@@ -299,7 +300,7 @@ class GeneralScreenTest {
 
     /** Waits for the daemon's answer, not the pick, which the row shows while it is out. */
     private fun waitForSavedModel(editor: SessionDefaultsEditor, modelId: String) = compose.waitUntil(5_000) {
-        (editor.state.value["a"] as? MachineDefaults.Loaded)?.let { it.saving == null && it.settings.modelId == modelId } == true
+        (editor.state.value[MachineId("a")] as? MachineDefaults.Loaded)?.let { it.saving == null && it.settings.modelId == modelId } == true
     }
 
     private fun keepOpus5() {
@@ -311,7 +312,7 @@ class GeneralScreenTest {
     @Test
     fun keepingALegacyDefaultModelAcknowledgesItSoPickingItAgainDoesNotAsk() {
         val daemon = legacyDaemon()
-        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        val editor = showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForSavedModel(editor, "claude-opus-5-5")
 
         row("Default model", "Opus 5.5").performClick()
@@ -341,7 +342,7 @@ class GeneralScreenTest {
         daemon.beforeAnswer = { method ->
             if (method == "daemon.update_session_defaults" && daemon.calls.count { it.first == method } > 1) daemon.errors = emptyMap()
         }
-        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        val editor = showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForSavedModel(editor, "claude-opus-5-5")
 
         row("Default model", "Opus 5.5").performClick()
@@ -353,8 +354,8 @@ class GeneralScreenTest {
 
     @Test
     fun aPickerRestoredAfterRecreationStaysWithTheComputerItOpenedFor() {
-        var online = setOf("a", "b")
-        val writes = mutableListOf<Pair<String, DefaultsWrite>>()
+        var online = setOf(MachineId("a"), MachineId("b"))
+        val writes = mutableListOf<Pair<MachineId, DefaultsWrite>>()
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             FactoryTheme(dark = true) {
@@ -362,7 +363,7 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(boxA, boxB),
                     online = online,
-                    defaults = mapOf("a" to shownDefaults("a", read, models), "b" to shownDefaults("b", read, models)),
+                    defaults = mapOf(MachineId("a") to shownDefaults("a", read, models), MachineId("b") to shownDefaults("b", read, models)),
                     onLoad = {},
                     onWrite = { source, write -> writes += source.machineId to write },
                     onBack = {},
@@ -373,16 +374,16 @@ class GeneralScreenTest {
         compose.onNodeWithText("Low").assertIsDisplayed()
 
         // Box A drops while the activity is gone, so the recreated screen shows Box B first.
-        online = setOf("b")
+        online = setOf(MachineId("b"))
         restoration.emulateSavedInstanceStateRestore()
         compose.onAllNodesWithText("Low").assertCountEquals(0)
-        assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
+        assertEquals(emptyList<Pair<MachineId, DefaultsWrite>>(), writes)
     }
     @Test
     fun aPickQueuedBehindAReadIsNotSentOnceTheAccountSignsOut() {
         val a = ScriptedDaemon("[]")
         val b = ScriptedDaemon("[]", defaultSettings = offDefaults)
-        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(a) }, "b" to runBlocking { daemons.connect(b) }))
+        val connections = MutableStateFlow(mapOf(MachineId("a") to runBlocking { daemons.connect(a) }, MachineId("b") to runBlocking { daemons.connect(b) }))
         val active = androidx.compose.runtime.mutableStateOf<SessionDefaultsEditor?>(null)
         val signedIn = CompletableDeferred<SessionDefaultsEditor>()
         var first = true
@@ -452,10 +453,10 @@ class GeneralScreenTest {
 
         auth.signInWithApiKey("new-key")
         val nextEditor = runBlocking { withTimeout(5_000) { signedIn.await() } }
-        nextEditor.load("b")
-        compose.waitUntil(5_000) { (nextEditor.state.value["b"] as? MachineDefaults.Loaded)?.saving == null && nextEditor.state.value["b"] is MachineDefaults.Loaded }
+        nextEditor.load(MachineId("b"))
+        compose.waitUntil(5_000) { (nextEditor.state.value[MachineId("b")] as? MachineDefaults.Loaded)?.saving == null && nextEditor.state.value[MachineId("b")] is MachineDefaults.Loaded }
         assertEquals(emptyList<String>(), updates(b))
-        assertNull("the old account's late read must not show", oldEditor.state.value["a"])
+        assertNull("the old account's late read must not show", oldEditor.state.value[MachineId("a")])
         compose.onNodeWithText("Box B").performClick()
         waitForRow("Default autonomy level", "Off")
     }
@@ -467,13 +468,13 @@ class GeneralScreenTest {
         val secondRead = CountDownLatch(1)
         second.deferUntil = { method, _ -> secondRead.takeIf { method == "daemon.get_default_settings" } }
         val replacement = runBlocking { daemons.connect(second) }
-        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(first) }))
+        val connections = MutableStateFlow(mapOf(MachineId("a") to runBlocking { daemons.connect(first) }))
         showEditor(connections, listOf(boxA))
         waitForRow("Default autonomy level", "High")
         row("Default autonomy level", "High").performClick()
         compose.onNodeWithText("Low").assertIsDisplayed()
 
-        connections.value = mapOf("a" to replacement)
+        connections.value = mapOf(MachineId("a") to replacement)
         waitForNoText("Low")
         compose.waitUntil(5_000) { second.calls.any { it.first == "daemon.get_default_settings" } }
         row("Default autonomy level", "High").assertHasNoClickAction()
@@ -490,7 +491,7 @@ class GeneralScreenTest {
     @Test
     fun aPickMadeAfterItsComputerDisconnectedIsNotSentAndSaysSo() {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }))
         // The connection goes between the frame that showed the sheet and the tap's handler.
         showEditor(connections, listOf(boxA), beforeWrite = { connections.value = emptyMap() })
         waitForRow("Default autonomy level", "High")
@@ -505,11 +506,11 @@ class GeneralScreenTest {
     @Test
     fun aRefreshThatFailsKeepsTheDefaultsItCouldNotReplaceAndSaysWhy() {
         val daemon = ScriptedDaemon("[]")
-        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        val editor = showEditor(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }), listOf(boxA))
         waitForRow("Default model", "Model One")
 
         daemon.failing = setOf("daemon.list_models")
-        editor.load("a")
+        editor.load(MachineId("a"))
         waitForText("daemon.list_models refused")
         row("Default model", "Model One").assertIsDisplayed()
         row("Default autonomy level", "High").assertIsDisplayed()
@@ -525,7 +526,7 @@ class GeneralScreenTest {
         val daemon = legacyDaemon()
         val acknowledged = CountDownLatch(1)
         daemon.deferUntil = { method, params -> acknowledged.takeIf { method == "daemon.update_session_defaults" && "acknowledgeLegacyModelId" in params } }
-        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("a") to runBlocking { daemons.connect(daemon) }))
         val editor = showEditor(connections, listOf(boxA))
         waitForSavedModel(editor, "claude-opus-5-5")
 

@@ -66,7 +66,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.LocalLeaveHost
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.Bars
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
@@ -513,9 +515,10 @@ private fun MissionContentBody(
                         MissionTab.Changes -> changes?.invoke() ?: EmptyPane(stringResource(R.string.mission_changes_unavailable))
                         MissionTab.Files -> files?.invoke() ?: EmptyPane(stringResource(R.string.mission_files_unavailable))
                         MissionTab.Workers -> WorkersPane(
-                            workers,
-                            waitOf,
-                            onOpenWorker,
+                            machineId = controls?.machineId,
+                            workers = workers,
+                            waitOf = waitOf,
+                            onOpen = onOpenWorker,
                             stopping = stopping,
                             stopFailures = stopFailures,
                             onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
@@ -1022,17 +1025,19 @@ private fun clockTime(iso: String): String =
 
 @Composable
 private fun WorkersPane(
+    machineId: MachineId?,
     workers: List<WorkerRow>,
     waitOf: (String) -> WorkerWait?,
     onOpen: (WorkerRow) -> Unit,
-    stopping: Set<String>,
-    stopFailures: Map<String, String>,
+    stopping: Set<SessionKey>,
+    stopFailures: Map<SessionKey, String>,
     onStop: ((WorkerRow) -> Unit)?,
 ) {
     if (workers.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_workers))
     val colors = FactoryTheme.colors
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
         items(workers, key = { it.sessionId }) { worker ->
+            val workerKey = machineId?.let { SessionKey(it, worker.sessionId) }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1052,15 +1057,15 @@ private fun WorkersPane(
                             BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (canStop(worker)) {
-                        stopFailures[worker.sessionId]?.let {
+                    if (canStop(worker) && workerKey != null) {
+                        stopFailures[workerKey]?.let {
                             BasicText(stringResource(R.string.mission_stop_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 Spacer(Modifier.width(8.dp))
                 val wait = waitOf(worker.sessionId)
-                val stoppingNow = canStop(worker) && worker.sessionId in stopping
+                val stoppingNow = canStop(worker) && workerKey != null && workerKey in stopping
                 when {
                     stoppingNow -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()

@@ -1,5 +1,7 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.protocol.BackoffPolicy
@@ -51,12 +53,14 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
+private val MACHINE_1 = MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c")
+private val MACHINE_2 = MachineId("c013dca0-a744-4950-9eaa-e1665d0a4a50")
 private val RECHECK = 80.milliseconds
 
-private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mutableMapOf()) : MachinePrefsStorage {
-    override fun load(): Map<String, MachinePrefs> = map.toMap()
+private class MemoryPrefs(private val map: MutableMap<MachineId, MachinePrefs> = mutableMapOf()) : MachinePrefsStorage {
+    override fun load(): Map<MachineId, MachinePrefs> = map.toMap()
 
-    override fun save(machineId: String, prefs: MachinePrefs) {
+    override fun save(machineId: MachineId, prefs: MachinePrefs) {
         map[machineId] = prefs
     }
 }
@@ -252,7 +256,7 @@ class MachinesRepositoryTest {
 
     @Test
     fun autoFallsBackToTheRelayWhenTheDirectAddressHangs() = runBlocking {
-        val prefs = MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${blackhole.localPort}")))
+        val prefs = MemoryPrefs(mutableMapOf(MACHINE_1 to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${blackhole.localPort}")))
         val repository = repository(prefs)
 
         repository.setForeground(true)
@@ -585,7 +589,7 @@ class MachinesRepositoryTest {
         }
 
         assertEquals(Endpoint.Direct(address), repository.endpointOf(CACHYOS))
-        assertEquals(MachinePrefs(ConnectionMode.DIRECT, address), prefs.load()[CACHYOS])
+        assertEquals(MachinePrefs(ConnectionMode.DIRECT, address), prefs.load()[MACHINE_1])
         val frame = FrameCodec.json.parseToJsonElement(directs.single().received.first()).jsonObject
         assertEquals("daemon.authenticate", frame["method"]?.jsonPrimitive?.content)
         assertEquals("test-key", frame["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
@@ -747,7 +751,7 @@ class MachinesRepositoryTest {
     @Test
     fun aNetworkChangeQueuedJustBeforeAWakeLeavesTheWakeRunning() = runBlocking {
         directDown = true
-        val repository = repository(MemoryPrefs(mutableMapOf(AEVUM to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
+        val repository = repository(MemoryPrefs(mutableMapOf(MACHINE_2 to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
 
@@ -812,7 +816,7 @@ class MachinesRepositoryTest {
         directDown = true
         cachyosRelayDown = true
         val repository = repository(
-            MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))),
+            MemoryPrefs(mutableMapOf(MACHINE_1 to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))),
             backoff = BackoffPolicy(baseMillis = 100, capMillis = 1_000),
         )
         repository.setForeground(true)
@@ -844,7 +848,7 @@ class MachinesRepositoryTest {
     fun autoChoosesAgainWhenTheDirectAddressItPickedKeepsFailing() = runBlocking {
         val address = "ws://127.0.0.1:${server.port}"
         cachyosOnly = true
-        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
+        val repository = repository(MemoryPrefs(mutableMapOf(MACHINE_1 to MachinePrefs(ConnectionMode.AUTO, address))))
         repository.setForeground(true)
         awaitOnline(repository, Endpoint.Direct(address))
 
@@ -859,7 +863,7 @@ class MachinesRepositoryTest {
         val address = "ws://127.0.0.1:${server.port}"
         cachyosOnly = true
         directDown = true
-        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
+        val repository = repository(MemoryPrefs(mutableMapOf(MACHINE_1 to MachinePrefs(ConnectionMode.AUTO, address))))
         repository.setForeground(true)
         awaitOnline(repository, Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"))
 
@@ -878,9 +882,9 @@ class MachinesRepositoryTest {
     fun probeTargetsListTheApiEveryRelayAndEveryValidSavedDirectAddress() = runBlocking {
         val prefs = MemoryPrefs(
             mutableMapOf(
-                CACHYOS to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.5:47125"),
+                MACHINE_1 to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.5:47125"),
                 // Relay mode lets an address the sheet would reject sit in prefs unvalidated.
-                AEVUM to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.6:47125?token=synthetic-query-secret-1"),
+                MACHINE_2 to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.6:47125?token=synthetic-query-secret-1"),
             ),
         )
         val repository = repository(prefs)

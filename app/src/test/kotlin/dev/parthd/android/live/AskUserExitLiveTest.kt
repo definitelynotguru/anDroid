@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
@@ -188,7 +190,7 @@ class AskUserExitLiveTest {
     fun lane07GoingOfflineClosesTheDialog() {
         val live = live()
         val id = live.newSession("anDroid live askuser offline").sessionId
-        val phone = MutableStateFlow<Map<String, ReadyStretch>>(live.connections.value)
+        val phone = MutableStateFlow<Map<MachineId, ReadyStretch>>(live.connections.value)
         val scope = scope()
         val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
         var opened = false

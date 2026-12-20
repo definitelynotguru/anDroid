@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -253,7 +255,7 @@ class PasteImagesTest {
     private fun chat(models: String? = null): ChatController {
         val daemon = ScriptedDaemon("[]", answers = models?.let { mapOf("daemon.list_models" to it) }.orEmpty())
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return chat

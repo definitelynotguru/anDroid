@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
 import dev.parthd.android.LatestQuery
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
@@ -14,7 +17,6 @@ import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
 import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
@@ -128,7 +130,7 @@ sealed interface ChatStatus {
 class ChatController internal constructor(
     val machineId: String,
     val sessionId: String,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     parent: CoroutineScope,
@@ -150,6 +152,8 @@ class ChatController internal constructor(
     private val loadTimeout: Duration = LOAD_TIMEOUT,
     private val putBackRetry: Duration = PUT_BACK_RETRY,
 ) {
+    private val machineKey = MachineId(machineId)
+    private val key = SessionKey(machineKey, sessionId)
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
 
     /** The first message that waits in this session after the daemon did not take it. */
@@ -168,7 +172,7 @@ class ChatController internal constructor(
     private var failedSends: List<TranscriptItem.Error> = emptyList()
 
     val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
-        val mine = pending.forSession(machineId, sessionId)
+        val mine = pending.forSession(key)
         current.copy(
             pendingPermissions = mine.filterIsInstance<PendingRequest.Permission>().map { it.request },
             pendingQuestions = mine.filterIsInstance<PendingRequest.Question>().map { it.request },
@@ -237,10 +241,10 @@ class ChatController internal constructor(
 
     /** True from a spec approved in a new chat until the daemon names the new session. */
     val startingNewChat: StateFlow<Boolean> =
-        specHandoffs.pending.map { (machineId to sessionId) in it }.stateIn(scope, SharingStarted.Eagerly, false)
+        specHandoffs.pending.map { key in it }.stateIn(scope, SharingStarted.Eagerly, false)
 
     val legacyOverrides: StateFlow<List<String>> =
-        legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        legacy.byMachine.map { it[machineKey] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val restoredLock = Any()
     private val _restoredDrafts = MutableStateFlow<List<RestoredDraft>>(emptyList())
@@ -277,7 +281,7 @@ class ChatController internal constructor(
 
     val files: FilesController get() = filesFor(0)
 
-    private val stretches: Flow<ReadyStretch?> = connections.map { it[machineId] }.distinctUntilChanged()
+    private val stretches: Flow<ReadyStretch?> = connections.map { it[machineKey] }.distinctUntilChanged()
     private val loadedStretch = MutableStateFlow<ReadyStretch?>(null)
 
     val terminals = TerminalController(
@@ -311,7 +315,7 @@ class ChatController internal constructor(
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            specHandoffs.created.collect { (from, handoff) -> if (from == machineId to sessionId) _handoffs.trySend(handoff) }
+            specHandoffs.created.collect { (from, handoff) -> if (from == key) _handoffs.trySend(handoff) }
         }
         scope.launch(attachContext) {
             for (pick in picks) {
@@ -714,7 +718,7 @@ class ChatController internal constructor(
 
     /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
     val daemonVersion: StateFlow<String?> = connections
-        .map { it[machineId]?.connection }
+        .map { it[machineKey]?.connection }
         .distinctUntilChanged()
         .flatMapLatest { it?.connectionStatus ?: flowOf(null) }
         .map { it?.droidCLIVersion }
@@ -827,7 +831,7 @@ class ChatController internal constructor(
         // Taken before the folder check, which the user may not wait out in the app.
         onTurnStarted()
         scope.launch {
-            val stretch = connections.value[machineId]
+            val stretch = connections.value[machineKey]
             if (stretch != null && checkFolder(stretch, folder) == false) {
                 onRefused("")
                 return@launch
@@ -909,7 +913,7 @@ class ChatController internal constructor(
     }
 
     fun keepLegacy(model: ModelInfo) {
-        connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
+        connections.value[machineKey]?.let { legacy.keep(machineKey, it, model.id) }
         setModel(model)
     }
 
@@ -939,10 +943,11 @@ class ChatController internal constructor(
      * phone asked for.
      */
     fun answer(requestId: String, answer: PermissionAnswer): Boolean {
-        if (answer.clientStartsHandoffSession != true) return broker.answer(machineId, requestId, answer)
-        val handoffId = specHandoffs.ask(machineId, sessionId)
-        return broker.answer(machineId, requestId, answer.copy(specHandoffId = handoffId)).also { sent ->
-            if (!sent) specHandoffs.forget(machineId, sessionId, handoffId)
+        val requestKey = RequestKey(machineKey, requestId)
+        if (answer.clientStartsHandoffSession != true) return broker.answer(requestKey, answer)
+        val handoffId = specHandoffs.ask(key)
+        return broker.answer(requestKey, answer.copy(specHandoffId = handoffId)).also { sent ->
+            if (!sent) specHandoffs.forget(key, handoffId)
         }
     }
 
@@ -979,7 +984,7 @@ class ChatController internal constructor(
             combine(_status, loadedStretch, connections) { status, stretch, map ->
                 when {
                     status is ChatStatus.Failed -> status
-                    status == ChatStatus.Ready && stretch != null && stretch.isActive && map[machineId] === stretch -> status
+                    status == ChatStatus.Ready && stretch != null && stretch.isActive && map[machineKey] === stretch -> status
                     else -> null
                 }
             }.first { it != null }
@@ -1053,7 +1058,7 @@ class ChatController internal constructor(
         session.update { state -> state.copy(items = state.items.filterNot { it.key == error.key } + error) }
     }
 
-    fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
+    fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(RequestKey(machineKey, requestId), answer)
 
     fun close() {
         scope.cancel()
@@ -1150,7 +1155,7 @@ class ChatController internal constructor(
     }
 
     private fun readyStretch(): ReadyStretch? = synchronized(statusLock) {
-        activeStretch?.takeIf { it.isActive && connections.value[machineId] === it && desiredStatus == ChatStatus.Ready }
+        activeStretch?.takeIf { it.isActive && connections.value[machineKey] === it && desiredStatus == ChatStatus.Ready }
     }
 
     // What the daemon has accepted: load_session, settings_updated, and answered taps.
@@ -1201,7 +1206,7 @@ class ChatController internal constructor(
 
     private suspend fun <T> optional(what: String, block: suspend () -> T): T? = optionalCall(what, debug, block)
 
-    private fun stretch(): ReadyStretch = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+    private fun stretch(): ReadyStretch = connections.value[machineKey] ?: throw IOException("The machine is not connected.")
 
     /** [keep] carries the error row over later reloads. False when [block] failed. */
     private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit): Boolean {
@@ -1244,13 +1249,13 @@ class ChatController internal constructor(
             launch { _models.value = listModels(stretch, debug) ?: return@launch }
         }
         // Desktop may have kept a legacy model while this phone was away.
-        launch { legacy.load(machineId, stretch) }
+        launch { legacy.load(machineKey, stretch) }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
         val outcome = CompletableDeferred<LoadOutcome?>()
         val turnTaken = CompletableDeferred<Unit>()
         launch(start = CoroutineStart.UNDISPATCHED) {
-            missionSettingsTurn(connections, machineId, sessionId).withLock {
+            missionSettingsTurn(connections, key).withLock {
                 turnTaken.complete(Unit)
                 val load = try {
                     outcome.await()
@@ -1266,7 +1271,7 @@ class ChatController internal constructor(
         val started = System.nanoTime()
         val (handoffBeforeLoad, marked) = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException(SIGNED_OUT_MESSAGE)
-            specHandoffs.pending.value[machineId to sessionId] to
+            specHandoffs.pending.value[key] to
                 stretch.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, loadTimeout)
         } catch (e: Exception) {
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
@@ -1275,7 +1280,7 @@ class ChatController internal constructor(
             val unreachable = isUnreachableLoadError(e)
             val handle = synchronized(settingsLock) {
                 stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
-                    if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+                    if (connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                         throw CancellationException("connection left ready stretch")
                     }
                     synchronized(statusLock) {
@@ -1284,7 +1289,7 @@ class ChatController internal constructor(
                 }
             } ?: throw CancellationException("connection left ready stretch")
             registerEndHandle(handle)
-            sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
+            sessionGone(connection, key).value = describe(e).takeIf { gone }
             drainStatus()
             outcome.complete(null)
             settleUntilCancelled(events)
@@ -1297,7 +1302,7 @@ class ChatController internal constructor(
         // A send whose answer was lost and that the reload shows went through, so its error goes.
         val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
         val handle = synchronized(settingsLock) {
-            if (!stretch.isActive || connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+            if (!stretch.isActive || connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                 throw CancellationException("connection left ready stretch")
             }
             confirmedSettings = loaded.settings
@@ -1316,7 +1321,7 @@ class ChatController internal constructor(
             }
             if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
             stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
-                if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+                if (connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                     throw CancellationException("connection left ready stretch")
                 }
                 synchronized(statusLock) {
@@ -1325,7 +1330,7 @@ class ChatController internal constructor(
             }
         } ?: throw CancellationException("connection left ready stretch")
         registerEndHandle(handle)
-        sessionGone(connection, sessionId).value = null
+        sessionGone(connection, key).value = null
         drainStatus()
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
@@ -1352,7 +1357,7 @@ class ChatController internal constructor(
         while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) {}
         ownSends.keys.removeAll(settled)
         // Only a handoff already pending when this load started can have been lost with the old socket.
-        if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(machineId, sessionId, handoffBeforeLoad)
+        if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(key, handoffBeforeLoad)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -1391,7 +1396,7 @@ class ChatController internal constructor(
             false
         }
         is BeforeLoad.SpecHandoff -> {
-            specHandoffs.report(machineId, decision.event)
+            specHandoffs.report(machineKey, decision.event)
             false
         }
         is BeforeLoad.McpStatus -> {
@@ -1406,14 +1411,14 @@ class ChatController internal constructor(
 
     private fun applyLive(event: SessionEvent): Unit = when (event) {
         is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
-        is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
+        is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineKey, event)
         is SessionEvent.ResponseMark -> {
             interrupts -= event.requestId
         }
         is SessionEvent.QueuedMessagesDiscarded -> applyQueuedDiscard(event)
         is SessionEvent.QueuedMessageHandedBack -> applyQueuedHandBack(event)
         is SessionEvent.AgentTurnCompleted -> {
-            specHandoffs.ended(machineId, sessionId)
+            specHandoffs.ended(key)
             session.update { reduce(it, event) }
         }
         is SessionEvent.CreateMessage -> {
@@ -1473,14 +1478,14 @@ class ChatController internal constructor(
         // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
         val values = if (load.dropped) owed ?: load.echoed else null
         owed = values
-        if (!load.dropped) missionSettingsLost(connection, sessionId).value = null
+        if (!load.dropped) missionSettingsLost(connection, key).value = null
         return values
     }
 
     private var owed: MissionSettings?
-        get() = owedMissionSettings(connections, machineId, sessionId)
+        get() = owedMissionSettings(connections, key)
         set(value) {
-            oweMissionSettings(connections, machineId, sessionId, value)
+            oweMissionSettings(connections, key, value)
         }
 
     /**
@@ -1494,7 +1499,7 @@ class ChatController internal constructor(
             try {
                 stretch.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = values))
                 owed = null
-                missionSettingsLost(stretch.connection, sessionId).value = null
+                missionSettingsLost(stretch.connection, key).value = null
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -1505,14 +1510,14 @@ class ChatController internal constructor(
         }
         if (!stretch.isActive) return
         owed = null
-        missionSettingsLost(stretch.connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
+        missionSettingsLost(stretch.connection, key).value = MissionSettingsLoss(describe(checkNotNull(failure)))
     }
 
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
             // Each reconnect produces a new ReadyStretch in the map, even if the offline state was conflated.
-            val shown = connections.map { it[machineId] }.distinctUntilChanged()
+            val shown = connections.map { it[machineKey] }.distinctUntilChanged()
             shown.mapNotNull { it?.connection }.distinctUntilChanged().collectLatest { connection ->
                 coroutineScope {
                     // The marks of interrupts sent on another connection come on its events, which no one reads now.
@@ -1668,25 +1673,25 @@ enum class RetryStart { Started, SaveFailed, NotReady }
 class LegacyOverrides(private val scope: CoroutineScope, private val debug: DebugLog = DebugLog.None) {
     data class Read(val ids: List<String>, val since: Long)
 
-    data class Keep(val at: Long, val machineId: String, val modelId: String, val acknowledgedAt: Long? = null)
+    data class Keep(val at: Long, val machineId: MachineId, val modelId: String, val acknowledgedAt: Long? = null)
 
     /**
      * Every mark comes from one clock, so a read sent after a keep was acknowledged lists it, and
      * whatever was marked before [clearedAt] belongs to a user who signed out.
      */
-    data class State(val reads: Map<String, Read> = emptyMap(), val keeps: List<Keep> = emptyList(), val clearedAt: Long = 0) {
-        private val byMachine: Map<String, List<String>> = (reads.keys + keeps.map { it.machineId }).associateWith { machineId ->
+    data class State(val reads: Map<MachineId, Read> = emptyMap(), val keeps: List<Keep> = emptyList(), val clearedAt: Long = 0) {
+        private val byMachine: Map<MachineId, List<String>> = (reads.keys + keeps.map { it.machineId }).associateWith { machineId ->
             val read = reads[machineId]
             val unseen = keeps.filter { it.machineId == machineId && (it.acknowledgedAt ?: Long.MAX_VALUE) > (read?.since ?: 0) }
             (read?.ids.orEmpty() + unseen.map { it.modelId }).distinct()
         }
 
-        operator fun get(machineId: String): List<String> = byMachine[machineId].orEmpty()
+        operator fun get(machineId: MachineId): List<String> = byMachine[machineId].orEmpty()
 
-        fun read(machineId: String, ids: List<String>, since: Long): State =
+        fun read(machineId: MachineId, ids: List<String>, since: Long): State =
             if (since < clearedAt || since < (reads[machineId]?.since ?: 0)) this else copy(reads = reads + (machineId to Read(ids, since)))
 
-        fun kept(at: Long, machineId: String, modelId: String): State =
+        fun kept(at: Long, machineId: MachineId, modelId: String): State =
             if (at < clearedAt || modelId in get(machineId)) this else copy(keeps = keeps + Keep(at, machineId, modelId))
 
         /** A refusal drops only the keep, so a model the daemon lists stays kept. */
@@ -1703,15 +1708,15 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     /** The point to pass to [loaded] for a defaults request sent now. */
     fun mark(): Long = clock.incrementAndGet()
 
-    fun loaded(machineId: String, ids: List<String>, since: Long) = state.update { it.read(machineId, ids, since) }
+    fun loaded(machineId: MachineId, ids: List<String>, since: Long) = state.update { it.read(machineId, ids, since) }
 
-    suspend fun load(machineId: String, stretch: ReadyStretch) {
+    suspend fun load(machineId: MachineId, stretch: ReadyStretch) {
         val since = mark()
         val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
         loaded(machineId, settings.legacyModelOverrides, since)
     }
 
-    fun keep(machineId: String, stretch: ReadyStretch, modelId: String) {
+    fun keep(machineId: MachineId, stretch: ReadyStretch, modelId: String) {
         val at = mark()
         if (state.updateAndGet { it.kept(at, machineId, modelId) }.keeps.none { it.at == at }) return
         scope.launch {
@@ -1781,28 +1786,28 @@ data class SpecHandoff(val sessionId: String, val firstMessage: String?)
  * The spec handoffs this phone asked for, by machine and old session, until the daemon names the new
  * session. [start] gets each one as it lands, and [created] tells the old chat, if it is still open.
  */
-class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
-    private val _pending = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
+class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId: MachineId, SpecHandoff) -> Unit = { _, _ -> }) {
+    private val _pending = MutableStateFlow<Map<SessionKey, String>>(emptyMap())
 
-    /** The `specHandoffId` sent, by machine and old session. */
-    val pending: StateFlow<Map<Pair<String, String>, String>> = _pending.asStateFlow()
+    /** The `specHandoffId` sent per source session. */
+    val pending: StateFlow<Map<SessionKey, String>> = _pending.asStateFlow()
 
-    private val _created = MutableSharedFlow<Pair<Pair<String, String>, SpecHandoff>>(extraBufferCapacity = 64)
+    private val _created = MutableSharedFlow<Pair<SessionKey, SpecHandoff>>(extraBufferCapacity = 64)
 
-    /** Each handoff, with the machine and old session it came from. */
-    val created: SharedFlow<Pair<Pair<String, String>, SpecHandoff>> = _created.asSharedFlow()
+    /** Each handoff paired with its source session. */
+    val created: SharedFlow<Pair<SessionKey, SpecHandoff>> = _created.asSharedFlow()
 
-    /** A fresh `specHandoffId` for an answer from [sessionId] that asks for a new session. */
-    fun ask(machineId: String, sessionId: String): String =
-        UUID.randomUUID().toString().also { id -> _pending.update { it + ((machineId to sessionId) to id) } }
+    /** A fresh `specHandoffId` for an answer from [key] that asks for a new session. */
+    fun ask(key: SessionKey): String =
+        UUID.randomUUID().toString().also { id -> _pending.update { it + (key to id) } }
 
     fun clear() = _pending.update { emptyMap() }
 
-    fun forget(machineId: String, sessionId: String, handoffId: String) =
-        _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
+    fun forget(key: SessionKey, handoffId: String) =
+        _pending.update { if (it[key] == handoffId) it - key else it }
 
-    /** [sessionId]'s turn ended, and the daemon names the new session before that, so no handoff is coming, as desktop decides. */
-    fun ended(machineId: String, sessionId: String) = _pending.update { it - (machineId to sessionId) }
+    /** [key]'s turn ended, and the daemon names the new session before that, so no handoff is coming, as desktop decides. */
+    fun ended(key: SessionKey) = _pending.update { it - key }
 
     /**
      * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
@@ -1810,8 +1815,8 @@ class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId:
      * The old chat and [ChatSessions] both report the notification, and only the first report counts.
      * Taking the handoff and starting it hold [lock], so a [clear] under it finds either no handoff or its started chat.
      */
-    fun report(machineId: String, event: SessionEvent.SpecHandoffSessionCreated) {
-        val from = machineId to event.sessionId
+    fun report(machineId: MachineId, event: SessionEvent.SpecHandoffSessionCreated) {
+        val from = SessionKey(machineId, event.sessionId)
         val handoff = synchronized(lock) {
             val asked = _pending.getAndUpdate { it - from }[from] ?: return
             SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked }).also { start(machineId, it) }
@@ -1829,15 +1834,15 @@ data class SessionDefaults(val settings: SessionSettings, val models: List<Model
  */
 class ChatSessions(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
     private val onTurnStarted: () -> Unit = {},
-    private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
-    private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
-    private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
-    private val onForked: (machineId: String, sessionId: String, title: String, cwd: String?) -> Unit = { _, _, _, _ -> },
+    private val onLeftWorking: (SessionKey) -> Unit = {},
+    private val onRenamed: (SessionKey, title: String) -> Unit = { _, _ -> },
+    private val onArchived: (SessionKey, archivedAt: String) -> Unit = { _, _ -> },
+    private val onForked: (SessionKey, title: String, cwd: String?) -> Unit = { _, _, _ -> },
     private val firstTurns: FirstTurnStorage = FirstTurnStorage.Memory(),
     /** How long a first message waits for its new session to load before it goes to that session's composer instead. */
     private val firstTurnWait: Duration = FIRST_TURN_WAIT,
@@ -1846,13 +1851,13 @@ class ChatSessions(
     private val loadTimeout: Duration = ChatController.LOAD_TIMEOUT,
     private val replacementLookupTimeout: Duration = REPLACEMENT_LOOKUP_TIMEOUT,
 ) {
-    private val open = mutableMapOf<Pair<String, String>, ChatController>()
+    private val open = mutableMapOf<SessionKey, ChatController>()
 
     /** Chats a screen opened and has not closed since, by task id. */
-    private val shown = mutableMapOf<Pair<String, String>, MutableSet<Int>>()
+    private val shown = mutableMapOf<SessionKey, MutableSet<Int>>()
 
     /** How many app sends hold each chat open, so a screen that closes it meanwhile cannot cancel them. */
-    private val holds = mutableMapOf<Pair<String, String>, Int>()
+    private val holds = mutableMapOf<SessionKey, Int>()
 
     private var closed = false
 
@@ -1862,7 +1867,7 @@ class ChatSessions(
     private var allTurns: List<FirstTurn> = firstTurns.load().map { it.afterRestart() }
     private val reconciling = mutableMapOf<String, Job>()
     private val retryAttachments = mutableMapOf<String, List<Attachment>>()
-    private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RestoredDraft>>()
+    private val refusedDrafts = mutableMapOf<SessionKey, MutableList<RestoredDraft>>()
     private var flushJob: Job? = null
     private var storeDirty = false
 
@@ -1876,19 +1881,17 @@ class ChatSessions(
     /** The session a start just made, until [acknowledge], for the app to open. */
     val created: StateFlow<SessionKey?> = _created.asStateFlow()
 
-    private val _defaults = MutableStateFlow<Map<String, SessionDefaults>>(emptyMap())
-
-    /** By machine, from [loadDefaults]. */
-    val defaults: StateFlow<Map<String, SessionDefaults>> = _defaults.asStateFlow()
+    private val _defaults = MutableStateFlow<Map<MachineId, SessionDefaults>>(emptyMap())
+    val defaults: StateFlow<Map<MachineId, SessionDefaults>> = _defaults.asStateFlow()
 
     val legacy = LegacyOverrides(scope, debug)
 
     /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
-    private val background = mutableSetOf<Pair<String, String>>()
+    private val background = mutableSetOf<SessionKey>()
 
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
     private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
-        handoff.firstMessage?.let { sendHandoffMessage(machineId, handoff.sessionId, it) }
+        handoff.firstMessage?.let { sendHandoffMessage(SessionKey(machineId, handoff.sessionId), it) }
     }
 
     private val listening = mutableMapOf<DaemonConnection, Job>()
@@ -1911,7 +1914,7 @@ class ChatSessions(
     }
 
     /** Called only from the one collector of [connections]. A connection that stays keeps its listener. */
-    private fun listenForHandoffs(byMachine: Map<String, ReadyStretch>) {
+    private fun listenForHandoffs(byMachine: Map<MachineId, ReadyStretch>) {
         val machineOf = byMachine.entries.associate { (machineId, stretch) -> stretch.connection to machineId }
         val removed = synchronized(open) {
             if (closed) return
@@ -1921,7 +1924,7 @@ class ChatSessions(
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         connection.events.collect {
                             if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
-                            if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(machineId, it.sessionId)
+                            if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(SessionKey(machineId, it.sessionId))
                         }
                     }
                 }
@@ -2020,7 +2023,8 @@ class ChatSessions(
 
     fun keepLegacy(machineId: String, model: ModelInfo) {
         if (synchronized(open) { closed }) return
-        connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
+        val id = MachineId(machineId)
+        connections.value[id]?.let { legacy.keep(id, it, model.id) }
     }
 
     /**
@@ -2029,11 +2033,12 @@ class ChatSessions(
      */
     fun loadDefaults(machineId: String) {
         if (synchronized(open) { closed }) return
-        val stretch = connections.value[machineId] ?: return
+        val id = MachineId(machineId)
+        val stretch = connections.value[id] ?: return
         workScope.launch {
             val since = legacy.mark()
             val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
-            legacy.loaded(machineId, settings.legacyModelOverrides, since)
+            legacy.loaded(id, settings.legacyModelOverrides, since)
             val modelId = settings.modelId ?: return@launch
             val models = listModels(stretch, debug) ?: return@launch
             val start = SessionSettings(
@@ -2044,13 +2049,13 @@ class ChatSessions(
                 availableAutonomyLevels = settings.availableAutonomyLevels,
             )
             synchronized(open) {
-                if (!closed) _defaults.update { it + (machineId to SessionDefaults(start, models)) }
+                if (!closed) _defaults.update { it + (id to SessionDefaults(start, models)) }
             }
         }
     }
 
     fun open(machineId: String, sessionId: String, taskId: Int = 0): ChatController {
-        val key = machineId to sessionId
+        val key = SessionKey(MachineId(machineId), sessionId)
         val task = taskId.coerceAtLeast(0)
         val (chat, held, refused) = synchronized(open) {
             if (closed) {
@@ -2058,7 +2063,7 @@ class ChatSessions(
             }
             background -= key
             shown.getOrPut(key) { mutableSetOf() } += task
-            val created = controller(machineId, sessionId)
+            val created = controller(key)
             val waiting = allTurns.waitingIn(machineId, sessionId)
             Triple(created, waiting?.let { retryAttachments.remove(it.attempt) }, refusedDrafts.remove(key))
         }
@@ -2068,7 +2073,7 @@ class ChatSessions(
     }
 
     fun close(machineId: String, sessionId: String, taskId: Int = 0) {
-        val key = machineId to sessionId
+        val key = SessionKey(MachineId(machineId), sessionId)
         val task = taskId.coerceAtLeast(0)
         var releaseOn: ChatController? = null
         val toClose = synchronized(open) {
@@ -2085,7 +2090,7 @@ class ChatSessions(
             }
         }
         releaseOn?.releaseFiles(task)
-        toClose?.let { closed(machineId, sessionId, it) }
+        toClose?.let { closed(key, it) }
     }
 
     /** Closes every session entry owned by [taskId] and releases its per-task FilesControllers. */
@@ -2096,7 +2101,7 @@ class ChatSessions(
 
     private fun dropTasks(drop: (Int) -> Boolean) {
         val toRelease = mutableListOf<Pair<ChatController, Int>>()
-        val toClose = mutableListOf<Triple<String, String, ChatController>>()
+        val toClose = mutableListOf<Pair<SessionKey, ChatController>>()
         synchronized(open) {
             val iter = shown.entries.iterator()
             while (iter.hasNext()) {
@@ -2108,7 +2113,7 @@ class ChatSessions(
                 val chat = open[key] ?: continue
                 if (key !in shown && key !in holds && key !in background) {
                     removeOpenLocked(key)
-                    toClose += Triple(key.first, key.second, chat)
+                    toClose += key to chat
                 }
             }
             for (chat in open.values) {
@@ -2118,22 +2123,22 @@ class ChatSessions(
             }
         }
         for ((chat, task) in toRelease) chat.releaseFiles(task)
-        for ((machineId, sessionId, chat) in toClose) closed(machineId, sessionId, chat)
+        for ((key, chat) in toClose) closed(key, chat)
     }
 
-    private fun closed(machineId: String, sessionId: String, chat: ChatController) {
-        if (chat.state.value.working) onLeftWorking(machineId, sessionId)
+    private fun closed(key: SessionKey, chat: ChatController) {
+        if (chat.state.value.working) onLeftWorking(key)
         chat.close()
     }
 
     /** Called under the lock. Keeps the chat open until [unhold], whatever its screen does meanwhile. */
-    private fun hold(key: Pair<String, String>): ChatController {
+    private fun hold(key: SessionKey): ChatController {
         holds[key] = (holds[key] ?: 0) + 1
-        return controller(key.first, key.second)
+        return controller(key)
     }
 
     /** Ends a [hold], closing the chat when [close] and nothing else keeps it. */
-    private fun unhold(key: Pair<String, String>, close: Boolean = true) {
+    private fun unhold(key: SessionKey, close: Boolean = true) {
         val chat = synchronized(open) {
             if (closed) return
             val left = (holds[key] ?: return) - 1
@@ -2145,12 +2150,11 @@ class ChatSessions(
                 if (close && key !in shown && key !in background) removeOpenLocked(key) else null
             }
         }
-        chat?.let { closed(key.first, key.second, it) }
+        chat?.let { closed(key, it) }
     }
 
     // A refused handoff message waits in the chat's channel for its screen, so that chat stays open.
-    private fun sendHandoffMessage(machineId: String, sessionId: String, text: String) {
-        val key = machineId to sessionId
+    private fun sendHandoffMessage(key: SessionKey, text: String) {
         val chat = synchronized(open) {
             if (closed) return
             hold(key)
@@ -2169,28 +2173,29 @@ class ChatSessions(
         if (closed) {
             return@synchronized ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, loadTimeout = loadTimeout).also { it.close() }
         }
-        if (machineId to sessionId !in open) background += machineId to sessionId
-        controller(machineId, sessionId)
+        val key = SessionKey(MachineId(machineId), sessionId)
+        if (key !in open) background += key
+        controller(key)
     }
 
     /** Closes a chat [openInBackground] opened, unless the screen opened it since or an app send holds it. */
     fun release(machineId: String, sessionId: String) = synchronized(open) {
-        val key = machineId to sessionId
+        val key = SessionKey(MachineId(machineId), sessionId)
         if (background.remove(key) && key !in holds) removeOpenLocked(key) else null
     }?.close()
 
-    private fun removeOpenLocked(key: Pair<String, String>): ChatController? {
+    private fun removeOpenLocked(key: SessionKey): ChatController? {
         val chat = open.remove(key) ?: return null
         val waiting = chat.drainRestoredDrafts()
         if (waiting.isNotEmpty()) refusedDrafts.getOrPut(key) { mutableListOf() }.addAll(0, waiting)
         return chat
     }
 
-    private fun controller(machineId: String, sessionId: String) =
-        open.getOrPut(machineId to sessionId) {
+    private fun controller(key: SessionKey) =
+        open.getOrPut(key) {
             ChatController(
-                machineId,
-                sessionId,
+                key.machineId.value,
+                key.sessionId,
                 connections,
                 credentials,
                 broker,
@@ -2199,14 +2204,14 @@ class ChatSessions(
                 legacy = legacy,
                 onTurnStarted = onTurnStarted,
                 specHandoffs = handoffs,
-                onRenamed = { onRenamed(machineId, sessionId, it) },
-                onArchived = { onArchived(machineId, sessionId, it) },
-                onForked = { id, title, cwd -> onForked(machineId, id, title, cwd) },
+                onRenamed = { onRenamed(key, it) },
+                onArchived = { onArchived(key, it) },
+                onForked = { id, title, cwd -> onForked(SessionKey(key.machineId, id), title, cwd) },
                 firstTurns = _turns,
-                onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(machineId, sessionId, attempt, text, attachments) },
+                onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(key, attempt, text, attachments) },
                 onRetryUnknownFirstTurn = ::retryUnknown,
                 onDiscardFirstTurn = ::discardTurn,
-                onSendReplacement = { text, attachments, skipped, retry -> sendReplacement(machineId, sessionId, text, attachments, skipped, retry) },
+                onSendReplacement = { text, attachments, skipped, retry -> sendReplacement(key, text, attachments, skipped, retry) },
                 loadTimeout = loadTimeout,
             )
         }
@@ -2257,25 +2262,23 @@ class ChatSessions(
         synchronized(open) { if (!closed) workScope.launch(block = block) else null }
 
     /** Pairs an already-acquired [hold] on [key] with [block]'s completion, even if cancelled before starting. */
-    private fun holdUntilDone(key: Pair<String, String>, block: suspend CoroutineScope.() -> Unit) {
+    private fun holdUntilDone(key: SessionKey, block: suspend CoroutineScope.() -> Unit) {
         val job = launchWork(block)
         if (job == null) unhold(key) else job.invokeOnCompletion { unhold(key) }
     }
 
     private fun retryFirstTurn(
-        machineId: String,
-        sessionId: String,
+        key: SessionKey,
         attempt: String,
         text: String,
         attachments: List<Attachment>,
     ): RetryStart {
-        val key = machineId to sessionId
         val (chat, updated, previous) = synchronized(open) {
             if (closed) return RetryStart.NotReady
             val existing = allTurns.firstOrNull {
-                it.attempt == attempt && it.machineId == machineId && (it.phase as? FirstTurnPhase.Refused)?.sessionId == sessionId
+                it.attempt == attempt && it.machineId == key.machineId.value && (it.phase as? FirstTurnPhase.Refused)?.sessionId == key.sessionId
             } ?: return RetryStart.NotReady
-            val delivering = existing.copy(text = text, phase = FirstTurnPhase.Delivering(sessionId))
+            val delivering = existing.copy(text = text, phase = FirstTurnPhase.Delivering(key.sessionId))
             val next = allTurns.map { if (it.attempt == attempt) delivering else it }
             if (!persistStrictLocked(next)) return RetryStart.SaveFailed
             if (attachments.isNotEmpty()) retryAttachments[attempt] = attachments
@@ -2302,7 +2305,7 @@ class ChatSessions(
             handedOff = true
             holdUntilDone(key) {
                 val outcome = deferred.await()
-                finishDelivery(updated, sessionId, outcome)
+                finishDelivery(updated, key.sessionId, outcome)
             }
             return RetryStart.Started
         } finally {
@@ -2311,7 +2314,8 @@ class ChatSessions(
     }
 
     private suspend fun start(turn: FirstTurn, asked: String) {
-        val initial = connections.value[turn.machineId]
+        val machineKey = MachineId(turn.machineId)
+        val initial = connections.value[machineKey]
         if (initial == null) {
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return
@@ -2329,7 +2333,7 @@ class ChatSessions(
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("You are signed out.") }
             return
         }
-        val stretch = connections.value[turn.machineId]?.takeIf(ReadyStretch::isActive)
+        val stretch = connections.value[machineKey]?.takeIf(ReadyStretch::isActive)
             ?: initial.connection.readyStretch.value?.takeIf(ReadyStretch::isActive)
         if (stretch == null) {
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
@@ -2369,12 +2373,13 @@ class ChatSessions(
         if (closed || allTurns.none { it.attempt == turn.attempt && stillEligible(it) }) return null
         settleTurnLocked(turn.attempt) { FirstTurnPhase.Created(sessionId) }
         if (releaseReconciling) reconciling.remove(turn.attempt)
-        _created.value = SessionKey(turn.machineId, sessionId)
-        hold(turn.machineId to sessionId)
+        val key = SessionKey(MachineId(turn.machineId), sessionId)
+        _created.value = key
+        hold(key)
     }
 
     private suspend fun deliverHeld(turn: FirstTurn, sessionId: String, chat: ChatController) {
-        val key = turn.machineId to sessionId
+        val key = SessionKey(MachineId(turn.machineId), sessionId)
         try {
             val outcome = chat.deliverFirst(
                 text = turn.text,
@@ -2404,7 +2409,7 @@ class ChatSessions(
             is SendOutcome.Refused -> synchronized(open) {
                 if (closed) return
                 settleTurnLocked(turn.attempt) { FirstTurnPhase.Refused(sessionId, outcome.reason) }
-                giveBackAttachmentsLocked(turn.attempt, turn.machineId to sessionId)
+                giveBackAttachmentsLocked(turn.attempt, SessionKey(MachineId(turn.machineId), sessionId))
             }
             is SendOutcome.Unanswered -> {
                 val unknown = FirstTurnPhase.Unknown(sessionId, created = true)
@@ -2419,14 +2424,12 @@ class ChatSessions(
     }
 
     private fun sendReplacement(
-        machineId: String,
-        sessionId: String,
+        key: SessionKey,
         text: String,
         attachments: List<Attachment>,
         skipped: Skipped?,
         retry: RetryAttempt? = null,
     ): Boolean {
-        val key = machineId to sessionId
         val chat = synchronized(open) {
             if (closed) return false
             hold(key)
@@ -2449,7 +2452,7 @@ class ChatSessions(
                         val stillActive = { synchronized(open) { !closed } }
                         launchWork {
                             val poll = withTimeoutOrNull(replacementLookupTimeout) {
-                                pollDelivery(machineId, sessionId, outcome.retry.messageId, keepChecking = stillActive)
+                                pollDelivery(key, outcome.retry.messageId, keepChecking = stillActive)
                             } ?: if (stillActive()) PollOutcome.TimedOut else PollOutcome.Stopped
                             when (poll) {
                                 PollOutcome.Stopped -> Unit
@@ -2476,7 +2479,7 @@ class ChatSessions(
         }
     }
 
-    private fun restoreReplacement(key: Pair<String, String>, draft: RestoredDraft) = synchronized(open) {
+    private fun restoreReplacement(key: SessionKey, draft: RestoredDraft) = synchronized(open) {
         if (closed) return@synchronized
         val shownChat = open[key]?.takeIf { key in shown }
         if (shownChat != null) {
@@ -2499,7 +2502,7 @@ class ChatSessions(
         data object Stopped : PollOutcome
     }
 
-    private suspend fun awaitReadyStretch(machineId: String): ReadyStretch =
+    private suspend fun awaitReadyStretch(machineId: MachineId): ReadyStretch =
         connections.mapNotNull { it[machineId]?.takeIf(ReadyStretch::isActive) }.first()
 
     private suspend fun checkDelivered(
@@ -2535,8 +2538,7 @@ class ChatSessions(
     }
 
     private suspend fun pollDelivery(
-        machineId: String,
-        sessionId: String,
+        key: SessionKey,
         messageId: String,
         connectedTimeout: Duration? = null,
         keepChecking: () -> Boolean,
@@ -2553,7 +2555,7 @@ class ChatSessions(
                 }
                 forceRefresh = false
                 try {
-                    return PollOutcome.Checked(checkDelivered(stretch, sessionId, credential.bearer, messageId))
+                    return PollOutcome.Checked(checkDelivered(stretch, key.sessionId, credential.bearer, messageId))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: DaemonError) {
@@ -2576,7 +2578,7 @@ class ChatSessions(
         }
         while (true) {
             if (!keepChecking()) return PollOutcome.Stopped
-            val stretch = awaitReadyStretch(machineId)
+            val stretch = awaitReadyStretch(key.machineId)
             if (!keepChecking()) return PollOutcome.Stopped
             val budget = remaining
             if (budget != null && budget <= Duration.ZERO) return PollOutcome.TimedOut
@@ -2609,10 +2611,10 @@ class ChatSessions(
         var resumed: ChatController? = null
         var ownsGuard = true
         try {
+            val key = SessionKey(MachineId(turn.machineId), unknown.sessionId)
             when (
                 val outcome = pollDelivery(
-                    turn.machineId,
-                    unknown.sessionId,
+                    key,
                     turn.attempt,
                     connectedTimeout = loadTimeout,
                 ) { stillUnknown(turn.attempt) }
@@ -2646,8 +2648,8 @@ class ChatSessions(
                         synchronized(open) {
                             if (!closed && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
                                 settleTurnLocked(turn.attempt) { next }
-                                if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
-                                if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = SessionKey(turn.machineId, unknown.sessionId)
+                                if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, SessionKey(MachineId(turn.machineId), next.sessionId)) else retryAttachments.remove(turn.attempt)
+                                if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = key
                             }
                         }
                     }
@@ -2669,7 +2671,7 @@ class ChatSessions(
      * Called under [open]. A refused retry's attachments go back only to its chat while a screen shows it, under the same lock
      * as [close], so a chat left before the refusal does not take them with it as it closes. Otherwise they wait for [open].
      */
-    private fun giveBackAttachmentsLocked(attempt: String, key: Pair<String, String>) {
+    private fun giveBackAttachmentsLocked(attempt: String, key: SessionKey) {
         val chat = open[key]?.takeIf { key in shown } ?: return
         retryAttachments.remove(attempt)?.let(chat::restoreAttachments)
     }

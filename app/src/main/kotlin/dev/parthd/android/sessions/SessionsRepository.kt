@@ -1,5 +1,7 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.AvailableSession
@@ -49,13 +51,13 @@ sealed interface SessionsState {
  */
 class SessionsRepository(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
-    machineNames: Flow<Map<String, String>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
+    machineNames: Flow<Map<MachineId, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val openedInterval: Duration = OPENED_INTERVAL,
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val onArchiveChanged: (machineId: String, sessionId: String, archivedAt: String?) -> Unit = { _, _, _ -> },
+    private val onArchiveChanged: (key: SessionKey, archivedAt: String?) -> Unit = { _, _ -> },
 ) {
     /** [kept] is a list from a connection that is gone, shown [SessionStatus.Offline] until a live connection lists its first page and its opened sessions. */
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>, val kept: Boolean = false)
@@ -73,16 +75,16 @@ class SessionsRepository(
     /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
     private class Watch(val stretch: ReadyStretch, val edits: MutableList<Edit>, val job: Job)
 
-    private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
-    private val watches = mutableMapOf<String, Watch>()
+    private val lists = MutableStateFlow<Map<MachineId, Lists>>(emptyMap())
+    private val watches = mutableMapOf<MachineId, Watch>()
 
     /** Each machine's stored sessions once fully listed, with archives and renames applied. Confined to [scope]. */
-    private val stored = mutableMapOf<String, List<AvailableSession>>()
+    private val stored = mutableMapOf<MachineId, List<AvailableSession>>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
 
     /** Machines that have not finished a pass since the last [refresh]. */
-    private var owing: Set<String> = emptySet()
+    private var owing: Set<MachineId> = emptySet()
     private val owingLock = Any()
 
     private val _refreshing = MutableStateFlow(false)
@@ -175,34 +177,34 @@ class SessionsRepository(
     }
 
     /**
-     * Marks [sessionId] on [machineId] archived at [archivedAt], or unarchived for null, in the cached
+     * Marks [key] archived at [archivedAt], or unarchived for null, in the cached
      * lists, so a later page that leaves it out cannot show it again. A session known only from the
      * opened list is stored from it, so polling the opened list cannot show it either.
      */
-    fun markArchived(machineId: String, sessionId: String, archivedAt: String?) {
-        scope.launch { patch(machineId, Edit.Archive(sessionId, archivedAt)) }
+    fun markArchived(key: SessionKey, archivedAt: String?) {
+        scope.launch { patch(key.machineId, Edit.Archive(key.sessionId, archivedAt)) }
     }
 
-    /** Shows [title] for [sessionId] on [machineId] now, instead of at the next poll. */
-    fun markRenamed(machineId: String, sessionId: String, title: String) {
-        scope.launch { patch(machineId, Edit.Rename(sessionId, title)) }
+    /** Shows [title] for [key] now, instead of at the next poll. */
+    fun markRenamed(key: SessionKey, title: String) {
+        scope.launch { patch(key.machineId, Edit.Rename(key.sessionId, title)) }
     }
 
-    /** Adds a newly forked [sessionId] under [title] on [machineId] now, so the sidebar does not wait for the next poll. */
-    fun markForked(machineId: String, sessionId: String, title: String, cwd: String?) {
+    /** Adds a newly forked [key] under [title] now, so the sidebar does not wait for the next poll. */
+    fun markForked(key: SessionKey, title: String, cwd: String?) {
         val now = clock() / 1000
-        scope.launch { patch(machineId, Edit.Fork(sessionId, title, cwd, now)) }
+        scope.launch { patch(key.machineId, Edit.Fork(key.sessionId, title, cwd, now)) }
     }
 
-    private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
+    private suspend fun applyArchiveEvents(id: MachineId, connection: DaemonConnection) {
         connection.events.collect { event ->
             if (event !is SessionEvent.ArchiveStateChanged) return@collect
             patch(id, Edit.Archive(event.sessionId, event.archivedAt))
-            onArchiveChanged(id, event.sessionId, event.archivedAt)
+            onArchiveChanged(SessionKey(id, event.sessionId), event.archivedAt)
         }
     }
 
-    private fun patch(id: String, edit: Edit) {
+    private fun patch(id: MachineId, edit: Edit) {
         watches[id]?.edits?.add(edit)
         val current = lists.value[id]
         if (current == null && edit !is Edit.Fork) return
@@ -246,12 +248,12 @@ class SessionsRepository(
         AvailableSession(sessionId = sessionId, updatedAt = updatedAt, title = title, cwd = cwd, archivedAt = at, callingSessionId = callingSessionId)
 
     /** Called after each pass; [seenRequest] is the latest request the pass served. */
-    private fun passed(id: String, seenRequest: Int) = synchronized(owingLock) {
+    private fun passed(id: MachineId, seenRequest: Int) = synchronized(owingLock) {
         if (refreshRequests.value == seenRequest) updateOwing { it - id }
     }
 
     // refresh() runs on the caller's thread, so the set, the flag, and the request count change under one lock.
-    private fun updateOwing(transform: (Set<String>) -> Set<String>) = synchronized(owingLock) {
+    private fun updateOwing(transform: (Set<MachineId>) -> Set<MachineId>) = synchronized(owingLock) {
         owing = transform(owing)
         _refreshing.value = owing.isNotEmpty()
     }
@@ -262,7 +264,7 @@ class SessionsRepository(
      * elsewhere shows up and renames land. Each answer replays [edits], since it may have been
      * asked for before them; an answer asked for after an edit already holds it.
      */
-    private suspend fun follow(id: String, stretch: ReadyStretch, edits: MutableList<Edit>) {
+    private suspend fun follow(id: MachineId, stretch: ReadyStretch, edits: MutableList<Edit>) {
         var opened: List<OpenedSession> = emptyList()
         var openedListed = false
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
@@ -331,7 +333,7 @@ class SessionsRepository(
     }
 
     /** Null on failure, which is journaled. One machine failing leaves the others alone. */
-    private suspend fun <T> attempt(id: String, what: String, block: suspend () -> T): T? = try {
+    private suspend fun <T> attempt(id: MachineId, what: String, block: suspend () -> T): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
@@ -344,7 +346,7 @@ class SessionsRepository(
         null
     }
 
-    private fun nameOf(id: String): String = names.value[id] ?: id
+    private fun nameOf(id: MachineId): String = names.value[id] ?: id.value
 
     companion object {
         /** The daemon's measured page size. */

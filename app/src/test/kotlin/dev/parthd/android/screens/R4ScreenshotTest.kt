@@ -1,5 +1,9 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.RequestKey
+
+import dev.parthd.android.MachineId
+
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -131,7 +135,7 @@ class R4ScreenshotTest {
             }
         }
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.models.await { it.size >= 5 }
@@ -198,14 +202,14 @@ class R4ScreenshotTest {
             ),
         )
         val req2 = req1.copy(requestId = "perm-2")
-        val t1 = Thread { runBlocking { broker.handlersFor("box").onPermission(req1) } }.apply { start() }
-        val t2 = Thread { runBlocking { broker.handlersFor("box").onPermission(req2) } }.apply { start() }
+        val t1 = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(req1) } }.apply { start() }
+        val t2 = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(req2) } }.apply { start() }
         runBlocking { chat.state.await { it.pendingPermissions.size == 2 } }
         capture("D-approval") {
             ChatScreen(chat, "Fix queued discard on Stop", onBack = {}, machineName = "dev-workstation")
         }
-        broker.answer("box", "perm-1", PermissionAnswer("cancel"))
-        broker.answer("box", "perm-2", PermissionAnswer("cancel"))
+        broker.answer(RequestKey(MachineId("box"), "perm-1"), PermissionAnswer("cancel"))
+        broker.answer(RequestKey(MachineId("box"), "perm-2"), PermissionAnswer("cancel"))
         t1.join(2_000)
         t2.join(2_000)
     }
@@ -227,12 +231,12 @@ class R4ScreenshotTest {
                 AskUserQuestion(2, "Tests", "Should regression tests run too?", listOf("Yes", "No")),
             ),
         )
-        val t = Thread { runBlocking { broker.handlersFor("box").onAskUser(question) } }.apply { start() }
+        val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onAskUser(question) } }.apply { start() }
         runBlocking { chat.state.await { it.pendingQuestions.isNotEmpty() } }
         capture("E-askuser") {
             ChatScreen(chat, "Fix queued discard on Stop", onBack = {}, machineName = "dev-workstation")
         }
-        broker.answer("box", "ask-1", AskUserAnswer(emptyList(), cancelled = true))
+        broker.answer(RequestKey(MachineId("box"), "ask-1"), AskUserAnswer(emptyList(), cancelled = true))
         t.join(2_000)
     }
 

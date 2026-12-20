@@ -25,7 +25,7 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.screens.saveShot
-import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.DaemonMethods
@@ -76,8 +76,8 @@ class FirstTurnLiveTest {
             scope.launch {
                 chats.created.filterNotNull().collect { key ->
                     chats.acknowledge(key)
-                    loadedAtBack = chats.open(key.machineId, key.sessionId).status.value
-                    chats.close(key.machineId, key.sessionId)
+                    loadedAtBack = chats.open(key.machineId.value, key.sessionId).status.value
+                    chats.close(key.machineId.value, key.sessionId)
                     made = key
                 }
             }
@@ -89,7 +89,7 @@ class FirstTurnLiveTest {
                     if (key == null) {
                         NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), chats::create)
                     } else {
-                        ChatScreen(remember(key) { chats.open(key.machineId, key.sessionId) }, "First turn", onBack = {})
+                        ChatScreen(remember(key) { chats.open(key.machineId.value, key.sessionId) }, "First turn", onBack = {})
                     }
                 }
             }
@@ -109,7 +109,7 @@ class FirstTurnLiveTest {
             assertEquals("the daemon keeps the try's id, so a restart can ask for it", attempt, users.single().text("id"))
 
             reopened = key
-            compose.waitUntil(LOAD_MS) { chats.open(key.machineId, key.sessionId).status.value == ChatStatus.Ready }
+            compose.waitUntil(LOAD_MS) { chats.open(key.machineId.value, key.sessionId).status.value == ChatStatus.Ready }
             compose.waitForIdle()
             compose.saveShot("first-turn-back-before-load", live.shots)
             val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text

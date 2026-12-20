@@ -1,5 +1,9 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.SessionKey
+
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,7 +26,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.groupProjects
@@ -62,7 +65,7 @@ class RewindScreenTest {
     private val daemons = DaemonHarness(broker)
     private val opened = mutableListOf<ChatController>()
     private val rewound = mutableListOf<Rewound>()
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     @After
@@ -97,7 +100,7 @@ class RewindScreenTest {
 
     /** [sessions] are the lists the rewind gate reads, as MainActivity's; without them the gate is open. */
     private fun show(daemon: ScriptedDaemon, fontScale: Float = 1f, offerRewind: Boolean = true, sessions: StateFlow<SessionsState>? = null): ChatController {
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
@@ -107,7 +110,7 @@ class RewindScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 val gate = sessions?.let {
                     val listed by it.collectAsState()
-                    rewindGate(listed, SessionKey("box", SESSION))
+                    rewindGate(listed, SessionKey(MachineId("box"), SESSION))
                 } ?: RewindGate.On
                 FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onRewound = if (offerRewind) ({ rewound += it }) else null, rewindGate = gate) }
             }
@@ -283,7 +286,7 @@ class RewindScreenTest {
         show(daemon, sessions = sessions)
         openSheet()
 
-        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", SESSION)))
+        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey(MachineId("box"), SESSION)))
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Rewind Conversation").fetchSemanticsNodes().isEmpty() }
         assertTrue(daemon.calls.none { it.first == REWIND })
     }
@@ -341,7 +344,7 @@ class RewindScreenTest {
 
         compose.onNodeWithText("Rewind").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Rewinding\u2026")).fetchSemanticsNodes().isNotEmpty() }
-        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", SESSION)))
+        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey(MachineId("box"), SESSION)))
         compose.waitForIdle()
         compose.onNodeWithText("Rewinding\u2026").assertExists()
         held.countDown()
@@ -400,7 +403,7 @@ class RewindScreenTest {
         const val IDLE_ONLY = "Rewind is only available while Droid is idle."
         const val NOT_READY = "Available once the session loads"
         val LISTS = setOf("daemon.list_opened_sessions", "daemon.list_available_sessions")
-        val PLAIN: SessionsState = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
+        val PLAIN: SessionsState = SessionsState.Loaded(groupProjects(mergeSessions(MachineId("box"), listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
         const val ITEM = "Rewind conversation to this message"
         const val CONFIRM = "Are you sure you want to rewind to this message? Changed files will not be reverted."
         const val SECOND = "Second question"

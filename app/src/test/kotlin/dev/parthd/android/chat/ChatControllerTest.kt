@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.DiffScope
@@ -101,7 +102,7 @@ class ChatControllerTest {
     fun aReconnectTheConnectionListNeverShowedMissingStillReloadsTheChat() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf("box" to first))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         // A collector that stalls through the whole drop never sees the machine leave the map.
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
@@ -109,7 +110,7 @@ class ChatControllerTest {
 
         dropped.close(1001, "drop")
         val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        connections.value = mapOf("box" to second)
+        connections.value = mapOf(MachineId("box") to second)
 
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
@@ -130,7 +131,7 @@ class ChatControllerTest {
     fun aDropAfterLoadSessionReturnsCannotPublishStaleReady() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf("box" to first))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         val secondLoadHeld = CountDownLatch(1)
         val firstLoadAnswered = CountDownLatch(1)
         val loads = AtomicInteger()
@@ -166,7 +167,7 @@ class ChatControllerTest {
         checkNotNull(daemon.socket).close(1001, "drop")
         val second = first.connection.readyStretch.await { it != null && it !== first }!!
         assertFalse(first.isActive)
-        connections.value = mapOf("box" to second)
+        connections.value = mapOf(MachineId("box") to second)
 
         holdLock.countDown()
         lockHolder?.join(5_000)
@@ -317,7 +318,7 @@ class ChatControllerTest {
     @Test
     fun sendingAgainAMessageTheDaemonRefusedGetsANewMessageId() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         assertTrue(chat.send("Fix the build"))
         assertEquals("Fix the build", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text })
@@ -332,7 +333,7 @@ class ChatControllerTest {
     @Test
     fun aRefusedAnswerLeavesNoneOfItsStreamedText() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
 
         // What droid 1.10.0 sends when the model refuses: the partial answer, its retraction, a user-only note, then the turn's end.
@@ -354,7 +355,7 @@ class ChatControllerTest {
     @Test
     fun loadsStreamsSendsAndReloadsOnANewConnection() = runBlocking {
         val first = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         chat.status.await { it == ChatStatus.Ready }
@@ -381,7 +382,7 @@ class ChatControllerTest {
         assertEquals(sent.getValue("messageId").jsonPrimitive.content, queued.id)
 
         val second = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]},{"id":"a1","role":"assistant","content":[{"type":"text","text":"Hello"}]}]""")
-        connections.value = mapOf("box" to connect(second))
+        connections.value = mapOf(MachineId("box") to connect(second))
         chat.state.await { state -> state.items.size == 2 && !state.working }
         assertEquals(1, second.calls.count { it.first == "daemon.load_session" })
         chat.close()
@@ -390,7 +391,7 @@ class ChatControllerTest {
     @Test
     fun aPermissionRequestShowsInItsSessionAndTheAnswerGoesBack() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         val other = ChatController("box", "s2", connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
@@ -424,7 +425,7 @@ class ChatControllerTest {
         daemon.beforeAnswer = { method ->
             if (method == "daemon.load_session") daemon.notify("""{"type":"agent_turn_completed","reason":"completed","turnId":"turn-old"}""")
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         fun tool() = chat.state.value.items.filterIsInstance<TranscriptItem.ToolRun>().single { it.key == "t2" }
@@ -457,7 +458,7 @@ class ChatControllerTest {
                 daemon.notify("""{"type":"assistant_text_delta","messageId":"a1","blockIndex":0,"textDelta":"l"}""")
             }
         }
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
 
@@ -478,7 +479,7 @@ class ChatControllerTest {
     @Test
     fun aFailedLoadShowsFailedAndRetryLoadsAgain() = runBlocking {
         val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""", failLoads = 1)
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         assertEquals(ChatStatus.Failed("daemon.load_session refused"), chat.status.await { it is ChatStatus.Failed })
@@ -494,14 +495,14 @@ class ChatControllerTest {
         val loadAnswered = CountDownLatch(1)
         val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
         daemon.beforeAnswer = { method -> if (method == "daemon.load_session") loadAnswered.await(5, TimeUnit.SECONDS) }
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         assertEquals(ChatStatus.Connecting, chat.status.value)
         assertFalse(chat.send("Hello"))
         assertEquals(SessionState(), chat.state.value)
 
-        connections.value = mapOf("box" to connect(daemon))
+        connections.value = mapOf(MachineId("box") to connect(daemon))
         chat.status.await { it == ChatStatus.Loading }
         assertFalse(chat.send("Hello"))
         assertEquals(SessionState(), chat.state.value)
@@ -516,7 +517,7 @@ class ChatControllerTest {
     @Test
     fun aBlankSendIsIgnored() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val before = chat.state.await { it.settings != null }
@@ -531,7 +532,7 @@ class ChatControllerTest {
     @Test
     fun aRefusalWithItsOwnHandlerGetsTheReasonAndLeavesTheComposerAlone() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
 
         val refused = kotlinx.coroutines.CompletableDeferred<Pair<String, String>>()
@@ -544,7 +545,7 @@ class ChatControllerTest {
     @Test
     fun aRefusedSendReplacesThePendingMessageWithAnErrorThatSurvivesAReload() = runBlocking {
         val first = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
@@ -557,7 +558,7 @@ class ChatControllerTest {
         assertEquals(listOf(error), failed.items)
 
         val second = ScriptedDaemon("""[{"id":"u0","role":"user","content":[{"type":"text","text":"Earlier"}]}]""")
-        connections.value = mapOf("box" to connect(second))
+        connections.value = mapOf(MachineId("box") to connect(second))
         val reloaded = chat.state.await { state -> state.items.any { it.key == "u0" } }
         assertEquals(listOf(TranscriptItem.UserMessage("u0", "Earlier"), error), reloaded.items)
         chat.close()
@@ -573,7 +574,7 @@ class ChatControllerTest {
         val hi = """{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}"""
         val reply = """{"id":"a1","role":"assistant","content":[{"type":"text","text":"Hello"}]}"""
         val first = ScriptedDaemon("[$hi]", failing = setOf("daemon.rename_session"))
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val error = chat.failedRename()
@@ -581,7 +582,7 @@ class ChatControllerTest {
         chat.state.await { state -> state.items.any { it.key == "a1/0" } }
 
         val later = """{"id":"u2","role":"user","content":[{"type":"text","text":"Later"}]}"""
-        connections.value = mapOf("box" to connect(ScriptedDaemon("[$hi,$reply,$later]")))
+        connections.value = mapOf(MachineId("box") to connect(ScriptedDaemon("[$hi,$reply,$later]")))
         val reloaded = chat.state.await { state -> state.items.any { it.key == "u2" } }
         assertEquals(listOf("u1", error, "a1/0", "u2"), reloaded.items.map { it.key })
         chat.close()
@@ -590,13 +591,13 @@ class ChatControllerTest {
     @Test
     fun aKeptErrorOlderThanTheLoadedMessagesIsDropped() = runBlocking {
         val first = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""", failing = setOf("daemon.rename_session"))
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.failedRename()
 
         val newer = ScriptedDaemon("""[{"id":"a9","role":"assistant","content":[{"type":"text","text":"Much later"}]}]""", loadExtra = ""","hasOlderMessages":true""")
-        connections.value = mapOf("box" to connect(newer))
+        connections.value = mapOf(MachineId("box") to connect(newer))
         val reloaded = chat.state.await { state -> state.items.any { it.key == "a9/0" } }
         assertEquals(listOf("a9/0"), reloaded.items.map { it.key })
         chat.close()
@@ -606,7 +607,7 @@ class ChatControllerTest {
     fun twoKeptErrorsWithNoShownRowBeforeThemSurviveAReloadOfTheSameHistory() = runBlocking {
         val hidden = """[{"id":"h1","role":"user","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden"}]}]"""
         val partial = ""","hasOlderMessages":true"""
-        val connections = MutableStateFlow(mapOf("box" to connect(ScriptedDaemon(hidden, loadExtra = partial, failing = setOf("daemon.rename_session")))))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(ScriptedDaemon(hidden, loadExtra = partial, failing = setOf("daemon.rename_session")))))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.rename("First")
@@ -617,7 +618,7 @@ class ChatControllerTest {
         connections.value = emptyMap()
         chat.status.await { it == ChatStatus.Connecting }
         val reloaded = ScriptedDaemon(hidden, loadExtra = partial)
-        connections.value = mapOf("box" to connect(reloaded))
+        connections.value = mapOf(MachineId("box") to connect(reloaded))
         chat.status.await { it == ChatStatus.Ready }
         reloaded.notify("""{"type":"session_title_updated","title":"Reloaded"}""")
         assertEquals(errors, chat.state.await { it.title == "Reloaded" }.items.map { it.key })
@@ -630,7 +631,7 @@ class ChatControllerTest {
         val cancelled = """{"id":"c1","role":"system","parentId":"u1","content":[{"type":"text","text":"Request cancelled by user"}]}"""
         val interrupted = """{"id":"c2","role":"system","parentId":"c1","content":[{"type":"text","text":"Request interrupted by user"}]}"""
         val first = ScriptedDaemon("[$count]", failing = setOf("daemon.rename_session"))
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         first.notify("""{"type":"create_message","message":$cancelled}""")
@@ -644,7 +645,7 @@ class ChatControllerTest {
         connections.value = emptyMap()
         chat.status.await { it == ChatStatus.Connecting }
         val reloaded = ScriptedDaemon("[$interrupted,$later]", loadExtra = ""","hasOlderMessages":true""")
-        connections.value = mapOf("box" to connect(reloaded))
+        connections.value = mapOf(MachineId("box") to connect(reloaded))
         chat.status.await { it == ChatStatus.Ready }
         reloaded.notify("""{"type":"session_title_updated","title":"Reloaded"}""")
         assertEquals(listOf("interrupted/c2", error, "u2"), chat.state.await { it.title == "Reloaded" }.items.map { it.key })
@@ -657,7 +658,7 @@ class ChatControllerTest {
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
             "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
             "unstagedTotalAdditions":1,"pullRequestStatus":{"state":"none"}}}"""
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null }
@@ -681,7 +682,7 @@ class ChatControllerTest {
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
             "remoteUrl":"$remote","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
             "unstagedTotalAdditions":1,"pullRequestStatus":$pullRequest}}"""
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null }
         return chat
@@ -897,7 +898,7 @@ class ChatControllerTest {
     fun aDirectCommitRefreshesOnlyTheStatsOfAHiddenPane() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null }
@@ -914,7 +915,7 @@ class ChatControllerTest {
     fun aDirectCommitFromTheShownPaneReloadsItsHunks() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
         chat.showChanges(true)
@@ -933,7 +934,7 @@ class ChatControllerTest {
     @Test
     fun aRepositoryWithoutGitIsUnavailable() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         val changes = chat.changes.state.await { it.unavailable }
         assertEquals("not_git_repository", changes.unavailableReason)
@@ -944,7 +945,7 @@ class ChatControllerTest {
     @Test
     fun settingsTapsAndStopWhileTheMachineIsAwayAddNoErrorRow() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = ""","isAgentLoopInProgress":true,"workingState":"thinking"""")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.models.await { it.isNotEmpty() }
@@ -969,7 +970,7 @@ class ChatControllerTest {
     }
 
     private suspend fun readyWithModels(daemon: ScriptedDaemon): ChatController {
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         // The settings show a moment before Ready, and a tap before Ready sends nothing.
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
@@ -1073,7 +1074,7 @@ class ChatControllerTest {
     @Test
     fun theModelsLoadWithoutWaitingForTheSession() = runBlocking {
         val daemon = ScriptedDaemon("[]", failLoads = 1)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it is ChatStatus.Failed }
         assertEquals(listOf("m1", "m3"), chat.models.await { it.isNotEmpty() }.map { it.id })
         chat.close()
@@ -1140,18 +1141,18 @@ class ChatControllerTest {
             }
         }
         val legacy = LegacyOverrides(chatScope)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
         chat.models.await { it.isNotEmpty() }
         chat.legacyOverrides.await { it.isEmpty() }
 
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
         assertTrue(asked.await(5, TimeUnit.SECONDS))
         // A get_default_settings answer read before the acknowledgement was written.
-        legacy.loaded("box", emptyList(), legacy.mark())
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        legacy.loaded(MachineId("box"), emptyList(), legacy.mark())
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
         held.countDown()
-        legacy.loaded("box", listOf("m3"), legacy.mark())
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        legacy.loaded(MachineId("box"), listOf("m3"), legacy.mark())
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
         chat.close()
     }
 
@@ -1169,13 +1170,13 @@ class ChatControllerTest {
         val writing = ScriptedDaemon("[]")
         val legacy = LegacyOverrides(acknowledging)
 
-        val load = chatScope.launch { legacy.load("box", connect(reading)) }
+        val load = chatScope.launch { legacy.load(MachineId("box"), connect(reading)) }
         assertTrue(asked.await(5, TimeUnit.SECONDS))
-        legacy.keep("box", connect(writing), "m3")
+        legacy.keep(MachineId("box"), connect(writing), "m3")
         acknowledged()
         held.countDown()
         load.join()
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
     }
 
     @Test
@@ -1192,14 +1193,14 @@ class ChatControllerTest {
         val next = ScriptedDaemon("[]")
         val legacy = LegacyOverrides(acknowledging)
 
-        legacy.keep("box", connect(old), "m3")
+        legacy.keep(MachineId("box"), connect(old), "m3")
         assertTrue(asked.await(5, TimeUnit.SECONDS))
         legacy.clear()
-        legacy.keep("box", connect(next), "m3")
+        legacy.keep(MachineId("box"), connect(next), "m3")
         legacy.byMachine.await { state -> state.keeps.any { it.acknowledgedAt != null } }
         held.countDown()
         acknowledged()
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
     }
 
     @Test
@@ -1215,13 +1216,13 @@ class ChatControllerTest {
         }
         val legacy = LegacyOverrides(acknowledging)
 
-        legacy.keep("box", connect(daemon), "m3")
+        legacy.keep(MachineId("box"), connect(daemon), "m3")
         assertTrue(asked.await(5, TimeUnit.SECONDS))
         // Another device kept it first, and a defaults answer says so.
-        legacy.loaded("box", listOf("m3"), legacy.mark())
+        legacy.loaded(MachineId("box"), listOf("m3"), legacy.mark())
         held.countDown()
         acknowledged()
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
     }
 
     @Test
@@ -1238,7 +1239,7 @@ class ChatControllerTest {
                 get() {
                     if (!kept) {
                         kept = true
-                        legacy.keep("box", connection, "m3")
+                        legacy.keep(MachineId("box"), connection, "m3")
                     }
                     return 1
                 }
@@ -1246,8 +1247,8 @@ class ChatControllerTest {
             override fun get(index: Int) = "m1"
         }
 
-        legacy.loaded("box", listed, legacy.mark())
-        assertEquals(listOf("m1", "m3"), legacy.byMachine.value["box"])
+        legacy.loaded(MachineId("box"), listed, legacy.mark())
+        assertEquals(listOf("m1", "m3"), legacy.byMachine.value[MachineId("box")])
         held.countDown()
     }
 
@@ -1256,10 +1257,10 @@ class ChatControllerTest {
         val legacy = LegacyOverrides(chatScope)
         val before = legacy.mark()
         legacy.clear()
-        legacy.loaded("box", listOf("m3"), before)
-        assertEquals(emptyList<String>(), legacy.byMachine.value["box"])
-        legacy.loaded("box", listOf("m3"), legacy.mark())
-        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        legacy.loaded(MachineId("box"), listOf("m3"), before)
+        assertEquals(emptyList<String>(), legacy.byMachine.value[MachineId("box")])
+        legacy.loaded(MachineId("box"), listOf("m3"), legacy.mark())
+        assertEquals(listOf("m3"), legacy.byMachine.value[MachineId("box")])
     }
 
     @Test
@@ -1270,8 +1271,8 @@ class ChatControllerTest {
         val connection = connect(daemon)
         val legacy = LegacyOverrides(acknowledging)
 
-        legacy.keep("box", connection, "m3")
-        legacy.keep("box", connection, "m3")
+        legacy.keep(MachineId("box"), connection, "m3")
+        legacy.keep(MachineId("box"), connection, "m3")
         held.countDown()
         acknowledged()
         assertEquals(1, daemon.calls.count { it.first == "daemon.update_session_defaults" })
@@ -1284,7 +1285,7 @@ class ChatControllerTest {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         daemon.beforeAnswer = { method -> if (method == "daemon.update_session_defaults") held.await(5, TimeUnit.SECONDS) }
         val legacy = LegacyOverrides(acknowledging)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
         chat.models.await { it.isNotEmpty() }
@@ -1293,7 +1294,7 @@ class ChatControllerTest {
         assertEquals(listOf("m3"), chat.legacyOverrides.await { it.isNotEmpty() })
         held.countDown()
         acknowledged()
-        assertEquals(emptyList<String>(), legacy.byMachine.value["box"])
+        assertEquals(emptyList<String>(), legacy.byMachine.value[MachineId("box")])
         chat.legacyOverrides.await { it.isEmpty() }
         assertEquals("m3", daemon.settingsCalls(1).single().getValue("modelId").jsonPrimitive.content)
         chat.close()
@@ -1302,7 +1303,7 @@ class ChatControllerTest {
     @Test
     fun mcpStatusShowsAndSurvivesAReload() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.state.await { it.settings != null }
 
@@ -1311,7 +1312,7 @@ class ChatControllerTest {
         assertEquals(listOf("linear", "db"), servers.map { it.name })
 
         val second = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to connect(second))
+        connections.value = mapOf(MachineId("box") to connect(second))
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
         assertEquals(servers, chat.state.value.mcpServers)
@@ -1324,7 +1325,7 @@ class ChatControllerTest {
         daemon.beforeAnswer = { method ->
             if (method == "daemon.load_session") daemon.notify("""{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"}]}""")
         }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
 
         val servers = chat.state.await { it.mcpServers != null }.mcpServers.orEmpty()
         assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), servers)
@@ -1335,7 +1336,7 @@ class ChatControllerTest {
     fun mcpStatusThatArrivesWhileAReloadFailedStillShowsAfterTheNextLoad() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connection = connect(daemon)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         daemon.failing = setOf("daemon.load_session")
         chat.retry()
@@ -1362,12 +1363,12 @@ class ChatControllerTest {
     @Test
     fun aReconnectRefetchesTheSkills() = runBlocking {
         val first = ScriptedDaemon("[]", skills = """[{"name":"review"}]""")
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         assertEquals(listOf("review"), chat.skills.await { it != null }.orEmpty().map { it.name })
 
         val second = ScriptedDaemon("[]", skills = """[{"name":"review"},{"name":"deploy"}]""")
-        connections.value = mapOf("box" to connect(second))
+        connections.value = mapOf(MachineId("box") to connect(second))
         chat.skills.await { it?.size == 2 }
         chat.close()
     }
@@ -1376,7 +1377,7 @@ class ChatControllerTest {
     fun aHiddenChangesTabOnlyEverFetchesStats() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.showChanges(false)
         chat.status.await { it == ChatStatus.Ready }
@@ -1395,7 +1396,7 @@ class ChatControllerTest {
     }
 
     private suspend fun readyChat(daemon: ScriptedDaemon): ChatController {
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         return chat
     }
@@ -1409,7 +1410,7 @@ class ChatControllerTest {
     fun aCompactTakesTheHoldBeforeItsCall() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
         val holds = java.util.Collections.synchronizedList(mutableListOf<Int>())
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope, onTurnStarted = { holds += daemon.calls.count { it.first == "daemon.compact_session" } })
         chat.status.await { it == ChatStatus.Ready }
 
@@ -1484,7 +1485,7 @@ class ChatControllerTest {
         daemon.deferUntil = { method, _ -> release.takeIf { method == "daemon.compact_session" } }
         try {
             val connection = daemons.connect(daemon)
-            val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, virtualScope)
+            val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, virtualScope)
             try {
                 chat.status.await { it == ChatStatus.Ready }
                 assertEquals(Submitted.Sent, chat.submit("/compress"))
@@ -1655,13 +1656,13 @@ class ChatControllerTest {
     fun theCommandsLoadOncePerSession() = runBlocking {
         val commands = mapOf("daemon.list_commands" to """{"commands":[{"name":"greet","description":"Say hi","argumentHint":"<name>"}]}""")
         val first = ScriptedDaemon("[]", answers = commands)
-        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         assertEquals(listOf("greet"), chat.commands.await { it != null }.orEmpty().map { it.name })
         assertEquals(SESSION, first.call("daemon.list_commands").getValue("sessionId").jsonPrimitive.content)
 
         val second = ScriptedDaemon("[]", answers = commands, skills = """[{"name":"review"}]""")
-        connections.value = mapOf("box" to connect(second))
+        connections.value = mapOf(MachineId("box") to connect(second))
         chat.skills.await { it?.size == 1 }
         assertEquals(0, second.calls.count { it.first == "daemon.list_commands" })
         chat.close()
@@ -1679,7 +1680,7 @@ class ChatControllerTest {
     fun aStatsRefreshDecidedBeforeTheChangesTabOpensStillLeavesItsHunks() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
 
@@ -1711,7 +1712,7 @@ class ChatControllerTest {
     fun aLosingFetchThatFailsLeavesTheWinnersHunks() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
 
@@ -1743,7 +1744,7 @@ class ChatControllerTest {
     fun leavingTheChangesTabThenSettlingFetchesOnlyStats() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
         chat.showChanges(true)
@@ -1766,7 +1767,7 @@ class ChatControllerTest {
     fun openingChangesWhileASettleFetchesStatsEndsWithHunks() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
 
@@ -1798,7 +1799,7 @@ class ChatControllerTest {
     fun hidingThePaneDuringADirectCommitRefreshesOnlyStats() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
         chat.showChanges(true)
@@ -1830,7 +1831,7 @@ class ChatControllerTest {
     fun showingThePaneDuringADirectCommitReloadsItsHunks() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = HUNK_DIFF
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat.changes.state.await { it.diff != null && !it.loading }
         val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
@@ -2186,7 +2187,7 @@ class ChatControllerTest {
         val newestFirst = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(queued) { queued.addLast(block) }
         }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, attachContext = newestFirst)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope, attachContext = newestFirst)
         chat.attach(listOf(PickedFile("first.txt", "text/plain", 1) { "1".toByteArray() }))
         chat.attach(listOf(PickedFile("second.txt", "text/plain", 1) { "2".toByteArray() }))
 
@@ -2238,7 +2239,7 @@ class ChatControllerTest {
     @Test
     fun aLoadThatAnswersBeforeTheControllerIsBuiltStillReachesReady() = runBlocking<Unit> {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val loading = CountDownLatch(1)
         val loaded = CountDownLatch(1)
         val failures = ConcurrentLinkedQueue<Throwable>()
@@ -2296,7 +2297,7 @@ class ChatControllerTest {
     @Test
     fun forkNotifiesBeforeEmittingSoImmediateCloseCannotDropIt() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""), loadExtra = ""","cwd":"/repo"""")
-        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
         val order = ConcurrentLinkedQueue<String>()
         val chat = ChatController(
             "box",
@@ -2390,7 +2391,7 @@ class ChatControllerTest {
         // Drop socket 1 while the first send is unanswered, creating a RetryAttempt.
         checkNotNull(daemon.socket).close(1001, "drop-1")
         val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        connections.await { it["box"] === second }
+        connections.await { it[MachineId("box")] === second }
         chat.status.await { it == ChatStatus.Ready }
 
         val restored = withTimeout(5_000) {
@@ -2426,7 +2427,7 @@ class ChatControllerTest {
         assertEquals(originalId, preserved.messageId)
 
         // Wait for stretch 3 reload and resend with the preserved RetryAttempt: must reuse originalId.
-        connections.await { it["box"] === third }
+        connections.await { it[MachineId("box")] === third }
         chat.status.await { it == ChatStatus.Ready }
         val finalOutcome = withTimeout(5_000) {
             checkNotNull(chat.postOrdinary(restored.text, emptyList(), retry = preserved, beforeSend = { true })).await()
@@ -2446,7 +2447,7 @@ class ChatControllerTest {
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf("box" to first))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         // Observe ChatController.session synchronously with Dispatchers.Unconfined so the drop fires
@@ -2477,7 +2478,7 @@ class ChatControllerTest {
             assertEquals(ChatStatus.Connecting, chat.status.value)
             assertFalse(chat.send("must not send before reload"))
 
-            connections.value = mapOf("box" to second)
+            connections.value = mapOf(MachineId("box") to second)
             withTimeout(5_000) { while (loads.get() < 2) delay(10) }
             assertTrue(chat.status.value != ChatStatus.Ready)
             assertFalse(chat.send("still loading on second stretch"))
@@ -2500,7 +2501,7 @@ class ChatControllerTest {
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf("box" to first))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         @Suppress("UNCHECKED_CAST")
@@ -2536,7 +2537,7 @@ class ChatControllerTest {
             delay(50)
             assertFalse("deliverFirst must not settle on an invalidated stretch", delivery.isCompleted)
 
-            connections.value = mapOf("box" to second)
+            connections.value = mapOf(MachineId("box") to second)
             withTimeout(5_000) { while (loads.get() < 2) delay(10) }
             assertFalse("deliverFirst must wait until stretch 2 finishes loading", delivery.isCompleted)
 
@@ -2597,7 +2598,7 @@ class ChatControllerTest {
         val timeoutChat = ChatController(
             "box",
             SESSION,
-            MutableStateFlow(mapOf("box" to connect(timeoutDaemon))),
+            MutableStateFlow(mapOf(MachineId("box") to connect(timeoutDaemon))),
             credentials,
             broker,
             chatScope,
@@ -2617,7 +2618,7 @@ class ChatControllerTest {
         val refusalChat = ChatController(
             "box",
             SESSION,
-            MutableStateFlow(mapOf("box" to connect(refusalDaemon))),
+            MutableStateFlow(mapOf(MachineId("box") to connect(refusalDaemon))),
             credentials,
             broker,
             chatScope,
@@ -2634,7 +2635,7 @@ class ChatControllerTest {
         val signedOutChat = ChatController(
             "box",
             SESSION,
-            MutableStateFlow(mapOf("box" to connect(signedOutDaemon))),
+            MutableStateFlow(mapOf(MachineId("box") to connect(signedOutDaemon))),
             CredentialSource { null },
             broker,
             chatScope,
@@ -2651,7 +2652,7 @@ class ChatControllerTest {
         val badJsonChat = ChatController(
             "box",
             SESSION,
-            MutableStateFlow(mapOf("box" to connect(badJsonDaemon))),
+            MutableStateFlow(mapOf(MachineId("box") to connect(badJsonDaemon))),
             credentials,
             broker,
             chatScope,

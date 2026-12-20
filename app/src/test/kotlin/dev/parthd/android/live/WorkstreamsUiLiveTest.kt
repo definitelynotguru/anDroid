@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -183,14 +185,14 @@ class WorkstreamsUiLiveTest {
             val computer = computers.firstOrNull { it.id == computerId }
             val broker = ApprovalsBroker()
             val connection = computer?.let {
-                DaemonConnection(Endpoint.Relay(it.relayUrl, key()), DaemonCredential.ApiKey(key()), client, broker.handlersFor(computerId), scope)
+                DaemonConnection(Endpoint.Relay(it.relayUrl, key()), DaemonCredential.ApiKey(key()), client, broker.handlersFor(MachineId(computerId)), scope)
                     .also { connection -> cleanups += connection::close }
                     .apply { connect() }
             }
             val settled = connection?.let { runBlocking { withTimeoutOrNull(30.seconds) { it.state.first { s -> s is ConnectionState.Ready || s is ConnectionState.Offline } } } ?: it.state.value }
             println("LIVE relay $index computerFound=${computer != null} unlisted=${computer?.isListed == false} state=${settled?.let { it::class.simpleName }}")
             if (settled is ConnectionState.Ready) {
-                val chat = ChatController(computerId, workstream.id, MutableStateFlow(mapOf(computerId to checkNotNull(connection.readyStretch.value))), CredentialSource { Credential.ApiKey(key()) }, broker, scope)
+                val chat = ChatController(computerId, workstream.id, MutableStateFlow(mapOf(MachineId(computerId) to checkNotNull(connection.readyStretch.value))), CredentialSource { Credential.ApiKey(key()) }, broker, scope)
                 cleanups += chat::close
                 shown = {
                     WorkstreamScreen(state, workstream.id, "", { Reach.Ready(computerId, "relay") }, chatMachine = computerId, onBack = {}, onOpen = {}, orchestratorChat = {

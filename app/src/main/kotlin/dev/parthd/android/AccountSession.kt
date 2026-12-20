@@ -19,7 +19,6 @@ import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
 import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.RestHostedSearch
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.UnreadSessions
@@ -121,7 +120,7 @@ class AccountSession(
         initialHeld = serviceHeld.value,
     )
 
-    private val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
+    private val machineNames = machines.machines.map { list -> list.associate { MachineId(it.machine.id) to it.machine.name } }
 
     val search = SessionSearch(
         scope = childScope(Dispatchers.Default),
@@ -175,17 +174,17 @@ class AccountSession(
         broker = approvals,
         debug = debug,
         onTurnStarted = { notifier.turnStarted() },
-        onLeftWorking = { machineId, sessionId -> unread.closedWhileWorking(SessionKey(machineId, sessionId)) },
-        onRenamed = { machineId, sessionId, title ->
-            sessions.markRenamed(machineId, sessionId, title)
-            search.renamed(machineId, sessionId, title)
+        onLeftWorking = unread::closedWhileWorking,
+        onRenamed = { key, title ->
+            sessions.markRenamed(key, title)
+            search.renamed(key, title)
         },
-        onArchived = { machineId, sessionId, archivedAt ->
-            sessions.markArchived(machineId, sessionId, archivedAt)
-            search.archived(machineId, sessionId, archivedAt)
+        onArchived = { key, archivedAt ->
+            sessions.markArchived(key, archivedAt)
+            search.archived(key, archivedAt)
         },
-        onForked = { machineId, sessionId, title, cwd ->
-            sessions.markForked(machineId, sessionId, title, cwd)
+        onForked = { key, title, cwd ->
+            sessions.markForked(key, title, cwd)
             sessions.refresh()
         },
         firstTurns = storage.firstTurns,

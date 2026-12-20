@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.chat.Choice
 import dev.parthd.android.chat.ChoiceList
@@ -149,16 +150,16 @@ internal fun SettingsScreen(
 internal fun GeneralScreen(
     account: Account,
     machines: List<MachineUi>,
-    online: Set<String>,
-    defaults: Map<String, MachineDefaults>,
-    onLoad: (machineId: String) -> Unit,
+    online: Set<MachineId>,
+    defaults: Map<MachineId, MachineDefaults>,
+    onLoad: (machineId: MachineId) -> Unit,
     onWrite: (Source, DefaultsWrite) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { it.machine.id in online } ?: machines.firstOrNull()
-    val machineId = machine?.machine?.id
+    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { MachineId(it.machine.id) in online } ?: machines.firstOrNull()
+    val machineId = machine?.machine?.id?.let(::MachineId)
     val reachable = machineId != null && machineId in online
     LaunchedEffect(machineId, reachable) { if (machineId != null && reachable) onLoad(machineId) }
     val shown = machineId?.let { defaults[it] }
@@ -187,7 +188,7 @@ internal fun GeneralScreen(
                 BasicText(stringResource(R.string.settings_session_defaults_help), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 if (machines.size > 1) {
                     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId) { picked = ui.machine.id }
+                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId?.value) { picked = ui.machine.id }
                     }
                 }
                 if (machine == null) Caption(stringResource(R.string.account_no_computers))
@@ -210,10 +211,10 @@ internal fun GeneralScreen(
                                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
                             )
                         }
-                        if (reachable) loaded.refreshFailed?.let { FailedRead(it) { machineId?.let(onLoad) } }
+                        if (reachable) loaded.refreshFailed?.let { FailedRead(it) { onLoad(machineId) } }
                     }
                     !reachable -> {}
-                    shown is MachineDefaults.Failed -> FailedRead(shown.message) { machineId?.let(onLoad) }
+                    shown is MachineDefaults.Failed -> FailedRead(shown.message) { onLoad(machineId) }
                     else -> Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         Caption(stringResource(R.string.settings_defaults_loading))

@@ -1,5 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -108,7 +111,7 @@ class TabletopChatTest {
         val chat = ChatController(
             "box",
             SESSION,
-            MutableStateFlow(mapOf("box" to connection)),
+            MutableStateFlow(mapOf(MachineId("box") to connection)),
             syntheticCredentials,
             broker,
             scope,
@@ -325,7 +328,7 @@ class TabletopChatTest {
         )
         var answered: PermissionAnswer? = null
         val t = Thread {
-            answered = runBlocking { broker.handlersFor("box").onPermission(request) }
+            answered = runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) }
         }.apply { start() }
         runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
 
@@ -599,7 +602,7 @@ class TabletopChatTest {
                 PermissionOption("No, cancel", "cancel"),
             ),
         )
-        val t = Thread { runBlocking { broker.handlersFor("box").onPermission(request) } }.apply { start() }
+        val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }
         try {
             runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
             compose.waitForIdle()
@@ -748,7 +751,7 @@ class TabletopChatTest {
         )
         var answered: AskUserAnswer? = null
         val t = Thread {
-            answered = runBlocking { broker.handlersFor("box").onAskUser(request) }
+            answered = runBlocking { broker.handlersFor(MachineId("box")).onAskUser(request) }
         }.apply { start() }
         runBlocking { chat.state.await { it.pendingQuestions.isNotEmpty() } }
 
@@ -803,7 +806,7 @@ class TabletopChatTest {
             )
         } finally {
             if (t.isAlive) {
-                broker.answer("box", "ask-fold-1", AskUserAnswer(emptyList()))
+                broker.answer(RequestKey(MachineId("box"), "ask-fold-1"), AskUserAnswer(emptyList()))
                 t.join(2_000)
             }
         }
@@ -872,7 +875,7 @@ class TabletopChatTest {
         )
         var answered: PermissionAnswer? = null
         val t = Thread {
-            answered = runBlocking { broker.handlersFor("box").onPermission(request) }
+            answered = runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) }
         }.apply { start() }
         try {
             runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
@@ -885,7 +888,7 @@ class TabletopChatTest {
             assertEquals("proceed_once", answered?.selectedOption)
         } finally {
             if (t.isAlive) {
-                broker.answer("box", "perm-tight-deck", PermissionAnswer("cancel"))
+                broker.answer(RequestKey(MachineId("box"), "perm-tight-deck"), PermissionAnswer("cancel"))
                 t.join(2_000)
             }
         }
@@ -912,7 +915,7 @@ class TabletopChatTest {
         )
         var specAnswered: PermissionAnswer? = null
         val specThread = Thread {
-            specAnswered = runBlocking { broker.handlersFor("box").onPermission(specRequest) }
+            specAnswered = runBlocking { broker.handlersFor(MachineId("box")).onPermission(specRequest) }
         }.apply { start() }
         try {
             runBlocking { chat.state.await { it.pendingPermissions.any { p -> p.requestId == "spec-tight-deck" } } }
@@ -928,7 +931,7 @@ class TabletopChatTest {
             assertEquals("proceed_auto_run_medium", specAnswered?.selectedOption)
         } finally {
             if (specThread.isAlive) {
-                broker.answer("box", "spec-tight-deck", PermissionAnswer("cancel"))
+                broker.answer(RequestKey(MachineId("box"), "spec-tight-deck"), PermissionAnswer("cancel"))
                 specThread.join(2_000)
             }
         }
@@ -1102,7 +1105,7 @@ class TabletopChatTest {
                 PermissionOption("No, cancel", "cancel"),
             ),
         )
-        val t = Thread { runBlocking { broker.handlersFor("box").onPermission(request) } }.apply { start() }
+        val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }
         try {
             runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
             compose.waitForIdle()
@@ -1115,7 +1118,7 @@ class TabletopChatTest {
             compose.onNodeWithText("Working · 25s").assertIsDisplayed()
         } finally {
             if (t.isAlive) {
-                broker.answer("box", "perm-duration-pause", PermissionAnswer("cancel"))
+                broker.answer(RequestKey(MachineId("box"), "perm-duration-pause"), PermissionAnswer("cancel"))
                 t.join(2_000)
             }
         }

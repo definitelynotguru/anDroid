@@ -1,5 +1,8 @@
 package dev.parthd.android.notify
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
@@ -8,6 +11,7 @@ import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.PermissionRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -66,7 +70,22 @@ class AlertsTest {
         val alert = inputAlert(PendingRequest.Permission("box", request), "Fix the build")
         assertEquals("Clean the build: rm -rf build (+1 more)", alert.text)
         assertEquals("Fix the build", alert.sessionTitle)
-        assertEquals("box/r1", alert.tag)
+        assertEquals("3:box/r1", alert.tag)
+    }
+
+    @Test
+    fun requestAndSessionTagsAreCollisionFreeAcrossSlashes() {
+        val firstRequest = requestTag(RequestKey(MachineId("a"), "b/c"))
+        val secondRequest = requestTag(RequestKey(MachineId("a/b"), "c"))
+        assertEquals("1:a/b/c", firstRequest)
+        assertEquals("3:a/b/c", secondRequest)
+        assertNotEquals(firstRequest, secondRequest)
+
+        val firstSession = sessionTag(SessionKey(MachineId("a"), "b/c"))
+        val secondSession = sessionTag(SessionKey(MachineId("a/b"), "c"))
+        assertEquals("1:a/b/c", firstSession)
+        assertEquals("3:a/b/c", secondSession)
+        assertNotEquals(firstSession, secondSession)
     }
 
     @Test

@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,17 +94,17 @@ class SettingsLiveTest {
     private fun show(live: LiveDaemon, name: String, prepare: ComposeContentTestRule.() -> Unit = {}): SessionDefaultsEditor {
         val editor = SessionDefaultsEditor(scope, live.connections)
         live.screenshot(compose, name, prepare = {
-            waitUntil(LOAD_MS) { editor.state.value[LIVE_MACHINE] is MachineDefaults.Loaded }
+            waitUntil(LOAD_MS) { editor.state.value[MachineId(LIVE_MACHINE)] is MachineDefaults.Loaded }
             waitForIdle()
             prepare()
         }) {
             val defaults by editor.state.collectAsState()
-            GeneralScreen(Account("Live lane"), listOf(machine), setOf(LIVE_MACHINE), defaults, editor::load, editor::write, onBack = {})
+            GeneralScreen(Account("Live lane"), listOf(machine), setOf(MachineId(LIVE_MACHINE)), defaults, editor::load, editor::write, onBack = {})
         }
         return editor
     }
 
-    private fun loaded(editor: SessionDefaultsEditor) = editor.state.value[LIVE_MACHINE] as MachineDefaults.Loaded
+    private fun loaded(editor: SessionDefaultsEditor) = editor.state.value[MachineId(LIVE_MACHINE)] as MachineDefaults.Loaded
 
     @Test
     fun generalShowsTheDaemonsOwnDefaults() {
@@ -176,7 +178,7 @@ class SettingsLiveTest {
                         NewSessionScreen(
                             machines = listOf(liveBox),
                             folders = { it.machine.repoDirs },
-                            defaults = { chatDefaults[it] },
+                            defaults = { chatDefaults[MachineId(it)] },
                             onLoadDefaults = chats::loadDefaults,
                             turn = null,
                             onStart = { _, cwd, settings, _, _ ->
@@ -206,11 +208,11 @@ class SettingsLiveTest {
                         )
                     }
                 } else {
-                    GeneralScreen(Account("Live lane"), listOf(liveBox), setOf(LIVE_MACHINE), editorDefaults, editor::load, editor::write, onBack = { inSettings = false })
+                    GeneralScreen(Account("Live lane"), listOf(liveBox), setOf(MachineId(LIVE_MACHINE)), editorDefaults, editor::load, editor::write, onBack = { inSettings = false })
                 }
             }
         }
-        compose.waitUntil(LOAD_MS) { chats.defaults.value[LIVE_MACHINE] != null }
+        compose.waitUntil(LOAD_MS) { chats.defaults.value[MachineId(LIVE_MACHINE)] != null }
         compose.waitForIdle()
         compose.onNodeWithText("Normal Mode").performClick()
         compose.onNodeWithText("Spec Mode").performClick()
@@ -218,7 +220,7 @@ class SettingsLiveTest {
 
         inSettings = true
         compose.waitForIdle()
-        compose.waitUntil(LOAD_MS) { editor.state.value[LIVE_MACHINE] is MachineDefaults.Loaded }
+        compose.waitUntil(LOAD_MS) { editor.state.value[MachineId(LIVE_MACHINE)] is MachineDefaults.Loaded }
         compose.waitForIdle()
         val target = LEVELS.keys.first { it != before && compose.onAllNodesWithText(LEVELS.getValue(it)).fetchSemanticsNodes().isEmpty() }
         compose.onNode(hasText("Default autonomy level") and hasText(LEVELS.getValue(before))).performClick()

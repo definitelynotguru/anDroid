@@ -1,5 +1,7 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.ApprovalsBroker
@@ -59,18 +61,18 @@ class LiveMachinesTest {
         client = OkHttpClient(),
         credentials = CredentialSource { Credential.ApiKey(apiKey!!) },
         prefsStorage = object : MachinePrefsStorage {
-            override fun load(): Map<String, MachinePrefs> = emptyMap()
+            override fun load(): Map<MachineId, MachinePrefs> = emptyMap()
 
-            override fun save(machineId: String, prefs: MachinePrefs) = Unit
+            override fun save(machineId: MachineId, prefs: MachinePrefs) = Unit
         },
         debug = debug,
         requests = broker ?: NoAnswers,
     )
 
     private object NoAnswers : ServerRequestBroker, ServerRequestHandlers {
-        override fun handlersFor(machineId: String) = this
+        override fun handlersFor(machineId: MachineId) = this
 
-        override fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection) = Unit
+        override fun follow(scope: CoroutineScope, machineId: MachineId, connection: DaemonConnection) = Unit
 
         override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
 
@@ -156,7 +158,7 @@ class LiveMachinesTest {
         val sessions = SessionsRepository(
             scope = sessionsScope,
             connections = machines.readyConnections,
-            machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } },
+            machineNames = machines.machines.map { list -> list.associate { MachineId(it.machine.id) to it.machine.name } },
         )
         try {
             val started = System.nanoTime()
@@ -170,7 +172,7 @@ class LiveMachinesTest {
             val shown = groups.flatMap { it.sessions }
             assertTrue(groups.isNotEmpty())
 
-            val connection = machines.readyConnections.value.getValue(LIVE_CACHYOS)
+            val connection = machines.readyConnections.value.getValue(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c"))
             val firstPage = connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 60), timeout = 30.seconds).sessions
             val children = firstPage.filter { it.callingSessionId != null }.map { it.sessionId }.toSet()
             assertTrue("no subagent child is listed", shown.none { it.id in children })
@@ -213,7 +215,7 @@ class LiveMachinesTest {
         fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
         try {
             machines.awaitCachyos(debug)
-            val connection = machines.readyConnections.value.getValue(LIVE_CACHYOS)
+            val connection = machines.readyConnections.value.getValue(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c"))
 
             var started = System.nanoTime()
             chats.create(LIVE_CACHYOS, folder.absolutePath, firstMessage = "Reply with the single word pong and nothing else. Do not use any tools.")
@@ -280,7 +282,7 @@ class LiveMachinesTest {
         } finally {
             sessionId?.let { id ->
                 runCatching {
-                    machines.readyConnections.value[LIVE_CACHYOS]?.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), timeout = 30.seconds)
+                    machines.readyConnections.value[MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c")]?.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), timeout = 30.seconds)
                 }
             }
             machines.close()

@@ -1,9 +1,9 @@
 package dev.parthd.android.sessions
 
-/** A session on its machine, since two machines can hold sessions with the same id. */
-data class SessionKey(val machineId: String, val sessionId: String)
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 
-val SessionSummary.key: SessionKey get() = SessionKey(machineId, id)
+val SessionSummary.key: SessionKey get() = SessionKey(MachineId(machineId), id)
 
 /**
  * Desktop's read tracking, which compares no times: a session is unread when this client saw a turn

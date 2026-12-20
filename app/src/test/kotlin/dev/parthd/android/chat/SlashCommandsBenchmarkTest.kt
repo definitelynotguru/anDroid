@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +48,7 @@ class SlashCommandsBenchmarkTest {
         val daemons = DaemonHarness(broker)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val daemon = ScriptedDaemon(TRANSCRIPT, answers = mapOf("daemon.list_commands" to COMMANDS), skills = SKILLS)
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         var chat by mutableStateOf<ChatController?>(null)
         compose.setContent { FactoryTheme { chat?.let { ChatScreen(it, "Bench", onBack = {}) } } }
 

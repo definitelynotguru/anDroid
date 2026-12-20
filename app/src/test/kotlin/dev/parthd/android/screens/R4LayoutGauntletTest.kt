@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -198,7 +200,7 @@ class R4LayoutGauntletTest {
                 loadExtra = ""","cwd":"/workspace/anDroid","queuedMessages":[{"id":"q-1","text":"Follow up once tests pass"}]""",
             )
             val connection = runBlocking { daemons.connect(daemon) }
-            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { chat = it }
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { chat = it }
             runBlocking {
                 controller.status.await { it == ChatStatus.Ready }
                 controller.state.await { it.settings != null && it.queued.isNotEmpty() }

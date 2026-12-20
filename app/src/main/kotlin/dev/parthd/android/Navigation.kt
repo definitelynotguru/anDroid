@@ -351,20 +351,25 @@ internal class NavRouter(
             is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId.orEmpty())
         }
 
+        private fun readOpenSession(saved: List<String>, at: Int): OpenSession? {
+            if (at + 2 >= saved.size || saved[at].isBlank() || saved[at + 1].isBlank()) return null
+            return OpenSession(saved[at], saved[at + 1], saved[at + 2])
+        }
+
         private fun restoredScreens(saved: List<String>): List<Screen> {
             val screens = mutableListOf<Screen>()
             var at = 0
             while (at < saved.size) {
                 val (screen, next) = readScreen(saved, at)
-                screens += screen
+                if (screen != null) screens += screen
                 at = next
             }
             return screens
         }
 
-        private fun readScreen(saved: List<String>, at: Int): Pair<Screen, Int> = when (saved[at]) {
-            MISSION -> Screen.Mission(OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])) to (at + 4)
-            SESSION -> Screen.Session(OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])) to (at + 4)
+        private fun readScreen(saved: List<String>, at: Int): Pair<Screen?, Int> = when (saved[at]) {
+            MISSION -> readOpenSession(saved, at + 1)?.let(Screen::Mission) to (at + 4)
+            SESSION -> readOpenSession(saved, at + 1)?.let(Screen::Session) to (at + 4)
             WORKSTREAM -> Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null }) to (at + 4)
             SETTINGS -> Screen.Settings to (at + 1)
             SETTINGS_GENERAL -> Screen.SettingsGeneral to (at + 1)
@@ -395,14 +400,13 @@ internal class NavRouter(
         private fun restoredMove(saved: List<String>): PendingMove? = when (saved.firstOrNull()) {
             null -> null
             MOVE_BACK -> PendingMove.Back
-            MOVE_PUSH -> PendingMove.Push(readScreen(saved, 1).first)
+            MOVE_PUSH -> readScreen(saved, 1).first?.let(PendingMove::Push)
             MOVE_LOG_OUT -> PendingMove.LogOut
-            MOVE_CLOSE -> PendingMove.Close(readScreen(saved, 2).first, refreshSessions = saved[1] == "1")
+            MOVE_CLOSE -> readScreen(saved, 2).first?.let { PendingMove.Close(it, refreshSessions = saved[1] == "1") }
             MOVE_HOME_EMPTY -> PendingMove.FromHome(null)
-            MOVE_HOME -> PendingMove.FromHome(readScreen(saved, 1).first)
-            MOVE_SHOW -> PendingMove.ShowSession(OpenSession(saved[1], saved[2], saved[3]))
-            MOVE_LAND_MISSION -> {
-                val created = OpenSession(saved[1], saved[2], saved[3])
+            MOVE_HOME -> readScreen(saved, 1).first?.let(PendingMove::FromHome)
+            MOVE_SHOW -> readOpenSession(saved, 1)?.let(PendingMove::ShowSession)
+            MOVE_LAND_MISSION -> readOpenSession(saved, 1)?.let { created ->
                 val closeOrigin = if (saved[4] == "1") readScreen(saved, 5).first else null
                 PendingMove.LandMission(created, closeOrigin)
             }

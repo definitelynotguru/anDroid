@@ -1,5 +1,7 @@
 package dev.parthd.android.chat.files
 
+import dev.parthd.android.MachineId
+
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
@@ -360,7 +362,7 @@ class FilesTabTest {
         connections.value = emptyMap()
         runBlocking { chat.status.await { it != ChatStatus.Ready } }
         listing = """{"files":["new.md"],"totalFiles":1,"truncated":false}"""
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
         awaitCalls(daemon, "daemon.list_files", 2)
         awaitText("new.md")
     }
@@ -1449,7 +1451,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aRestoredPendingMoveCancelsWhenNoUnsavedEditRemains() {
         val daemon = scripted()
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
@@ -1486,7 +1488,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aRestoredPendingMoveAfterProcessDeathReopensTheLeavePromptAndCompletes() {
         val daemon = scripted()
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
@@ -1953,7 +1955,7 @@ class FilesTabTest {
     }
 
     private lateinit var chat: ChatController
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
 
     /** The messages load_session answers with. */
     private var transcript = "[]"
@@ -2001,7 +2003,7 @@ class FilesTabTest {
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
         val connection = runBlocking { daemons.connect(daemon) }
-        connections.value = mapOf("box" to connection)
+        connections.value = mapOf(MachineId("box") to connection)
         chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         cleanups += { chat.close() }
         if (chatScope === scope) {
@@ -2108,7 +2110,7 @@ class FilesTabTest {
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
         val daemon = scripted()
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
@@ -2288,7 +2290,7 @@ class FilesTabTest {
     }
 
     private fun reconnect(daemon: ScriptedDaemon) {
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
     }
 
     private fun calls(daemon: ScriptedDaemon, method: String) = daemon.calls.filter { it.first == method }.map { it.second }

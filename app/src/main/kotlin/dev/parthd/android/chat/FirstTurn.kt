@@ -159,7 +159,10 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
     }
 
     private fun readFromPrefs(): List<FirstTurn> =
-        prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
+        prefs.getString(TURNS, null)
+            ?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }
+            .orEmpty()
+            .filter { it.machineId.isNotEmpty() }
 
     internal companion object {
         const val PREFS_NAME = "first_turns"

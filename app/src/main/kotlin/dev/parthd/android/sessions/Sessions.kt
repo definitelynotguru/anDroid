@@ -1,5 +1,7 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.missions.missionRole
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
@@ -57,14 +59,14 @@ private fun titleOf(title: String?): String = title?.takeIf { it.isNotBlank() } 
  * a session opened since [available] was fetched still shows. Subagent children and archived
  * sessions are hidden.
  */
-fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): List<SessionSummary> {
+fun mergeSessions(machineId: MachineId, available: List<AvailableSession>, opened: List<OpenedSession>): List<SessionSummary> {
     val live = opened.filter { it.callingSessionId == null }.associateBy { it.sessionId }
     val stored = available.filter { it.callingSessionId == null && it.archivedAt == null }
     val merged = stored.map { session ->
         val open = live[session.sessionId]
         SessionSummary(
             id = session.sessionId,
-            machineId = machineId,
+            machineId = machineId.value,
             title = titleOf(open?.title ?: session.title),
             status = if (open != null) {
                 sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount)
@@ -81,7 +83,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
     val onlyOpened = live.values.filter { it.sessionId !in storedIds }.map { open ->
         SessionSummary(
             id = open.sessionId,
-            machineId = machineId,
+            machineId = machineId.value,
             title = titleOf(open.title),
             status = sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount),
             cwd = open.cwd,
@@ -93,7 +95,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
 }
 
 /** [machineId]'s subagent sessions, stored or live. */
-fun subagentKeys(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> =
+fun subagentKeys(machineId: MachineId, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> =
     (available.filter { it.callingSessionId != null }.map { it.sessionId } + opened.filter { it.callingSessionId != null }.map { it.sessionId })
         .mapTo(mutableSetOf()) { SessionKey(machineId, it) }
 
@@ -116,15 +118,17 @@ private fun folderName(cwd: String): String = cwd.trimEnd('/', '\\').substringAf
  * Groups by machine and working directory, as desktop's sidebar groups by project. `repoRoot` is
  * not used: the daemon leaves it null for many sessions and sets it to a far parent for others.
  */
-fun groupProjects(sessions: List<SessionSummary>, machineNames: Map<String, String>): List<ProjectGroup> {
+private data class ProjectKey(val machineId: MachineId, val cwd: String?)
+
+fun groupProjects(sessions: List<SessionSummary>, machineNames: Map<MachineId, String>): List<ProjectGroup> {
     val showMachine = sessions.map { it.machineId }.distinct().size > 1
     return sessions
-        .groupBy { it.machineId to it.cwd?.takeIf { cwd -> cwd.isNotBlank() } }
+        .groupBy { ProjectKey(MachineId(it.machineId), it.cwd?.takeIf { cwd -> cwd.isNotBlank() }) }
         .map { (key, list) ->
             val (machineId, cwd) = key
             ProjectGroup(
-                machineId = machineId,
-                machineName = if (showMachine) machineNames[machineId] ?: machineId else null,
+                machineId = machineId.value,
+                machineName = if (showMachine) machineNames[machineId] ?: machineId.value else null,
                 cwd = cwd,
                 name = cwd?.let(::folderName),
                 sessions = list.sortedWith(compareByDescending<SessionSummary> { it.updatedAt }.thenBy { it.id }),

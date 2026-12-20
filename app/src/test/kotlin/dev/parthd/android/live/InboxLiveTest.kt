@@ -139,8 +139,8 @@ class InboxLiveTest {
             online = { it == LIVE_MACHINE },
             onBack = {},
             onOpen = {},
-            onAnswerPermission = { request, answer -> live.broker.answer(request.machineId, request.requestId, answer) },
-            onAnswerQuestion = { request, answer -> live.broker.answer(request.machineId, request.requestId, answer) },
+            onAnswerPermission = { request, answer -> live.broker.answer(request.key, answer) },
+            onAnswerQuestion = { request, answer -> live.broker.answer(request.key, answer) },
         )
     }
 

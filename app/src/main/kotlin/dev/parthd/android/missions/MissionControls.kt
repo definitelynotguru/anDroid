@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.MissionSettingsLoss
 import dev.parthd.android.chat.describe
 import dev.parthd.android.chat.missionSettingsLost
@@ -59,29 +61,30 @@ data class MissionSettingsState(
  * an empty `missionSettings` update, showing the user's defaults until the echo lands.
  */
 class MissionControls(
-    private val machineId: String,
+    val machineId: MachineId,
     private val orchestratorId: String,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     private val stopSettle: Duration = STOP_SETTLE,
     private val readRetry: Duration = READ_RETRY,
 ) {
+    private val key = SessionKey(machineId, orchestratorId)
     private val _settings = MutableStateFlow(MissionSettingsState())
     val settings: StateFlow<MissionSettingsState> = _settings.asStateFlow()
 
-    private val _stopping = MutableStateFlow<Set<String>>(emptySet())
+    private val _stopping = MutableStateFlow<Set<SessionKey>>(emptySet())
 
     /**
      * Workers with a stop in flight, or accepted within the last [stopSettle]. The failed entry
      * normally lands well inside it; a worker still running after it can be stopped again.
      */
-    val stopping: StateFlow<Set<String>> = _stopping.asStateFlow()
+    val stopping: StateFlow<Set<SessionKey>> = _stopping.asStateFlow()
 
-    private val _stopFailures = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _stopFailures = MutableStateFlow<Map<SessionKey, String>>(emptyMap())
 
     /** Why the last stop of each worker failed. */
-    val stopFailures: StateFlow<Map<String, String>> = _stopFailures.asStateFlow()
+    val stopFailures: StateFlow<Map<SessionKey, String>> = _stopFailures.asStateFlow()
 
     private val lock = Any()
     private var confirmed: MissionSettings? = null
@@ -103,20 +106,21 @@ class MissionControls(
     private fun stretch(): ReadyStretch = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
     fun stopWorker(workerSessionId: String) {
-        val first = _stopping.getAndUpdateSet(workerSessionId)
+        val workerKey = SessionKey(machineId, workerSessionId)
+        val first = _stopping.getAndUpdateSet(workerKey)
         if (!first) return
-        _stopFailures.update { it - workerSessionId }
+        _stopFailures.update { it - workerKey }
         scope.launch {
             try {
                 stretch().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
                 delay(stopSettle)
-                _stopping.update { it - workerSessionId }
+                _stopping.update { it - workerKey }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "kill_worker_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                _stopping.update { it - workerSessionId }
-                _stopFailures.update { it + (workerSessionId to describe(e)) }
+                _stopping.update { it - workerKey }
+                _stopFailures.update { it + (workerKey to describe(e)) }
             }
         }
     }
@@ -129,7 +133,7 @@ class MissionControls(
             synchronized(lock) { defaultsCurrent = false }
             stretch.whileActive {
                 val echoed = CompletableDeferred<Unit>()
-                launch(start = CoroutineStart.UNDISPATCHED) { missionSettingsLost(connection, orchestratorId).collect(::lost) }
+                launch(start = CoroutineStart.UNDISPATCHED) { missionSettingsLost(connection, key).collect(::lost) }
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     connection.events.collect { event ->
                         if (event is SessionEvent.SettingsUpdated && event.sessionId == orchestratorId) {
@@ -147,7 +151,7 @@ class MissionControls(
                 // The echo reaches only connections that loaded the session, so a read sent before this
                 // stretch's load_session is refused or answers {} unseen, and is sent again. A gone session
                 // is refused the same way, so only the load's own answer ends the reads.
-                sessionGone(connection, orchestratorId).collectLatest { reason ->
+                sessionGone(connection, key).collectLatest { reason ->
                     synchronized(lock) {
                         gone = reason
                         show(refused = _settings.value.refused)
@@ -176,11 +180,11 @@ class MissionControls(
             sender.withLock {
                 val refusal = try {
                     val connection = stretch().connection
-                    missionSettingsTurn(connections, machineId, orchestratorId).withLock {
+                    missionSettingsTurn(connections, key).withLock {
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
-                        lost(missionSettingsLost(connection, orchestratorId).value)
+                        lost(missionSettingsLost(connection, key).value)
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
-                        missionSettingsSent(connections, machineId, orchestratorId, patch)
+                        missionSettingsSent(connections, key, patch)
                     }
                     null
                 } catch (e: CancellationException) {
@@ -253,7 +257,7 @@ private val READ_RETRY = 2.seconds
 private val STOP_SETTLE = 10.seconds
 
 /** Adds [item], true when it was not there yet. */
-private fun MutableStateFlow<Set<String>>.getAndUpdateSet(item: String): Boolean {
+private fun <T> MutableStateFlow<Set<T>>.getAndUpdateSet(item: T): Boolean {
     while (true) {
         val current = value
         if (item in current) return false

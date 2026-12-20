@@ -30,6 +30,7 @@ import androidx.compose.ui.test.performTextReplacement
 import java.util.concurrent.CountDownLatch
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatStatus
@@ -88,7 +89,7 @@ class MissionControlsScreenTest {
     )
 
     private fun show(daemon: ScriptedDaemon, tab: MissionTab = MissionTab.Workers): MissionControls {
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), scope)
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
@@ -131,9 +132,9 @@ class MissionControlsScreenTest {
     @Test
     fun aForkFromTheMissionChatOpensTheNewSession() {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s9"}"""))
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         var opened: String? = null
         compose.setContent { FactoryTheme { MissionScreen(chat, null, "Checkout", { null }, {}, {}, controls, onOpenSession = { opened = it.sessionId }) } }
         compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
@@ -188,7 +189,7 @@ class MissionControlsScreenTest {
     fun openingTheMissionSettingsSheetMarksTheChatCovered() {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead()
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), scope)
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
@@ -226,7 +227,7 @@ class MissionControlsScreenTest {
     fun settingsSheetSurvivesStateRestoration() {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead()
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), scope)
         val restorer = StateRestorationTester(compose)
         restorer.setContent {
             FactoryTheme {
@@ -264,7 +265,7 @@ class MissionControlsScreenTest {
     @Test
     fun stopWorkerSheetSurvivesStateRestorationAndConfirmsStop() {
         val daemon = ScriptedDaemon("[]")
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), scope)
         val restorer = StateRestorationTester(compose)
         restorer.setContent {
             FactoryTheme {
@@ -381,9 +382,9 @@ class MissionControlsScreenTest {
                 UPDATE to """{"code":-32603,"message":"No active session found for ID"}""",
             ),
         )
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Paused, "shop", 1, 2, 0, 0, elapsedMs = null)
         compose.setContent { FactoryTheme { Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }
         compose.waitUntil(5_000) { chat.status.value is ChatStatus.Failed }
@@ -408,9 +409,9 @@ class MissionControlsScreenTest {
                 "daemon.list_files" to """{"files":["README.md","app/Queue.kt"],"totalFiles":2,"truncated":false}""",
             ),
         )
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
         var back: OnBackPressedDispatcher? = null
         compose.setContent {
@@ -459,9 +460,9 @@ class MissionControlsScreenTest {
                 "daemon.get_context_breakdown" to """{"modelId":"m1","modelDisplayName":"Model One","contextBudget":200000,"usedTokens":84000,"freeTokens":116000,"categories":[{"name":"System prompt","tokens":84000,"colorKey":"system"}]}""",
             ),
         )
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         val emptyMission = MissionRow(SESSION, "box", "Workstation", "Empty mission", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = null)
         var back: OnBackPressedDispatcher? = null
         var backed = 0
@@ -530,7 +531,7 @@ class MissionControlsScreenTest {
         val never = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", gitDiff = diffJson)
         daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController(
             "box",
             SESSION,
@@ -540,7 +541,7 @@ class MissionControlsScreenTest {
             scope,
             loadTimeout = 150.milliseconds,
         )
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
         try {
             compose.setContent { FactoryTheme { Box(Modifier.fillMaxSize()) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }

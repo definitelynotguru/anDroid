@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -168,7 +170,7 @@ class TerminalLiveTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val client = OkHttpClient()
         val first = connect(scope, client)
-        val connections = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(first.readyStretch.value)))
+        val connections = MutableStateFlow(mapOf(MachineId(LIVE_MACHINE) to checkNotNull(first.readyStretch.value)))
         val chat = ChatController(LIVE_MACHINE, sessionId, connections, live.credentials, live.broker, scope)
         var second: DaemonConnection? = null
         cleanups += {
@@ -198,7 +200,7 @@ class TerminalLiveTest {
 
         second = connect(scope, client)
         println("LIVE lists after reconnect: new connection ${ids(second!!, sessionId)}, another connection ${ids(live.connection, sessionId)}")
-        connections.value = mapOf(LIVE_MACHINE to checkNotNull(second!!.readyStretch.value))
+        connections.value = mapOf(LIVE_MACHINE_ID to checkNotNull(second!!.readyStretch.value))
         awaitScreen(tab.session, timeoutMs = LOAD_MS) { text -> text.lines().any { it.trim() == "late5" } }
         assertFalse(terminals.state.value.tabs.single { it.id == tab.id }.exited)
         type(tab.session, "printf 'back%s\\n' 2\r")
@@ -362,7 +364,7 @@ class TerminalLiveTest {
             Endpoint.Direct(System.getenv("LIVE_DAEMON")),
             DaemonCredential.ApiKey(System.getenv("FACTORY_API_KEY")),
             client,
-            checkNotNull(opened).broker.handlersFor(LIVE_MACHINE),
+            checkNotNull(opened).broker.handlersFor(MachineId(LIVE_MACHINE)),
             scope,
         )
         connection.connect()

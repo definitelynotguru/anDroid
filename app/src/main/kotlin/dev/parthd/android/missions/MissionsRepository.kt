@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.sessions.SessionsRepository
@@ -52,8 +54,8 @@ sealed interface MissionsState {
  */
 class MissionsRepository(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
-    machineNames: Flow<Map<String, String>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
+    machineNames: Flow<Map<MachineId, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val interval: Duration = INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -62,14 +64,14 @@ class MissionsRepository(
 
     private class Watch(val stretch: ReadyStretch, val job: Job)
 
-    private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
-    private val watches = mutableMapOf<String, Watch>()
+    private val lists = MutableStateFlow<Map<MachineId, Lists>>(emptyMap())
+    private val watches = mutableMapOf<MachineId, Watch>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
     private val shown = MutableStateFlow(0)
 
     /** Machines that have not finished a poll since the last [refresh]. */
-    private val owing = MutableStateFlow<Set<String>>(emptySet())
+    private val owing = MutableStateFlow<Set<MachineId>>(emptySet())
 
     /** True from [refresh] until every machine Ready at the time has finished a poll. */
     val refreshing: StateFlow<Boolean> = combine(owing, connections) { owing, ready -> owing.any { it in ready } }
@@ -79,10 +81,10 @@ class MissionsRepository(
     private var closed = false
     private val _state = MutableStateFlow<MissionsState>(MissionsState.NoMachine)
     val state: StateFlow<MissionsState> = _state
-    private val _waits = MutableStateFlow<Map<Pair<String, String>, WorkerWait>>(emptyMap())
+    private val _waits = MutableStateFlow<Map<SessionKey, WorkerWait>>(emptyMap())
 
-    /** What each session waits on the user for, by machine and session, from the opened sessions list. */
-    val waits: StateFlow<Map<Pair<String, String>, WorkerWait>> = _waits
+    /** What each session waits on the user for, from the opened sessions list. */
+    val waits: StateFlow<Map<SessionKey, WorkerWait>> = _waits
 
     fun close() {
         closed = true
@@ -98,7 +100,7 @@ class MissionsRepository(
             combine(connections, lists, names) { ready, known, names ->
                 val answered = ready.keys.filter { known[it]?.missions != null }
                 val rows = answered
-                    .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
+                    .flatMap { id -> known.getValue(id).let { missionRows(id.value, names[id] ?: id.value, it.missions.orEmpty(), it.missionsAtMs) } }
                     .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
                 when {
                     ready.isEmpty() -> MissionsState.NoMachine
@@ -120,7 +122,7 @@ class MissionsRepository(
                             session.pendingAskUserRequestCount > 0 -> WorkerWait.Question
                             else -> null
                         }
-                        wait?.let { (id to session.sessionId) to it }
+                        wait?.let { SessionKey(id, session.sessionId) to it }
                     }
                 }.toMap()
             }.collect { next -> if (!closed) _waits.value = next }
@@ -149,16 +151,16 @@ class MissionsRepository(
 
     private fun ask() = refreshRequests.update { it + 1 }
 
-    private val controls = LinkedHashMap<Pair<String, String>, MissionControls>(16, 0.75f, true)
+    private val controls = LinkedHashMap<SessionKey, MissionControls>(16, 0.75f, true)
 
     /**
-     * Stop worker and Mission settings for the orchestrator [sessionId] on [machineId]. One per
+     * Stop worker and Mission settings for the orchestrator [key]. One per
      * orchestrator, so reopening a mission while a change is still sending queues behind it
      * instead of racing it. Past the cap the least recently used are dropped, except those still
      * sending a change or stopping a worker.
      */
-    fun controls(machineId: String, sessionId: String): MissionControls = synchronized(controls) {
-        val kept = controls.getOrPut(machineId to sessionId) { MissionControls(machineId, sessionId, connections, scope, debug) }
+    fun controls(key: SessionKey): MissionControls = synchronized(controls) {
+        val kept = controls.getOrPut(key) { MissionControls(key.machineId, key.sessionId, connections, scope, debug) }
         val oldestFirst = controls.values.iterator()
         while (controls.size > KEPT_CONTROLS && oldestFirst.hasNext()) {
             val next = oldestFirst.next()
@@ -176,7 +178,7 @@ class MissionsRepository(
         return { shown.update { it - 1 } }
     }
 
-    private suspend fun follow(id: String, stretch: ReadyStretch) {
+    private suspend fun follow(id: MachineId, stretch: ReadyStretch) {
         while (true) {
             shown.first { it > 0 }
             // A refresh from before this poll is answered by it, so it must not wake the wait below.
@@ -218,7 +220,7 @@ class MissionsRepository(
         }
     }
 
-    private suspend fun <T> attempt(id: String, what: String, block: suspend () -> T): T? = try {
+    private suspend fun <T> attempt(id: MachineId, what: String, block: suspend () -> T): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
@@ -227,7 +229,7 @@ class MissionsRepository(
             is DaemonError -> "${e.code} ${e.message}"
             else -> e.message ?: e.javaClass.name
         }
-        debug.record(Category.Sessions, "$what failed", machine = names.value[id] ?: id, data = buildJsonObject { put("message", message) }, error = e)
+        debug.record(Category.Sessions, "$what failed", machine = names.value[id] ?: id.value, data = buildJsonObject { put("message", message) }, error = e)
         null
     }
 

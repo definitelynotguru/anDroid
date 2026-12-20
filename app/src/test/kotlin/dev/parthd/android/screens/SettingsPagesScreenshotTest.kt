@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -58,7 +60,7 @@ class SettingsPagesScreenshotTest {
         ModelInfo("m2", "Model Two"),
     )
     private val defaults = mapOf(
-        "box" to shownDefaults(
+        MachineId("box") to shownDefaults(
             "box",
             DefaultSettings(
                 modelId = "m1",
@@ -93,7 +95,7 @@ class SettingsPagesScreenshotTest {
     @Composable
     private fun Page(screen: Screen, dark: Boolean) {
         when (screen) {
-            Screen.SettingsGeneral -> GeneralScreen(account, machines, setOf("box"), defaults, {}, { _, _ -> }, {})
+            Screen.SettingsGeneral -> GeneralScreen(account, machines, setOf(MachineId("box")), defaults, {}, { _, _ -> }, {})
             Screen.SettingsAppearance -> AppearanceScreen(AppSettings(), dark, {}, {})
             else -> SettingsScreen(
                 account, Connection.One("Workstation"), AppSettings(), dark, {}, {}, {}, {}, {},
