@@ -7,15 +7,16 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.AvailableSession
-import dev.parthd.protocol.ReadyStretch
-import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.OpenedSession
+import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionListFilter
 import dev.parthd.protocol.WireCursor
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -185,9 +186,21 @@ class MissionsRepository(
             shown.first { it > 0 }
             // A refresh from before this poll is answered by it, so it must not wake the wait below.
             val seenRequest = refreshRequests.value
-            val missions = attempt(id, "missions") { listMissions(stretch) }
+            val missions = when (val outcome = listMissions(stretch)) {
+                is RpcOutcome.Ok -> outcome.value
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordFailure(id, "missions", outcome)
+                    null
+                }
+            }
             val missionsAtMs = clock()
-            val opened = attempt(id, "opened") { stretch.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
+            val opened = when (val outcome = stretch.callOutcome(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams())) {
+                is RpcOutcome.Ok -> outcome.value.sessions
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordFailure(id, "opened", outcome)
+                    null
+                }
+            }
             lists.update { known ->
                 val last = known[id]
                 known + (id to Lists(missions ?: last?.missions, if (missions != null) missionsAtMs else last?.missionsAtMs, opened ?: last?.opened.orEmpty()))
@@ -202,37 +215,42 @@ class MissionsRepository(
      * The filter keeps the set small, so there is no cap beyond a cursor that stops moving older.
      * An empty page can still have more behind it, so only the cursor ends the list.
      */
-    private suspend fun listMissions(stretch: ReadyStretch): List<AvailableSession> {
+    private suspend fun listMissions(stretch: ReadyStretch): RpcOutcome<List<AvailableSession>> {
         val all = mutableListOf<AvailableSession>()
         var cursor: WireCursor? = null
         while (true) {
-            val page = stretch.call(
-                DaemonMethods.ListAvailableSessions,
-                ListAvailableSessionsParams(
-                    limit = SessionsRepository.PAGE_SIZE,
-                    endBefore = cursor,
-                    includeMissionMetadata = true,
-                    filter = SessionListFilter(missionSessions = true, missionVersion = "v1"),
-                ),
-            )
+            val page = when (
+                val outcome = stretch.callOutcome(
+                    DaemonMethods.ListAvailableSessions,
+                    ListAvailableSessionsParams(
+                        limit = SessionsRepository.PAGE_SIZE,
+                        endBefore = cursor,
+                        includeMissionMetadata = true,
+                        filter = SessionListFilter(missionSessions = true, missionVersion = "v1"),
+                    ),
+                )
+            ) {
+                is RpcOutcome.Ok -> outcome.value
+                is RpcOutcome.NotFound -> return outcome
+                is RpcOutcome.AuthRejected -> return outcome
+                is RpcOutcome.Refused -> return outcome
+                is RpcOutcome.Transient -> return outcome
+            }
             all += page.sessions
             val next = page.nextCursor
-            if (!page.hasMore || next == null || (cursor != null && next >= cursor)) return all
+            if (!page.hasMore || next == null || (cursor != null && next >= cursor)) return RpcOutcome.Ok(all)
             cursor = next
         }
     }
 
-    private suspend fun <T> attempt(id: MachineId, what: String, block: suspend () -> T): T? = try {
-        block()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        val message = when (e) {
-            is DaemonError -> "${e.code} ${e.message}"
-            else -> e.message ?: e.javaClass.name
-        }
-        debug.record(Category.Sessions, "$what failed", machine = names.value[id] ?: id.value, data = buildJsonObject { put("message", message) }, error = e)
-        null
+    private fun recordFailure(id: MachineId, what: String, outcome: RpcOutcome<Nothing>) {
+        debug.record(
+            Category.Sessions,
+            "$what failed",
+            machine = names.value[id] ?: id.value,
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
+            error = (outcome as? RpcOutcome.Transient)?.cause,
+        )
     }
 
     companion object {

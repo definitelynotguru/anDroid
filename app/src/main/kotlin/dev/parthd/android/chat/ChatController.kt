@@ -17,7 +17,6 @@ import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
-import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
@@ -49,6 +48,9 @@ import dev.parthd.protocol.truncateCodePoints
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RenameSessionParams
+import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.runRpcOutcome
 import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
@@ -325,6 +327,7 @@ class ChatController internal constructor(
         scope.launchHeld(Hold.once { picks.cancel() }, attachContext) {
             for (pick in picks) {
                 pick.hold.use {
+                    @Suppress("SilentBroadCatch")
                     try {
                         take(pick.resolve)
                     } catch (e: CancellationException) {
@@ -678,9 +681,11 @@ class ChatController internal constructor(
                 // Desktop archives with force. Without it the daemon refuses a session whose turn runs
                 // (-32006), which the cached working state cannot rule out once a reconnect delays the call.
                 if (_compaction.value != Compaction.Running) {
-                    optional("archive_session") { stretch.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId)) }
-                        ?.takeIf { it.success }
-                        ?.let { onArchived(it.archivedAt) }
+                    when (val outcome = stretch.connection.callOutcome(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))) {
+                        is RpcOutcome.Ok -> outcome.value.takeIf { it.success }?.let { onArchived(it.archivedAt) }
+                        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                            recordOutcomeFailure("archive_session", debug, outcome)
+                    }
                 }
                 settled.set(true)
                 _rewind.value = Rewind.Idle
@@ -737,8 +742,15 @@ class ChatController internal constructor(
 
     private fun loadContext(stretch: ReadyStretch?) {
         contextQuery.run(onStart = { ContextUsage.Loading }) { ticket ->
-            val breakdown = optional("get_context_breakdown") { (stretch ?: stretch()).call(DaemonMethods.GetContextBreakdown, SessionIdParams(sessionId)) }
-            ticket.commit { breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed }
+            val outcome = runRpcOutcome { (stretch ?: stretch()).call(DaemonMethods.GetContextBreakdown, SessionIdParams(sessionId)) }
+            val next = when (outcome) {
+                is RpcOutcome.Ok -> ContextUsage.Loaded(outcome.value)
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordOutcomeFailure("get_context_breakdown", debug, outcome)
+                    ContextUsage.Failed
+                }
+            }
+            ticket.commit { next }
         }
     }
 
@@ -1208,8 +1220,6 @@ class ChatController internal constructor(
         }
     }
 
-    private suspend fun <T> optional(what: String, block: suspend () -> T): T? = optionalCall(what, debug, block)
-
     private fun stretch(): ReadyStretch = connections.value[machineKey] ?: throw IOException("The machine is not connected.")
 
     /** [keep] carries the error row over later reloads. False when [block] failed. */
@@ -1273,30 +1283,34 @@ class ChatController internal constructor(
         }
         turnTaken.await()
         val started = System.nanoTime()
-        val (handoffBeforeLoad, marked) = try {
+        val loadOutcome = runRpcOutcome {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException(SIGNED_OUT_MESSAGE)
             specHandoffs.pending.value[key] to
                 stretch.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, loadTimeout)
-        } catch (e: Exception) {
-            if (e is CancellationException && e !is TimeoutCancellationException) throw e
-            debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
-            val unreachable = isUnreachableLoadError(e)
-            val handle = synchronized(settingsLock) {
-                stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
-                    if (connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
-                        throw CancellationException("connection left ready stretch")
+        }
+        val (handoffBeforeLoad, marked) = when (loadOutcome) {
+            is RpcOutcome.Ok -> loadOutcome.value
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                val message = describe(loadOutcome)
+                recordOutcomeFailure("load_session", debug, loadOutcome)
+                val gone = loadOutcome is RpcOutcome.NotFound
+                val unreachable = loadOutcome is RpcOutcome.Transient && (loadOutcome.cause as? Exception)?.let(::isUnreachableLoadError) == true
+                val handle = synchronized(settingsLock) {
+                    stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
+                        if (connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
+                            throw CancellationException("connection left ready stretch")
+                        }
+                        synchronized(statusLock) {
+                            setDesiredStatusLocked(stretch, active = false, ChatStatus.Failed(message, gone, unreachable))
+                        }
                     }
-                    synchronized(statusLock) {
-                        setDesiredStatusLocked(stretch, active = false, ChatStatus.Failed(describe(e), gone, unreachable))
-                    }
-                }
-            } ?: throw CancellationException("connection left ready stretch")
-            registerEndHandle(handle)
-            sessionGone(connection, key).value = describe(e).takeIf { gone }
-            drainStatus()
-            outcome.complete(null)
-            settleUntilCancelled(events)
+                } ?: throw CancellationException("connection left ready stretch")
+                registerEndHandle(handle)
+                sessionGone(connection, key).value = message.takeIf { gone }
+                drainStatus()
+                outcome.complete(null)
+                settleUntilCancelled(events)
+            }
         }
         val loaded = marked.result
         val fresh = initialState(loaded)
@@ -1344,14 +1358,31 @@ class ChatController internal constructor(
         })
         if (olderPlanNeeded) {
             launch {
-                val found = optional("get_session_messages") { olderPlan(stretch, loaded.session.messages) } ?: return@launch
-                session.update { it.copy(olderPlan = found) }
+                when (val foundOutcome = runRpcOutcome { olderPlan(stretch, loaded.session.messages) }) {
+                    is RpcOutcome.Ok -> foundOutcome.value?.let { found -> session.update { it.copy(olderPlan = found) } }
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                        recordOutcomeFailure("get_session_messages", debug, foundOutcome)
+                }
             }
         }
         // Skills can change while disconnected, and no event reports them, so every stretch asks again.
-        launch { _skills.value = optional("list_skills") { stretch.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        launch {
+            when (val skillsOutcome = stretch.callOutcome(DaemonMethods.ListSkills, SessionIdParams(sessionId))) {
+                is RpcOutcome.Ok -> _skills.value = skillsOutcome.value.skills
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                    recordOutcomeFailure("list_skills", debug, skillsOutcome)
+            }
+        }
         if (_commands.value == null) {
-            launch { _commands.value = optional("list_commands") { stretch.call(DaemonMethods.ListCommands, SessionIdParams(sessionId)).commands }.orEmpty() }
+            launch {
+                _commands.value = when (val commandsOutcome = stretch.callOutcome(DaemonMethods.ListCommands, SessionIdParams(sessionId))) {
+                    is RpcOutcome.Ok -> commandsOutcome.value.commands
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                        recordOutcomeFailure("list_commands", debug, commandsOutcome)
+                        emptyList()
+                    }
+                }
+            }
         }
         val folder = loaded.mission?.let { it.workingDirectory?.value ?: loaded.cwd?.value }
         missionFolder = folder
@@ -1596,17 +1627,23 @@ class ChatController internal constructor(
 /** What a load learned about its mission settings: whether it dropped them, and the last echo before its answer. */
 private class LoadOutcome(val dropped: Boolean, val echoed: MissionSettings?)
 
-private suspend fun <T> optionalCall(what: String, debug: DebugLog, block: suspend () -> T): T? = try {
-    block()
-} catch (e: CancellationException) {
-    throw e
-} catch (e: Exception) {
-    debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-    null
+private fun recordOutcomeFailure(what: String, debug: DebugLog, outcome: RpcOutcome<Nothing>) {
+    debug.record(
+        Category.Sessions,
+        "$what failed",
+        data = buildJsonObject { put("message", describe(outcome)) },
+        error = (outcome as? RpcOutcome.Transient)?.cause,
+    )
 }
 
 private suspend fun listModels(stretch: ReadyStretch, debug: DebugLog): List<ModelInfo>? =
-    optionalCall("list_models", debug) { stretch.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled } }
+    when (val outcome = stretch.callOutcome(DaemonMethods.ListModels, ListModelsParams())) {
+        is RpcOutcome.Ok -> outcome.value.models.filterNot { it.disabled }
+        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+            recordOutcomeFailure("list_models", debug, outcome)
+            null
+        }
+    }
 
 internal fun describe(e: Exception): String = when (e) {
     is DaemonError -> e.message
@@ -1615,6 +1652,17 @@ internal fun describe(e: Exception): String = when (e) {
     is CallTimeoutException -> "The machine did not respond in time."
     is IOException -> if (e.javaClass == IOException::class.java) e.message ?: "Check your connection." else "Check your connection."
     else -> e.message ?: e.javaClass.simpleName
+}
+
+internal fun describe(outcome: RpcOutcome<*>): String = when (outcome) {
+    is RpcOutcome.Ok -> ""
+    is RpcOutcome.NotFound -> outcome.detail ?: "Not found."
+    is RpcOutcome.AuthRejected -> outcome.detail ?: "Authentication rejected."
+    is RpcOutcome.Refused -> outcome.detail ?: "Request refused."
+    is RpcOutcome.Transient -> when (val e = outcome.cause) {
+        is Exception -> describe(e)
+        else -> e.message ?: e.javaClass.simpleName
+    }
 }
 
 /** A session `/fork` or the session menu's Fork made, with its chosen title. */
@@ -1711,7 +1759,13 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
 
     suspend fun load(machineId: MachineId, stretch: ReadyStretch) {
         val since = mark()
-        val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
+        val settings = when (val outcome = stretch.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
+            is RpcOutcome.Ok -> outcome.value
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordOutcomeFailure("get_default_settings", debug, outcome)
+                return
+            }
+        }
         loaded(machineId, settings.legacyModelOverrides, since)
     }
 
@@ -1719,11 +1773,20 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
         val at = mark()
         if (state.updateAndGet { it.kept(at, machineId, modelId) }.keeps.none { it.at == at }) return
         scope.launch {
-            val acknowledged = optionalCall("update_session_defaults", debug) {
-                stretch.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
+            val ok = when (
+                val outcome = stretch.callOutcome(
+                    DaemonMethods.UpdateSessionDefaults,
+                    UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId),
+                )
+            ) {
+                is RpcOutcome.Ok -> true
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordOutcomeFailure("update_session_defaults", debug, outcome)
+                    false
+                }
             }
             val answeredAt = mark()
-            state.update { it.answered(at, answeredAt.takeIf { acknowledged != null }) }
+            state.update { it.answered(at, answeredAt.takeIf { ok }) }
         }
     }
 
@@ -2036,7 +2099,13 @@ class ChatSessions(
         val stretch = connections.value[id] ?: return
         workScope.launch {
             val since = legacy.mark()
-            val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
+            val settings = when (val outcome = stretch.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
+                is RpcOutcome.Ok -> outcome.value
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordOutcomeFailure("get_default_settings", debug, outcome)
+                    return@launch
+                }
+            }
             legacy.loaded(id, settings.legacyModelOverrides, since)
             val modelId = settings.modelId ?: return@launch
             val models = listModels(stretch, debug) ?: return@launch
@@ -2327,18 +2396,16 @@ class ChatSessions(
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return
         }
-        val credential = try {
-            credentials.freshCredential(forceRefresh = false)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(e)) }
-            return
-        }
-        if (credential == null) {
-            settleTurn(turn.attempt) { FirstTurnPhase.Failed("You are signed out.") }
-            return
+        val credential = when (val credOutcome = runRpcOutcome { credentials.freshCredential(forceRefresh = false) }) {
+            is RpcOutcome.Ok -> credOutcome.value ?: run {
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed("You are signed out.") }
+                return
+            }
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordOutcomeFailure("initialize_session", debug, credOutcome)
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(credOutcome)) }
+                return
+            }
         }
         val stretch = connections.value[machineKey]?.takeIf(ReadyStretch::isActive)
             ?: initial.connection.readyStretch.value?.takeIf(ReadyStretch::isActive)
@@ -2346,27 +2413,36 @@ class ChatSessions(
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return
         }
-        val made = try {
-            initialize(stretch, credential.bearer, turn.cwd, turn.settings, asked)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: DaemonError) {
-            debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            settleTurn(turn.attempt) { FirstTurnPhase.Failed(if (isMissingFolder(e)) missingFolderMessage(turn.cwd) else describe(e)) }
-            return
-        } catch (e: NotConnectedException) {
-            debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(e)) }
-            return
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+        fun settleUnknown() {
             val unknown = FirstTurnPhase.Unknown(asked, created = false, resume = true)
             synchronized(open) {
                 if (closed || allTurns.none { it.attempt == turn.attempt }) return
                 settleTurnLocked(turn.attempt) { unknown }
                 startReconcileLocked(turn.copy(phase = unknown), unknown)
             }
-            return
+        }
+        val made = when (val initOutcome = runRpcOutcome { initialize(stretch, credential.bearer, turn.cwd, turn.settings, asked) }) {
+            is RpcOutcome.Ok -> initOutcome.value
+            is RpcOutcome.NotFound -> {
+                recordOutcomeFailure("initialize_session", debug, initOutcome)
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(missingFolderMessage(turn.cwd)) }
+                return
+            }
+            is RpcOutcome.AuthRejected -> {
+                recordOutcomeFailure("initialize_session", debug, initOutcome)
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) }
+                return
+            }
+            is RpcOutcome.Refused -> {
+                recordOutcomeFailure("initialize_session", debug, initOutcome)
+                if (initOutcome.code != null) settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) } else settleUnknown()
+                return
+            }
+            is RpcOutcome.Transient -> {
+                recordOutcomeFailure("initialize_session", debug, initOutcome)
+                if (initOutcome.cause is NotConnectedException) settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) } else settleUnknown()
+                return
+            }
         }
         openAndHold(turn, made)?.let { deliverHeld(turn, made, it) }
     }
@@ -2565,25 +2641,34 @@ class ChatSessions(
                     continue
                 }
                 forceRefresh = false
-                try {
-                    return PollOutcome.Checked(checkDelivered(stretch, key.sessionId, credential.bearer, messageId))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: DaemonError) {
-                    when (e.code) {
-                        DaemonError.ENTITY_NOT_FOUND -> return PollOutcome.Checked(DeliveryCheck.SessionGone)
-                        DaemonError.AUTHENTICATION_ERROR -> {
-                            debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                            forceRefresh = true
-                        }
-                        else -> {
-                            debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
-                        }
+                when (val pollOutcome = runRpcOutcome { checkDelivered(stretch, key.sessionId, credential.bearer, messageId) }) {
+                    is RpcOutcome.Ok -> return PollOutcome.Checked(pollOutcome.value)
+                    is RpcOutcome.NotFound -> return PollOutcome.Checked(DeliveryCheck.SessionGone)
+                    is RpcOutcome.AuthRejected -> {
+                        debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(pollOutcome)) })
+                        forceRefresh = true
+                        delay(reconcileRetry)
                     }
-                    delay(reconcileRetry)
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    delay(reconcileRetry)
+                    is RpcOutcome.Refused -> {
+                        debug.record(
+                            Category.Sessions,
+                            "first message check daemon error",
+                            data = buildJsonObject {
+                                pollOutcome.code?.let { put("code", it) }
+                                put("message", describe(pollOutcome))
+                            },
+                        )
+                        delay(reconcileRetry)
+                    }
+                    is RpcOutcome.Transient -> {
+                        debug.record(
+                            Category.Sessions,
+                            "first message check failed",
+                            data = buildJsonObject { put("message", describe(pollOutcome)) },
+                            error = pollOutcome.cause,
+                        )
+                        delay(reconcileRetry)
+                    }
                 }
             }
         }

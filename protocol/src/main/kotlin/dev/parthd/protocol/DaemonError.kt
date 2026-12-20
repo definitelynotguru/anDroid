@@ -24,6 +24,9 @@ class DaemonError(
 
         /** A write whose `baseFingerprint` no longer matches the file on disk. */
         const val CONFLICT = -32006
+
+        /** Daemon error text when a working directory does not exist on the machine. */
+        const val DIRECTORY_NOT_FOUND = "Directory not found"
     }
 }
 

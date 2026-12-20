@@ -76,6 +76,7 @@ class DebugJournal(
         record(Category.App, "journal started", data = runCatching { header() }.getOrElse { JsonObject(emptyMap()) })
     }
 
+    @Suppress("SilentBroadCatch")
     override fun record(category: Category, message: String, machine: String?, data: JsonObject?, error: Throwable?) {
         try {
             val line = buildJsonObject {
@@ -115,6 +116,7 @@ class DebugJournal(
      * Appends a crash entry to the current file right now, skipping the queue: when a process is
      * dying there is no writer thread left to rely on.
      */
+    @Suppress("SilentBroadCatch")
     fun recordCrash(thread: Thread, error: Throwable) {
         try {
             val line = buildJsonObject {

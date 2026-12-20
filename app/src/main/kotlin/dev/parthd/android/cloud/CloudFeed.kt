@@ -6,7 +6,9 @@ import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRest
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.describeFailure
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -219,11 +221,19 @@ open class CloudFeed<T>(
             // A request from before this pass is answered by it, so it must not wake the wait below.
             val seen = holder.value.requestCount
             val answer = attempt(admitted)
+            if (answer !is RpcOutcome.Ok) {
+                debug.record(
+                    Category.Sessions,
+                    "$what failed",
+                    data = buildJsonObject { put("message", answer.describeFailure()) },
+                    error = (answer as? RpcOutcome.Transient)?.cause,
+                )
+            }
             val kept = ticket.commit { current ->
-                val nextState = when {
-                    answer.isSuccess -> CloudState.Loaded(answer.getOrThrow())
-                    current.state !is CloudState.Loaded -> CloudState.Failed
-                    else -> current.state
+                val nextState = when (answer) {
+                    is RpcOutcome.Ok -> CloudState.Loaded(answer.value)
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                        if (current.state !is CloudState.Loaded) CloudState.Failed else current.state
                 }
                 val nextRefreshing = if (seen >= current.refreshedBy) false else current.refreshing
                 current.copy(state = nextState, refreshing = nextRefreshing)
@@ -233,13 +243,8 @@ open class CloudFeed<T>(
         }
     }
 
-    private suspend fun attempt(client: OkHttpClient): Result<T> = try {
+    private suspend fun attempt(client: OkHttpClient): RpcOutcome<T> = runRpcOutcome {
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("Not signed in.")
-        Result.success(load(FactoryRest(credential.bearer, client, baseUrl)))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", e.message ?: e.javaClass.name) }, error = e)
-        Result.failure(e)
+        load(FactoryRest(credential.bearer, client, baseUrl))
     }
 }

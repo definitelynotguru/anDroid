@@ -12,8 +12,9 @@ import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.UpdateSessionDefaultsParams
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.callOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -162,16 +163,21 @@ class SessionDefaultsEditor(
         }
         scope.launch {
             calls.withLock {
-                val read = try {
-                    val settings = source.call(DaemonMethods.GetDefaultSettings, NoParams)
-                    val models = source.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled }
-                    MachineDefaults.Loaded(settings, models, source, live = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Gone) {
-                    null
-                } catch (e: Exception) {
-                    MachineDefaults.Failed(failure("get_default_settings", e), source)
+                val read = when (val settingsOutcome = source.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
+                    null -> null
+                    is RpcOutcome.Ok -> when (val modelsOutcome = source.callOutcome(DaemonMethods.ListModels, ListModelsParams())) {
+                        null -> null
+                        is RpcOutcome.Ok -> MachineDefaults.Loaded(
+                            settingsOutcome.value,
+                            modelsOutcome.value.models.filterNot { it.disabled },
+                            source,
+                            live = true,
+                        )
+                        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                            MachineDefaults.Failed(failure("get_default_settings", modelsOutcome), source)
+                    }
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                        MachineDefaults.Failed(failure("get_default_settings", settingsOutcome), source)
                 }
                 finish(source, completed = read != null, finishedRead = true) { shown ->
                     when {
@@ -202,25 +208,32 @@ class SessionDefaultsEditor(
         if (!accepted) return
         scope.launch {
             calls.withLock {
-                var sent = false
                 var defaults: DefaultSettings? = null
                 var refusal: Refusal? = null
-                try {
-                    if (change.keepLegacy) acknowledgeLegacy(source, change.value)
+                val stillHeld = !change.keepLegacy || acknowledgeLegacy(source, change.value)
+                if (!stillHeld) {
+                    refusal = Refusal.Disconnected(change.field)
+                } else {
                     val params = when (change.field) {
                         DefaultField.Model -> UpdateSessionDefaultsParams(modelId = change.value)
                         DefaultField.Reasoning -> UpdateSessionDefaultsParams(reasoningEffort = change.value)
                         DefaultField.Autonomy -> UpdateSessionDefaultsParams(autonomyLevel = change.value)
                     }
-                    val answer = source.call(DaemonMethods.UpdateSessionDefaults, params)
-                    sent = true
-                    defaults = answer.defaults ?: source.call(DaemonMethods.GetDefaultSettings, NoParams)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Gone) {
-                    if (!sent) refusal = Refusal.Disconnected(change.field)
-                } catch (e: Exception) {
-                    refusal = Refusal.Refused(change.field, failure("update_session_defaults", e))
+                    when (val answer = source.callOutcome(DaemonMethods.UpdateSessionDefaults, params)) {
+                        null -> refusal = Refusal.Disconnected(change.field)
+                        is RpcOutcome.Ok -> {
+                            defaults = answer.value.defaults ?: when (val reread = source.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
+                                null -> null
+                                is RpcOutcome.Ok -> reread.value
+                                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                                    refusal = Refusal.Refused(change.field, failure("update_session_defaults", reread))
+                                    null
+                                }
+                            }
+                        }
+                        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                            refusal = Refusal.Refused(change.field, failure("update_session_defaults", answer))
+                    }
                 }
                 val saved = defaults
                 val why = refusal
@@ -242,19 +255,17 @@ class SessionDefaultsEditor(
 
     /**
      * The app's legacy list can disagree with the daemon's, which refuses a model it does not count as legacy, so a refusal here
-     * still lets the model be saved, as the composer's keep does.
+     * still lets the model be saved, as the composer's keep does. False when [source] went before the call could go out.
      */
-    private suspend fun acknowledgeLegacy(source: Source, modelId: String) {
-        try {
-            source.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Gone) {
-            throw e
-        } catch (e: Exception) {
-            failure("acknowledge legacy model", e)
+    private suspend fun acknowledgeLegacy(source: Source, modelId: String): Boolean =
+        when (val outcome = source.callOutcome(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))) {
+            null -> false
+            is RpcOutcome.Ok -> true
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                failure("acknowledge legacy model", outcome)
+                true
+            }
         }
-    }
 
     /**
      * Shows what [source]'s call came to, through [held] while the source still holds and [gone] once it does not, then reads
@@ -310,18 +321,20 @@ class SessionDefaultsEditor(
     private fun holds(source: Source, closed: Boolean): Boolean =
         !closed && source.stretch != null && connections.value[source.machineId] === source.stretch && source.stretch.isActive
 
-    /** Goes out only while this source holds, so nothing reaches a daemon for an account that has gone or over a replaced stretch. */
-    private suspend fun <P, R> Source.call(method: DaemonMethod<P, R>, params: P): R {
-        val active = stretch ?: throw Gone()
-        val t = ticket ?: throw Gone()
-        if (!t.isCurrent || !holds(this, holder.value.closed)) throw Gone()
-        return active.call(method, params)
+    /** Goes out only while this source holds; null when the source has gone so nothing reaches a replaced stretch. */
+    private suspend fun <P, R> Source.callOutcome(method: DaemonMethod<P, R>, params: P): RpcOutcome<R>? {
+        val active = stretch ?: return null
+        val t = ticket ?: return null
+        if (!t.isCurrent || !holds(this, holder.value.closed)) return null
+        return active.callOutcome(method, params)
     }
 
-    /** The source a call was made for no longer holds, so the call did not go out. */
-    private class Gone : Exception()
-
-    private fun failure(what: String, e: Exception): String = describe(e).also { message ->
-        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", message) }, error = e)
+    private fun failure(what: String, outcome: RpcOutcome<Nothing>): String = describe(outcome).also { message ->
+        debug.record(
+            Category.Sessions,
+            "$what failed",
+            data = buildJsonObject { put("message", message) },
+            error = (outcome as? RpcOutcome.Transient)?.cause,
+        )
     }
 }

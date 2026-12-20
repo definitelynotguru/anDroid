@@ -4,14 +4,15 @@ import dev.parthd.android.FolderKey
 import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
 import dev.parthd.android.launchHeld
-import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.WorkingDirectoryParams
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,24 +71,23 @@ class FolderChecks(
     }
 }
 
-private const val DIRECTORY_NOT_FOUND = "Directory not found"
-
 /**
  * False only when the machine reports the folder missing; a folder it cannot read is still there.
  * Null when the check could not run, as on a daemon without the call.
  */
-internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: DebugLog): Boolean? = try {
-    val check = stretch.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))
-    check.isValid || check.error?.value != DIRECTORY_NOT_FOUND
-} catch (e: CancellationException) {
-    throw e
-} catch (e: Exception) {
-    debug.record(Category.Sessions, "validate_working_directory failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-    null
-}
-
-/** The daemon's answer to a call made in a folder that is not on its machine. */
-internal fun isMissingFolder(e: Exception): Boolean =
-    e is DaemonError && e.code == DaemonError.INVALID_PARAMS && e.message == DIRECTORY_NOT_FOUND
+internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: DebugLog): Boolean? =
+    when (val outcome = stretch.callOutcome(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))) {
+        is RpcOutcome.Ok -> outcome.value.isValid || outcome.value.error?.value != DaemonError.DIRECTORY_NOT_FOUND
+        is RpcOutcome.NotFound -> false
+        is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+            debug.record(
+                Category.Sessions,
+                "validate_working_directory failed",
+                data = buildJsonObject { put("message", outcome.describeFailure()) },
+                error = (outcome as? RpcOutcome.Transient)?.cause,
+            )
+            null
+        }
+    }
 
 internal fun missingFolderMessage(cwd: String) = "$cwd is not on this machine. Choose another folder."
