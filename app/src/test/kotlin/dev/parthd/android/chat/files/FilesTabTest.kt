@@ -1,6 +1,8 @@
 package dev.parthd.android.chat.files
 
+import dev.parthd.android.Loadable
 import dev.parthd.android.MachineId
+import dev.parthd.android.dataOrNull
 
 import android.app.Activity
 import android.app.Application
@@ -193,7 +195,7 @@ class FilesTabTest {
         val folder = MutableStateFlow<String?>(null)
         val controller = FilesController(SESSION, { connection }, MutableStateFlow(true), scope, folder = folder)
         controller.show(true)
-        runBlocking { controller.state.await { it.tree != null } }
+        runBlocking { controller.state.await { it.listing.dataOrNull != null } }
         compose.setContent { FactoryTheme { FilesPane(controller, GitMarks.None) } }
         awaitText("Files")
         compose.onNodeWithText("Files").assertIsDisplayed()
@@ -240,6 +242,24 @@ class FilesTabTest {
         daemon.failing = emptySet()
         compose.onNodeWithText("Retry").performClick()
         awaitText("README.md")
+    }
+
+    @Test
+    fun aFailedRefreshKeepsCachedTreeVisibleWithRetryBannerAndRecovers() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.list_files")
+        compose.closePanel()
+        compose.showPanel("Files")
+        awaitText("Could not load workspace files.")
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+
+        daemon.failing = emptySet()
+        listing = """{"files":["README.md","updated.md"],"totalFiles":2,"truncated":false}"""
+        compose.onNodeWithText("Retry").performClick()
+        awaitText("updated.md")
+        assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -291,6 +311,24 @@ class FilesTabTest {
     }
 
     @Test
+    fun disconnectingAfterLoadingKeepsCachedSearchAndTreeVisible() {
+        openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("src/hello.kt")
+
+        disconnect()
+        compose.waitForIdle()
+        compose.onNodeWithText("src/hello.kt").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Offline. Reconnect to see files.").fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextReplacement("")
+        compose.waitForIdle()
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Offline. Reconnect to see files.").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun leavingTheTabAndComingStraightBackListsAgain() {
         val daemon = openFiles()
         awaitText("README.md")
@@ -312,6 +350,27 @@ class FilesTabTest {
         compose.onNodeWithText("big").performClick()
         awaitCalls(daemon, "daemon.list_files", 2)
         assertEquals("big", calls(daemon, "daemon.list_files")[1]["path"]?.jsonPrimitive?.content)
+        awaitText("more")
+    }
+
+    @Test
+    fun aFailedFolderSublistingIsRetriedOnTheNextExpand() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
+        val daemon = openFiles()
+        awaitText("big")
+
+        daemon.failing = setOf("daemon.list_files")
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText("more").fetchSemanticsNodes().isEmpty())
+
+        daemon.failing = emptySet()
+        compose.onNodeWithText("big").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 3)
         awaitText("more")
     }
 
@@ -1847,7 +1906,7 @@ class FilesTabTest {
         compose.waitForIdle()
         assertEquals(1, compose.onAllNodesWithText("foo").fetchSemanticsNodes().size)
         assertTrue(compose.onAllNodesWithText("b.txt").fetchSemanticsNodes().isEmpty())
-        assertEquals(setOf("foo", "top.txt"), chat.files.state.value.tree?.files)
+        assertEquals(setOf("foo", "top.txt"), chat.files.state.value.listing.dataOrNull?.tree?.files)
     }
 
     @Test
@@ -1882,7 +1941,7 @@ class FilesTabTest {
         scheduler.advanceTimeBy(FilesController.SEARCH_DELAY_MS + 100L)
         scheduler.runCurrent()
         compose.waitForIdle()
-        assertFalse(chat.files.state.value.searchFailed)
+        assertFalse(chat.files.state.value.search is Loadable.Failed)
         assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
         assertEquals(0, calls(daemon, "daemon.search_files").size)
         reconnect(daemon)

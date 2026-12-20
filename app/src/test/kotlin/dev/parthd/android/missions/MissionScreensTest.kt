@@ -43,8 +43,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.DiffContent
 import dev.parthd.android.chat.changes.scopesOf
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
@@ -512,7 +514,7 @@ class MissionScreensTest {
                         chat = {},
                         changes = {
                             ChangesPane(
-                                state = ChangesState(diff = diff, scopes = scopesOf(diff), committing = committing),
+                                state = ChangesState(body = Loadable.Content(DiffContent.Available(diff, scopesOf(diff))), committing = committing),
                                 working = false,
                                 onRefresh = {},
                                 onCommit = { _, onDone ->

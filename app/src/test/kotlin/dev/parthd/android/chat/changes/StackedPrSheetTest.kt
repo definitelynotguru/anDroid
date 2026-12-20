@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.TranscriptRow
 import dev.parthd.android.screens.screenshot
@@ -51,7 +52,7 @@ class StackedPrSheetTest {
     )
 
     private fun showSheet(diff: GitDiff, name: String, picked: MutableList<GitAction>) {
-        val state = ChangesState(diff = diff, scopes = scopesOf(diff))
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(diff, scopesOf(diff))))
         compose.screenshot(name, width = 360.dp, prepare = {
             onNodeWithContentDescription("Select Git action").performClick()
             waitForIdle()

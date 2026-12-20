@@ -2,12 +2,18 @@ package dev.parthd.android.chat.changes
 
 import dev.parthd.android.Fenced
 import dev.parthd.android.LatestQuery
-import dev.parthd.android.chat.describe
+import dev.parthd.android.Loadable
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.parseUnifiedDiff
+import dev.parthd.android.dataOrNull
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.errorOrNull
+import dev.parthd.android.isLoading
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethod
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.GetGitDiffParams
 import dev.parthd.protocol.GitCommitParams
@@ -17,7 +23,8 @@ import dev.parthd.protocol.PullRequestLookup
 import dev.parthd.protocol.PullRequestStatusResult
 import dev.parthd.protocol.PullRequestSubject
 import dev.parthd.protocol.ResolvePullRequestStatusesParams
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,29 +42,32 @@ enum class DiffScope { Uncommitted, Local, Committed, Branch }
 
 data class ScopeChanges(val files: List<GitDiffFile>, val additions: Int, val deletions: Int, val diffs: List<FileDiff>)
 
-data class ChangesState(
-    val diff: GitDiff? = null,
-    /** Parsed once per fetch, off the main thread. Empty after a stats-only fetch. */
-    val scopes: Map<DiffScope, ScopeChanges> = emptyMap(),
-    val loading: Boolean = false,
+sealed interface DiffContent {
+    data class Available(
+        val diff: GitDiff,
+        /** Parsed once per fetch, off the main thread. Empty after a stats-only fetch. */
+        val scopes: Map<DiffScope, ScopeChanges> = emptyMap(),
+    ) : DiffContent
+
     /** `missing_session_cwd`, `not_git_repository`, `git_not_available`, or `unknown`. */
-    val unavailableReason: String? = null,
-    val unavailableMessage: String? = null,
-    val error: String? = null,
+    data class Unavailable(
+        val reason: String? = null,
+        val message: String? = null,
+    ) : DiffContent
+}
+
+data class ChangesState(
+    val body: Loadable<DiffContent> = Loadable.Loading,
     val committing: Boolean = false,
     val commitError: String? = null,
 ) {
-    val unavailable: Boolean get() = unavailableReason != null || unavailableMessage != null
+    val diff: GitDiff? get() = (body.dataOrNull as? DiffContent.Available)?.diff
+    val scopes: Map<DiffScope, ScopeChanges> get() = (body.dataOrNull as? DiffContent.Available)?.scopes.orEmpty()
+    val loading: Boolean get() = body.isLoading
+    val unavailableReason: String? get() = (body.dataOrNull as? DiffContent.Unavailable)?.reason
+    val error: String? get() = body.errorOrNull
+    val unavailable: Boolean get() = body.dataOrNull is DiffContent.Unavailable
 }
-
-private data class DiffSlice(
-    val diff: GitDiff? = null,
-    val scopes: Map<DiffScope, ScopeChanges> = emptyMap(),
-    val loading: Boolean = false,
-    val unavailableReason: String? = null,
-    val unavailableMessage: String? = null,
-    val error: String? = null,
-)
 
 private data class CommitSlice(val committing: Boolean = false, val commitError: String? = null)
 
@@ -76,7 +86,7 @@ class ChangesController(
     private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val fetch = LatestQuery(scope, DiffSlice()) { publish() }
+    private val fetch = LatestQuery<Loadable<DiffContent>>(scope, Loadable.Loading) { publish() }
     private val committing = AtomicReference(CommitSlice())
 
     private val _state = MutableStateFlow(ChangesState())
@@ -104,15 +114,9 @@ class ChangesController(
 
     private fun publish() {
         _state.update {
-            val d = fetch.value
             val c = committing.get()
             ChangesState(
-                diff = d.diff,
-                scopes = d.scopes,
-                loading = d.loading,
-                unavailableReason = d.unavailableReason,
-                unavailableMessage = d.unavailableMessage,
-                error = d.error,
+                body = fetch.value,
                 committing = c.committing,
                 commitError = c.commitError,
             )
@@ -148,63 +152,92 @@ class ChangesController(
     /** A PR link the droid just wrote may be one it opened, so the next lookup skips the cache too. */
     fun transcriptLinked() = synchronized(lock) { invalidation = Invalidation(TRANSCRIPT_LINK) }
 
+    private suspend fun <P, R> callOutcome(method: DaemonMethod<P, R>, params: P): RpcOutcome<R> =
+        runRpcOutcome { connection().call(method, params) }
+
     private fun start(statsOnly: Boolean) {
-        fetch.run(onStart = { it.copy(loading = true, error = null) }) { ticket ->
-            try {
+        fetch.run(
+            onStart = { current ->
+                when (current) {
+                    is Loadable.Content -> current.copy(refreshing = true, refreshError = null)
+                    Loadable.Loading, is Loadable.Offline, is Loadable.Failed -> Loadable.Loading
+                }
+            },
+        ) { ticket ->
+            val outcome = runRpcOutcome {
                 val result = connection().call(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))
                 val data = result.data
                 if (!result.success || data == null) {
-                    ticket.commit {
-                        it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason?.value ?: "unknown", unavailableMessage = result.unavailableMessage?.value)
-                    }
-                    return@run
+                    DiffContent.Unavailable(result.unavailableReason?.value ?: "unknown", result.unavailableMessage?.value)
+                } else {
+                    // A stats-only answer carries no diff text. Old hunks would no longer match the new
+                    // counts, so they are dropped; opening the pane fetches a full diff again.
+                    val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
+                    DiffContent.Available(data, parsed)
                 }
-                // A stats-only answer carries no diff text. Old hunks would no longer match the new
-                // counts, so they are dropped; opening the pane fetches a full diff again.
-                val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
-                if (!ticket.commit {
-                        it.copy(
-                            loading = false,
-                            diff = data,
-                            scopes = parsed,
-                            unavailableReason = null,
-                            unavailableMessage = null,
-                        )
+            }
+            when (outcome) {
+                is RpcOutcome.Ok -> {
+                    val content = outcome.value
+                    if (!ticket.commit { Loadable.Content(content) }) return@run
+                    if (content is DiffContent.Available) {
+                        val data = content.diff
+                        val asking = invalidation?.takeIf { it.fresh || !holding(data) }
+                        if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
+                            val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
+                            val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
+                            ticket.commit { current ->
+                                if (current is Loadable.Content && current.data is DiffContent.Available) {
+                                    current.copy(data = current.data.copy(diff = withStatus))
+                                } else {
+                                    current
+                                }
+                            }
+                        }
                     }
-                ) return@run
-                val asking = invalidation?.takeIf { it.fresh || !holding(data) }
-                if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
-                    val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
-                    val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
-                    ticket.commit { it.copy(diff = withStatus) }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "get_git_diff failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                ticket.commit { it.copy(loading = false, error = describe(e)) }
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    val message = outcome.describeFailure()
+                    debug.record(
+                        Category.Sessions,
+                        "get_git_diff failed",
+                        data = buildJsonObject { put("message", message) },
+                        error = outcome.causeOrNull(),
+                    )
+                    ticket.commit { current ->
+                        when (current) {
+                            is Loadable.Content -> current.copy(refreshing = false, refreshError = message)
+                            Loadable.Loading, is Loadable.Offline, is Loadable.Failed -> Loadable.Failed(message)
+                        }
+                    }
+                }
             }
         }
     }
 
     /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
-    private suspend fun resolvePullRequestStatus(ticket: Fenced.Ticket<DiffSlice>, diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
+    private suspend fun resolvePullRequestStatus(ticket: Fenced.Ticket<Loadable<DiffContent>>, diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
         val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = asking != null, reason = asking?.reason ?: BRANCH_RESOLVED)
-        val result = try {
-            connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
+        val result = when (val outcome = callOutcome(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup)))) {
+            is RpcOutcome.Ok -> {
                 synchronized(lock) { if (ticket.isCurrent && invalidation === asking) invalidation = null }
+                outcome.value
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            synchronized(lock) {
-                if (ticket.isCurrent) {
-                    unanswered = Unanswered(diff.branch, diff.remoteUrl?.value, clock())
-                    if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false)
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                debug.record(
+                    Category.Sessions,
+                    "resolve_pull_request_statuses failed",
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
+                    error = outcome.causeOrNull(),
+                )
+                synchronized(lock) {
+                    if (ticket.isCurrent) {
+                        unanswered = Unanswered(diff.branch, diff.remoteUrl?.value, clock())
+                        if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false)
+                    }
                 }
+                return null
             }
-            return null
         }
         val status = result.statuses.firstOrNull {
             it.subject.sessionId == sessionId && it.status != null && it.branch?.value == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
@@ -224,19 +257,28 @@ class ChangesController(
         committing.updateAndGet { it.copy(committing = true, commitError = null) }
         publish()
         scope.launch {
-            try {
-                val result = connection().call(DaemonMethods.GitCommit, GitCommitParams(sessionId, text))
-                if (!result.success) throw IllegalStateException(FAILED_TO_COMMIT)
-                committing.updateAndGet { it.copy(committing = false) }
-                publish()
-                onDone()
-                refresh(statsOnly = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "git_commit failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                committing.updateAndGet { it.copy(committing = false, commitError = describe(e)) }
-                publish()
+            when (val outcome = callOutcome(DaemonMethods.GitCommit, GitCommitParams(sessionId, text))) {
+                is RpcOutcome.Ok -> if (outcome.value.success) {
+                    committing.updateAndGet { it.copy(committing = false) }
+                    publish()
+                    onDone()
+                    refresh(statsOnly = true)
+                } else {
+                    debug.record(Category.Sessions, "git_commit failed", data = buildJsonObject { put("message", FAILED_TO_COMMIT) })
+                    committing.updateAndGet { it.copy(committing = false, commitError = FAILED_TO_COMMIT) }
+                    publish()
+                }
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    val reason = outcome.describeFailure()
+                    debug.record(
+                        Category.Sessions,
+                        "git_commit failed",
+                        data = buildJsonObject { put("message", reason) },
+                        error = outcome.causeOrNull(),
+                    )
+                    committing.updateAndGet { it.copy(committing = false, commitError = reason) }
+                    publish()
+                }
             }
         }
     }

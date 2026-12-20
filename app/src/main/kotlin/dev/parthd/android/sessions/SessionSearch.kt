@@ -11,12 +11,16 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SearchSessionsParams
 import dev.parthd.protocol.SearchSessionsResult
 import dev.parthd.protocol.SessionHost
 import dev.parthd.protocol.SessionSearchResult
+import dev.parthd.protocol.callOutcome
 import dev.parthd.protocol.codePointSafeStart
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -418,20 +422,26 @@ class SessionSearch(
     private fun replaced(matches: List<SearchMatch>, machineId: MachineId, found: List<SearchMatch>): List<SearchMatch> =
         (matches.filter { it.machineId != machineId.value } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
 
-    private suspend fun searchOne(machineId: MachineId, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
+    private suspend fun searchOne(machineId: MachineId, stretch: ReadyStretch, text: String): List<SearchMatch>? {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = LIMIT_HITS_PER_SESSION, contextChars = CONTEXT_CHARS)
         val started = System.nanoTime()
-        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
-            debug.record(Category.Sessions, "search_sessions ok", machine = machineId.value, data = buildJsonObject {
-                put("sessions", found.size)
-                put("ms", (System.nanoTime() - started) / 1_000_000)
-            })
+        return when (val outcome = stretch.callOutcome(DaemonMethods.SearchSessions, params, timeout)) {
+            is RpcOutcome.Ok -> outcome.value.sessions.map { match(machineId, it) }.also { found ->
+                debug.record(Category.Sessions, "search_sessions ok", machine = machineId.value, data = buildJsonObject {
+                    put("sessions", found.size)
+                    put("ms", (System.nanoTime() - started) / 1_000_000)
+                })
+            }
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                debug.record(
+                    Category.Sessions,
+                    "search_sessions failed",
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
+                    error = outcome.causeOrNull(),
+                )
+                null
+            }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        debug.record(Category.Sessions, "search_sessions failed", data = buildJsonObject { put("message", e.message ?: e.javaClass.simpleName) }, error = e)
-        null
     }
 
     /**
@@ -441,40 +451,52 @@ class SessionSearch(
     private suspend fun askCloud(searchTicket: Fenced.Ticket<SearchCore>, text: String): Cloud {
         val hosted = hosted ?: return Cloud.Failed
         val started = System.nanoTime()
-        return try {
-            val sessions = withTimeout(timeout) { hosted.search(text, HOSTED_LIMIT).sessions }
-            val found = coroutineScope {
-                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { hostedMatch(session) to it } } }.awaitAll()
-            }.filterNotNull()
-            if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
-            Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT).also { answer ->
-                debug.record(Category.Sessions, "hosted search ok", data = buildJsonObject {
-                    put("sessions", answer.found.size)
-                    put("ms", (System.nanoTime() - started) / 1_000_000)
-                })
+        val sessions = when (val outcome = runRpcOutcome { withTimeout(timeout) { hosted.search(text, HOSTED_LIMIT).sessions } }) {
+            is RpcOutcome.Ok -> outcome.value
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                val timedOut = outcome is RpcOutcome.Transient && outcome.cause is TimeoutCancellationException
+                debug.record(
+                    Category.Sessions,
+                    "hosted search failed",
+                    data = buildJsonObject { put("message", if (timedOut) "timed out" else outcome.describeFailure()) },
+                    error = outcome.causeOrNull(),
+                )
+                return Cloud.Failed
             }
-        } catch (e: TimeoutCancellationException) {
-            debug.record(Category.Sessions, "hosted search failed", data = buildJsonObject { put("message", "timed out") }, error = e)
-            Cloud.Failed
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "hosted search failed", data = buildJsonObject { put("message", e.message ?: e.javaClass.simpleName) }, error = e)
-            Cloud.Failed
+        }
+        val found = coroutineScope {
+            sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { hostedMatch(session) to it } } }.awaitAll()
+        }.filterNotNull()
+        if (sessions.isNotEmpty() && found.isEmpty()) {
+            debug.record(Category.Sessions, "hosted search failed", data = buildJsonObject { put("message", "Every host lookup failed.") })
+            return Cloud.Failed
+        }
+        return Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT).also { answer ->
+            debug.record(Category.Sessions, "hosted search ok", data = buildJsonObject {
+                put("sessions", answer.found.size)
+                put("ms", (System.nanoTime() - started) / 1_000_000)
+            })
         }
     }
 
-    private suspend fun hostOf(searchTicket: Fenced.Ticket<SearchCore>, hosted: HostedSessionSearch, sessionId: String): SessionHost? = try {
+    private suspend fun hostOf(searchTicket: Fenced.Ticket<SearchCore>, hosted: HostedSessionSearch, sessionId: String): SessionHost? {
         val current = holder.value
         if (current.closed || !searchTicket.isCurrent) return null
-        current.hosts[sessionId] ?: hosted.hostOf(sessionId).also { host ->
-            searchTicket.commit { core -> if (core.closed) core else core.copy(hosts = core.hosts + (sessionId to host)) }
+        current.hosts[sessionId]?.let { return it }
+        return when (val outcome = runRpcOutcome { hosted.hostOf(sessionId) }) {
+            is RpcOutcome.Ok -> outcome.value.also { host ->
+                searchTicket.commit { core -> if (core.closed) core else core.copy(hosts = core.hosts + (sessionId to host)) }
+            }
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                debug.record(
+                    Category.Sessions,
+                    "hosted lookup failed",
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
+                    error = outcome.causeOrNull(),
+                )
+                null
+            }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        debug.record(Category.Sessions, "hosted lookup failed", data = buildJsonObject { put("message", e.message ?: e.javaClass.simpleName) }, error = e)
-        null
     }
 
     private fun hostedMatch(session: SessionSearchResult): HostedMatch = HostedMatch(

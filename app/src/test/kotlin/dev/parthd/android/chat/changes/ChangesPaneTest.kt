@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.screens.saveShot
+import dev.parthd.android.Loadable
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
@@ -67,6 +68,33 @@ class ChangesPaneTest {
         compose.onNodeWithText("README.md").assertIsDisplayed()
         compose.onNodeWithText("Retry").performClick()
         assertEquals(1, refreshes)
+    }
+
+    @Test
+    fun aFailedBodyShowsTheFailureNoticeFallbackAndRetry() {
+        var refreshes = 0
+        var body by mutableStateOf<Loadable<DiffContent>>(Loadable.Failed("temporary diff failure"))
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(
+                        ChangesState(body = body),
+                        working = false,
+                        onRefresh = { refreshes++ },
+                        onCommit = { _, _ -> },
+                        onAction = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Git diff unavailable").assertIsDisplayed()
+        compose.onNodeWithText("temporary diff failure").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, refreshes)
+
+        compose.runOnIdle { body = Loadable.Failed(null) }
+        compose.onNodeWithText("Git diff is unavailable for this session.").assertIsDisplayed()
     }
 
     @Test
@@ -157,7 +185,7 @@ class ChangesPaneTest {
             FactoryTheme {
                 Box(Modifier.height(800.dp)) {
                     ChangesPane(
-                        ChangesState(diff = onMaster, scopes = scopesOf(onMaster), committing = committing, commitError = commitError),
+                        ChangesState(body = Loadable.Content(DiffContent.Available(onMaster, scopesOf(onMaster))), committing = committing, commitError = commitError),
                         working = false,
                         onRefresh = {},
                         onCommit = { _, done -> done() },
@@ -197,7 +225,7 @@ class ChangesPaneTest {
             FactoryTheme {
                 Box(Modifier.height(800.dp)) {
                     ChangesPane(
-                        ChangesState(diff = multiAndLong, scopes = emptyMap()),
+                        ChangesState(body = Loadable.Content(DiffContent.Available(multiAndLong, emptyMap()))),
                         working = false,
                         onRefresh = {},
                         onCommit = { _, _ -> },
@@ -233,7 +261,7 @@ class ChangesPaneTest {
             FactoryTheme {
                 Box(Modifier.height(800.dp)) {
                     ChangesPane(
-                        ChangesState(unavailableReason = "not_git_repository"),
+                        ChangesState(body = Loadable.Content(DiffContent.Unavailable(reason = "not_git_repository"))),
                         working = false,
                         onRefresh = { refreshes++ },
                         onCommit = { _, _ -> },
@@ -252,7 +280,7 @@ class ChangesPaneTest {
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {
-                ChangesPane(ChangesState(diff = diff, scopes = scopesOf(diff), error = error), working = false, onRefresh = onRefresh, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
+                ChangesPane(ChangesState(body = Loadable.Content(DiffContent.Available(diff, scopesOf(diff)), refreshError = error)), working = false, onRefresh = onRefresh, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
             }
         }
     }

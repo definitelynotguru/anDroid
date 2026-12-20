@@ -17,9 +17,12 @@ import dev.parthd.protocol.KillWorkerSessionParams
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.UpdateSessionSettingsParams
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -106,7 +109,7 @@ class MissionControls(
     /** True while a settings change has not been answered yet or a stop is in [stopping]. */
     val busy: Boolean get() = synchronized(lock) { pending.isNotEmpty() } || _stopping.value.isNotEmpty()
 
-    private fun stretch(): ReadyStretch = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+    private fun stretchOrNull(): ReadyStretch? = connections.value[machineId]
 
     fun stopWorker(workerSessionId: String) {
         val workerKey = SessionKey(machineId, workerSessionId)
@@ -120,14 +123,25 @@ class MissionControls(
                 failure.get()?.let { message -> _stopFailures.update { it + (workerKey to message) } }
             },
         ) {
-            try {
-                stretch().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
-                delay(stopSettle)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "kill_worker_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                failure.set(describe(e))
+            val active = stretchOrNull()
+            if (active == null) {
+                val message = describe(IOException("The machine is not connected."))
+                debug.record(Category.Sessions, "kill_worker_session failed", data = buildJsonObject { put("message", message) })
+                failure.set(message)
+                return@launchHeld
+            }
+            when (val outcome = active.callOutcome(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))) {
+                is RpcOutcome.Ok -> delay(stopSettle)
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    val message = outcome.describeFailure()
+                    debug.record(
+                        Category.Sessions,
+                        "kill_worker_session failed",
+                        data = buildJsonObject { put("message", message) },
+                        error = outcome.causeOrNull(),
+                    )
+                    failure.set(message)
+                }
             }
         }
     }
@@ -152,8 +166,11 @@ class MissionControls(
                     }
                 }
                 launch {
-                    optional("get_default_settings") { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) }
-                        ?.missionSettings?.let { confirm(it, session = false) }
+                    when (val outcome = stretch.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
+                        is RpcOutcome.Ok -> outcome.value.missionSettings?.let { confirm(it, session = false) }
+                        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                            recordFailure("get_default_settings", outcome)
+                    }
                 }
                 // The echo reaches only connections that loaded the session, so a read sent before this
                 // stretch's load_session is refused or answers {} unseen, and is sent again. A gone session
@@ -164,8 +181,15 @@ class MissionControls(
                         show(refused = _settings.value.refused)
                     }
                     while (reason == null && !echoed.isCompleted) {
-                        optional("mission settings read") {
-                            stretch.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                        when (
+                            val outcome = stretch.callOutcome(
+                                DaemonMethods.UpdateSessionSettings,
+                                UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()),
+                            )
+                        ) {
+                            is RpcOutcome.Ok -> Unit
+                            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                                recordFailure("mission settings read", outcome)
                         }
                         withTimeoutOrNull(readRetry) { echoed.await() }
                     }
@@ -185,20 +209,32 @@ class MissionControls(
         // Undispatched, so each change queues on the mutex in tap order before this returns.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             sender.withLock {
-                val refusal = try {
-                    val connection = stretch().connection
+                val active = stretchOrNull()
+                val refusal = if (active == null) {
+                    val message = describe(IOException("The machine is not connected."))
+                    debug.record(Category.Sessions, "mission settings change failed", data = buildJsonObject { put("message", message) })
+                    message
+                } else {
+                    val connection = active.connection
                     missionSettingsTurn(connections, key).withLock {
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
                         lost(missionSettingsLost(connection, key).value)
-                        connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
-                        missionSettingsSent(connections, key, patch)
+                        when (
+                            val outcome = connection.callOutcome(
+                                DaemonMethods.UpdateSessionSettings,
+                                UpdateSessionSettingsParams(orchestratorId, missionSettings = patch),
+                            )
+                        ) {
+                            is RpcOutcome.Ok -> {
+                                missionSettingsSent(connections, key, patch)
+                                null
+                            }
+                            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                                recordFailure("mission settings change", outcome)
+                                outcome.describeFailure()
+                            }
+                        }
                     }
-                    null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "mission settings change failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    describe(e)
                 }
                 synchronized(lock) {
                     pending.removeFirst()
@@ -250,13 +286,13 @@ class MissionControls(
         _settings.value = MissionSettingsState(shown, refused, fromSession, notRestored, gone)
     }
 
-    private suspend fun <T> optional(what: String, block: suspend () -> T): T? = try {
-        block()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-        null
+    private fun recordFailure(what: String, outcome: RpcOutcome<Nothing>) {
+        debug.record(
+            Category.Sessions,
+            "$what failed",
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
+            error = outcome.causeOrNull(),
+        )
     }
 }
 

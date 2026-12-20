@@ -1,8 +1,11 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.Loadable
 import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.availabilityOf
@@ -1013,6 +1016,107 @@ class ChatControllerTest {
         assertEquals(null, daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
         assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
         chat.close()
+    }
+
+    @Test
+    fun aFailedDiffRefreshKeepsThePreviousDiffWithRefreshError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+
+        daemon.errors = mapOf("daemon.get_git_diff" to """{"code":-32000,"message":"diff refresh refused"}""")
+        chat.changes.refresh()
+        val after = chat.changes.state.await { !it.loading && it.error != null }
+
+        assertTrue(after.body is Loadable.Content)
+        assertEquals(listOf("a.kt"), after.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        assertEquals("diff refresh refused", after.error)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedDirectGitCommitClearsCommittingAndSetsCommitError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        daemon.errors = mapOf("daemon.git_commit" to """{"code":-32000,"message":"nothing to commit"}""")
+        chat.changes.commit("Fix it")
+        val after = chat.changes.state.await { !it.committing && it.commitError != null }
+
+        assertEquals("nothing to commit", after.commitError)
+        chat.close()
+    }
+
+    @Test
+    fun aDirectCommitTheDaemonRefusesBySuccessClearsCommittingAndSetsCommitError() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        daemon.answers = mapOf("daemon.git_commit" to """{"success":false}""")
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        var done = 0
+
+        chat.changes.commit("Fix it") { done++ }
+        val after = chat.changes.state.await { !it.committing && it.commitError != null }
+
+        assertEquals(ChangesController.FAILED_TO_COMMIT, after.commitError)
+        assertEquals(0, done)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.get_git_diff" })
+        chat.close()
+    }
+
+    @Test
+    fun retryingChangesAfterInitialFailureReturnsToContent() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.get_git_diff" to """{"code":-32000,"message":"temporary diff failure"}"""),
+        )
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val failed = chat.changes.state.await { it.body is Loadable.Failed }
+        assertEquals("temporary diff failure", failed.error)
+
+        daemon.errors = emptyMap()
+        chat.changes.refresh(manual = true)
+        val recovered = chat.changes.state.await { it.body is Loadable.Content && !it.loading }
+
+        assertEquals(null, recovered.error)
+        assertTrue(recovered.diff != null)
+        chat.close()
+    }
+
+    @Test
+    fun loadSessionDirectoryNotFoundDoesNotMarkSessionGoneWhileEntityNotFoundDoes() = runBlocking {
+        val missingDirDaemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.load_session" to """{"code":-32602,"message":"Directory not found"}"""),
+        )
+        val dirStretch = connect(missingDirDaemon)
+        val dirChat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to dirStretch)), credentials, broker, chatScope)
+        val dirFailed = dirChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+        assertFalse(dirFailed.gone)
+        assertEquals(null, sessionGone(dirStretch.connection, SessionKey(MachineId("box"), SESSION)).value)
+        dirChat.close()
+
+        val goneDaemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""),
+        )
+        val goneStretch = connect(goneDaemon)
+        val goneChat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to goneStretch)), credentials, broker, chatScope)
+        val goneFailed = goneChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+        assertTrue(goneFailed.gone)
+        assertEquals("Session not found", sessionGone(goneStretch.connection, SessionKey(MachineId("box"), SESSION)).value)
+        goneChat.close()
     }
 
     @Test

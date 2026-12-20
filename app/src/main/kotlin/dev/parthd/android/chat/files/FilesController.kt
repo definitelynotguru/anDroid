@@ -5,18 +5,23 @@ import androidx.compose.foundation.text.input.clearText
 import dev.parthd.android.Fenced
 import dev.parthd.android.FencedJob
 import dev.parthd.android.LatestQuery
+import dev.parthd.android.Loadable
+import dev.parthd.android.dataOrNull
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
+import dev.parthd.protocol.DaemonMethod
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.GetFileContentParams
 import dev.parthd.protocol.ListFilesParams
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.WriteFileContentParams
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -99,19 +104,14 @@ private class FolderBatch(
 )
 
 private data class TreeSlice(
-    val tree: FileTree? = null,
-    val listFailed: Boolean = false,
-    val truncated: Boolean = false,
-    val totalFiles: Int? = null,
-    val shownFiles: Int = 0,
+    val listing: Loadable<TreeListing> = Loadable.Loading,
     val folders: FolderBatch? = null,
 )
 
 private data class SearchSlice(
     val query: String = "",
     val showHidden: Boolean = false,
-    val results: List<String>? = null,
-    val searchFailed: Boolean = false,
+    val results: Loadable<List<String>> = Loadable.Loading,
 )
 
 private data class UiSlice(
@@ -121,18 +121,19 @@ private data class UiSlice(
     val cwd: String? = null,
 )
 
-data class FilesState(
-    val tree: FileTree? = null,
-    val listFailed: Boolean = false,
+data class TreeListing(
+    val tree: FileTree,
     /** The daemon stopped the listing short; [totalFiles] is null when the daemon stopped without a full count. */
     val truncated: Boolean = false,
     val totalFiles: Int? = null,
-    val shownFiles: Int = 0,
+    val shownFiles: Int = tree.files.size,
+)
+
+data class FilesState(
+    val listing: Loadable<TreeListing> = Loadable.Offline(),
     val expanded: Set<String> = emptySet(),
     val query: String = "",
-    /** Null while no answer for [query] has come. */
-    val results: List<String>? = null,
-    val searchFailed: Boolean = false,
+    val search: Loadable<List<String>> = Loadable.Offline(),
     val open: OpenFile? = null,
     val offline: Boolean = true,
     /** Desktop's "Show hidden files", sent as `showHidden` on every listing and search. */
@@ -214,20 +215,22 @@ class FilesController(
 
     private fun newFolderScope() = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
+    private fun <T> Loadable<T>.withConnectivity(offline: Boolean): Loadable<T> = when {
+        !offline -> this
+        this is Loadable.Content && refreshError == null -> Loadable.Offline(cached = data)
+        this is Loadable.Offline -> this
+        else -> Loadable.Offline()
+    }
+
     private fun currentState(): FilesState {
         val t = tree.value
         val s = search.value
         val u = ui.get()
         return FilesState(
-            tree = t.tree,
-            listFailed = t.listFailed,
-            truncated = t.truncated,
-            totalFiles = t.totalFiles,
-            shownFiles = t.shownFiles,
+            listing = t.listing.withConnectivity(u.offline),
             expanded = u.expanded,
             query = s.query,
-            results = s.results,
-            searchFailed = s.searchFailed,
+            search = s.results.withConnectivity(u.offline),
             open = open.value,
             offline = u.offline,
             showHidden = s.showHidden,
@@ -251,17 +254,20 @@ class FilesController(
 
     fun showHidden(show: Boolean) {
         if (hidden.value.show == show) return
-        search.begin { it.copy(showHidden = show, results = null, searchFailed = false) }
+        search.begin { it.copy(showHidden = show, results = Loadable.Loading) }
         hidden.update { HiddenAsk(show, it.revision + 1) }
     }
 
     /** Lists the tree again, and runs the current search again when it failed. */
     fun retry() {
         if (shown.value == null || ui.get().offline) return
-        if (search.value.searchFailed) {
-            search.begin { it.copy(results = null, searchFailed = false) }
+        if (search.value.results is Loadable.Failed) {
+            search.begin { it.copy(results = Loadable.Loading) }
         }
-        if (tree.value.listFailed) loadTree()
+        val listing = tree.value.listing
+        if (listing is Loadable.Failed || (listing is Loadable.Content && listing.refreshError != null)) {
+            loadTree()
+        }
     }
 
     private fun loadTree() {
@@ -270,35 +276,49 @@ class FilesController(
         tree.run(
             onStart = {
                 replacedOnStart = it.folders
-                it.copy(listFailed = false, folders = null)
+                val next = when (val cur = it.listing) {
+                    is Loadable.Content -> cur.copy(refreshing = true, refreshError = null)
+                    is Loadable.Offline -> cur.cached?.let { cached -> Loadable.Content(cached, refreshing = true) } ?: Loadable.Loading
+                    Loadable.Loading, is Loadable.Failed -> Loadable.Loading
+                }
+                TreeSlice(listing = next, folders = null)
             },
         ) { ticket ->
-            try {
-                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden))
-                val built = withContext(Dispatchers.Default) { FileTree(list.files) }
-                var committedFolders: FolderBatch? = null
-                var replacedOnCommit: FolderBatch? = null
-                val committed = ticket.commit {
-                    val nextFolders = FolderBatch(ticket, newFolderScope(), showHidden)
-                    committedFolders = nextFolders
-                    replacedOnCommit = it.folders
-                    it.copy(
+            when (val outcome = callOutcome(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden))) {
+                is RpcOutcome.Ok -> {
+                    val list = outcome.value
+                    val built = withContext(Dispatchers.Default) { FileTree(list.files) }
+                    val listing = TreeListing(
                         tree = built,
                         truncated = list.truncated,
                         totalFiles = list.totalFiles?.takeIf { total -> total > list.files.size },
                         shownFiles = list.files.size,
-                        folders = nextFolders,
                     )
+                    var committedFolders: FolderBatch? = null
+                    var replacedOnCommit: FolderBatch? = null
+                    val committed = ticket.commit {
+                        val nextFolders = FolderBatch(ticket, newFolderScope(), showHidden)
+                        committedFolders = nextFolders
+                        replacedOnCommit = it.folders
+                        TreeSlice(listing = Loadable.Content(listing), folders = nextFolders)
+                    }
+                    if (!committed) return@run
+                    replacedOnCommit?.scope?.cancel()
+                    val batch = committedFolders!!
+                    ui.get().expanded.forEach { listFolder(it, batch) }
                 }
-                if (!committed) return@run
-                replacedOnCommit?.scope?.cancel()
-                val batch = committedFolders!!
-                ui.get().expanded.forEach { listFolder(it, batch) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                record("list_files failed", e)
-                ticket.commit { it.copy(listFailed = true) }
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    recordOutcome("list_files failed", outcome)
+                    val message = outcome.describeFailure()
+                    ticket.commit { slice ->
+                        val next = when (val cur = slice.listing) {
+                            is Loadable.Content -> cur.copy(refreshing = false, refreshError = message)
+                            is Loadable.Offline -> cur.cached?.let { Loadable.Content(it, refreshing = false, refreshError = message) } ?: Loadable.Failed(message)
+                            Loadable.Loading, is Loadable.Failed -> Loadable.Failed(message)
+                        }
+                        TreeSlice(listing = next, folders = null)
+                    }
+                }
             }
         }
         replacedOnStart?.scope?.cancel()
@@ -313,39 +333,44 @@ class FilesController(
     /** A cut-short root listing may hold only part of [folder], so it is listed on its own once. */
     private fun listFolder(folder: String, batch: FolderBatch? = tree.value.folders) {
         val current = batch ?: return
-        if (!tree.value.truncated || !current.ticket.isCurrent || !current.listed.add(folder)) return
+        if (tree.value.listing.dataOrNull?.truncated != true || !current.ticket.isCurrent || !current.listed.add(folder)) return
         current.scope.launch {
-            try {
-                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = current.showHidden, path = folder))
-                withContext(Dispatchers.Default) {
-                    current.ticket.commit { it.copy(tree = it.tree?.with(list.files)) }
+            when (val outcome = callOutcome(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = current.showHidden, path = folder))) {
+                is RpcOutcome.Ok -> {
+                    val files = outcome.value.files
+                    withContext(Dispatchers.Default) {
+                        current.ticket.commit { slice ->
+                            val content = slice.listing as? Loadable.Content ?: return@commit slice
+                            slice.copy(listing = content.copy(data = content.data.copy(tree = content.data.tree.with(files))))
+                        }
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                current.listed.remove(folder)
-                record("list_files for a folder failed", e)
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    current.listed.remove(folder)
+                    recordOutcome("list_files for a folder failed", outcome)
+                }
             }
         }
     }
 
     fun search(query: String) {
         if (query == search.value.query) return
-        search.begin { it.copy(query = query, results = null, searchFailed = false) }
+        search.begin { it.copy(query = query, results = Loadable.Loading) }
     }
 
     private suspend fun runSearch(query: String, showHidden: Boolean, ticket: Fenced.Ticket<SearchSlice>) {
         if (!ticket.isCurrent || query.isBlank()) return
         delay(SEARCH_DELAY_MS)
-        val (files, failed) = try {
-            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT, showHidden = showHidden)).files to false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            record("search_files failed", e)
-            emptyList<String>() to true
+        val next: Loadable<List<String>> = when (
+            val outcome = callOutcome(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT, showHidden = showHidden))
+        ) {
+            is RpcOutcome.Ok -> Loadable.Content(outcome.value.files)
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordOutcome("search_files failed", outcome)
+                Loadable.Failed(null)
+            }
         }
-        ticket.commit { it.copy(results = files, searchFailed = failed) }
+        ticket.commit { it.copy(results = next) }
     }
 
     /** A folder result opens that folder in the tree; a file result opens the file. */
@@ -458,14 +483,7 @@ class FilesController(
 
     private fun read(path: String, keepEditing: Boolean, ticket: Fenced.Ticket<OpenFile?>) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val view = try {
-                fetch(path)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                record("get_workspace_file_content failed", e)
-                FileView.Unreadable
-            }
+            val view = fetch(path)
             if (!ticket.isCurrent) return@launch
             if (keepEditing && view !is FileView.Text) {
                 // The edit keeps its last text view, so Overwrite can still write it.
@@ -498,10 +516,22 @@ class FilesController(
 
     /** The size comes first, so a file too large to show is never downloaded. */
     private suspend fun fetch(path: String): FileView {
-        val meta = connection().call(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path, metadataOnly = true))
+        val meta = when (val outcome = callOutcome(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path, metadataOnly = true))) {
+            is RpcOutcome.Ok -> outcome.value
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordOutcome("get_workspace_file_content failed", outcome)
+                return FileView.Unreadable
+            }
+        }
         if (meta.isBinary) return FileView.Binary
         if (meta.byteLength > MAX_PREVIEW_BYTES) return FileView.TooLarge
-        val file = connection().call(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path))
+        val file = when (val outcome = callOutcome(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path))) {
+            is RpcOutcome.Ok -> outcome.value
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordOutcome("get_workspace_file_content failed", outcome)
+                return FileView.Unreadable
+            }
+        }
         return when {
             file.isBinary -> FileView.Binary
             // The file may have grown since the size was asked.
@@ -644,28 +674,43 @@ class FilesController(
             it!!.copy(saving = true, saveError = null)
         } ?: return false
         scope.launch {
-            val failed = try {
-                val base = view.fingerprint.takeIf { withBase }
-                val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, current.path, text, base))
-                ticket.commit { it?.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
-                false
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                record("write_workspace_file_content failed", e)
-                val conflict = e is DaemonError && e.code == DaemonError.CONFLICT
-                ticket.commit { cur ->
-                    if (conflict) cur?.copy(saving = false, conflict = true) else cur?.copy(saving = false, saveError = describe(e))
+            val base = view.fingerprint.takeIf { withBase }
+            val failed = when (
+                val outcome = callOutcome(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, current.path, text, base))
+            ) {
+                is RpcOutcome.Ok -> {
+                    ticket.commit { it?.copy(view = FileView.Text(text, outcome.value.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
+                    false
                 }
-                true
+                is RpcOutcome.Refused -> {
+                    recordOutcome("write_workspace_file_content failed", outcome)
+                    val conflict = outcome.code == DaemonError.CONFLICT
+                    ticket.commit { cur ->
+                        if (conflict) cur?.copy(saving = false, conflict = true) else cur?.copy(saving = false, saveError = outcome.describeFailure())
+                    }
+                    true
+                }
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Transient -> {
+                    recordOutcome("write_workspace_file_content failed", outcome)
+                    ticket.commit { cur -> cur?.copy(saving = false, saveError = outcome.describeFailure()) }
+                    true
+                }
             }
             settleLeave(saveFailed = failed)
         }
         return true
     }
 
-    private fun record(message: String, e: Exception) =
-        debug.record(Category.Sessions, message, data = buildJsonObject { put("message", describe(e)) }, error = e)
+    private suspend fun <P, R> callOutcome(method: DaemonMethod<P, R>, params: P): RpcOutcome<R> =
+        runRpcOutcome { connection().call(method, params) }
+
+    private fun recordOutcome(message: String, outcome: RpcOutcome<Nothing>) =
+        debug.record(
+            Category.Sessions,
+            message,
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
+            error = outcome.causeOrNull(),
+        )
 
     private fun TextFieldState.replaceWith(text: String) = edit {
         replace(0, length, text)

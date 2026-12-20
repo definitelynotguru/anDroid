@@ -1,6 +1,8 @@
 package dev.parthd.android.chat.files
 
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.dataOrNull
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
@@ -51,24 +53,24 @@ class FilesControllerTest {
     fun aSearchForAnotherQueryAndBackToTheFirstStillAnswersTheFirst() {
         val files = files()
         files.search("A")
-        runUntil("A's results") { files.state.value.results == listOf("A.kt") }
+        runUntil("A's results") { files.state.value.search.dataOrNull == listOf("A.kt") }
 
         files.search("B")
         files.search("A")
-        assertNull(files.state.value.results)
-        runUntil("A's results again") { files.state.value.results == listOf("A.kt") }
+        assertNull(files.state.value.search.dataOrNull)
+        runUntil("A's results again") { files.state.value.search.dataOrNull == listOf("A.kt") }
     }
 
     @Test
     fun turningHiddenFilesOnAndOffBeforeTheSearchRunsStillAnswersIt() {
         val files = files()
         files.search("A")
-        runUntil("A's results") { files.state.value.results == listOf("A.kt") }
+        runUntil("A's results") { files.state.value.search.dataOrNull == listOf("A.kt") }
 
         files.showHidden(true)
         files.showHidden(false)
-        assertNull(files.state.value.results)
-        runUntil("A's results again") { files.state.value.results == listOf("A.kt") }
+        assertNull(files.state.value.search.dataOrNull)
+        runUntil("A's results again") { files.state.value.search.dataOrNull == listOf("A.kt") }
         val asked = daemon.calls.filter { it.first == "daemon.search_files" }.map { it.second["showHidden"]?.jsonPrimitive?.booleanOrNull }
         assertEquals(false, asked.last())
     }
@@ -95,7 +97,7 @@ class FilesControllerTest {
                 if (state.query != "B" || underB != null) return@collect
                 held.countDown()
                 val landed = System.nanoTime() + 2_000_000_000
-                while (files.state.value.results == null && System.nanoTime() < landed) {
+                while (files.state.value.search.dataOrNull == null && System.nanoTime() < landed) {
                     scheduler.runCurrent()
                     Thread.sleep(10)
                 }
@@ -105,8 +107,8 @@ class FilesControllerTest {
         try {
             files.search("B")
             assertEquals("B", underB?.query)
-            assertNull(underB?.results)
-            runUntil("B's results") { files.state.value.results == listOf("B.kt") }
+            assertNull(underB?.search?.dataOrNull)
+            runUntil("B's results") { files.state.value.search.dataOrNull == listOf("B.kt") }
         } finally {
             watcher.cancel()
         }
@@ -118,13 +120,65 @@ class FilesControllerTest {
         daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt"]}""")
         val files = files()
         files.show(true)
-        runUntil("the failed listing") { files.state.value.listFailed }
+        runUntil("the failed listing") { files.state.value.listing is Loadable.Failed }
 
         daemon.failing = emptySet()
         files.showHidden(true)
         files.showHidden(false)
-        runUntil("the tree") { files.state.value.tree != null }
+        runUntil("the tree") { files.state.value.listing.dataOrNull != null }
         assertEquals(2, daemon.calls.count { it.first == "daemon.list_files" })
+    }
+
+    @Test
+    fun failedTreeRefreshPreservesCachedListingAndRetryKeepsItVisibleWhileReloading() {
+        daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt","b.kt"]}""")
+        val files = files()
+        files.show(true)
+        runUntil("initial listing") { files.state.value.listing.dataOrNull?.tree?.files == setOf("a.kt", "b.kt") }
+
+        daemon.failing = setOf("daemon.list_files")
+        files.show(false)
+        scheduler.runCurrent()
+        files.show(true)
+        runUntil("refresh error while preserving cached listing") {
+            val listing = files.state.value.listing
+            daemon.calls.count { it.first == "daemon.list_files" } >= 2 &&
+                ((listing is Loadable.Content && !listing.refreshing && listing.refreshError != null) || listing is Loadable.Failed)
+        }
+        val afterFail = files.state.value.listing
+        assertTrue("Expected cached Loadable.Content with refreshError, got $afterFail", afterFail is Loadable.Content)
+        val failedContent = afterFail as Loadable.Content
+        assertEquals(setOf("a.kt", "b.kt"), failedContent.data.tree.files)
+        assertFalse(failedContent.refreshing)
+        assertNotNull(failedContent.refreshError)
+
+        val retryGate = CountDownLatch(1)
+        val retryAsked = CountDownLatch(1)
+        daemon.failing = emptySet()
+        daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt","c.kt"]}""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.list_files") {
+                retryAsked.countDown()
+                retryGate
+            } else {
+                null
+            }
+        }
+        files.retry()
+        runUntil("retry call to start") { retryAsked.count == 0L }
+        val duringRetry = files.state.value.listing
+        assertTrue("Expected cached Loadable.Content while retrying, got $duringRetry", duringRetry is Loadable.Content)
+        val retryingContent = duringRetry as Loadable.Content
+        assertEquals(setOf("a.kt", "b.kt"), retryingContent.data.tree.files)
+        assertTrue(retryingContent.refreshing)
+        assertNull(retryingContent.refreshError)
+
+        retryGate.countDown()
+        runUntil("recovered listing") {
+            val listing = files.state.value.listing
+            listing is Loadable.Content && !listing.refreshing && listing.data.tree.files == setOf("a.kt", "c.kt")
+        }
+        assertNull((files.state.value.listing as Loadable.Content).refreshError)
     }
 
     @Test
@@ -268,9 +322,9 @@ class FilesControllerTest {
         oldFolderGate.countDown()
         folderGate.countDown()
         runUntil("newer tree folder contents to land") {
-            files.state.value.tree?.files?.contains("src/extra.kt") == true
+            files.state.value.listing.dataOrNull?.tree?.files?.contains("src/extra.kt") == true
         }
-        val paths = files.state.value.tree!!.files
+        val paths = files.state.value.listing.dataOrNull!!.tree.files
         assertTrue(paths.contains("src/extra.kt"))
         assertFalse(paths.contains("src/stale.kt"))
         val folderCallsBeforeToggle = treeDaemon.calls.count { it.first == "daemon.list_files" && it.second["path"]?.jsonPrimitive?.content == "src" }

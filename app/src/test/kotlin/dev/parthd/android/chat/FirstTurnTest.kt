@@ -683,6 +683,30 @@ class FirstTurnTest {
     }
 
     @Test
+    fun undecodableInitializeSessionAnswerKeepsTurnUnknownAndReconcilesAskedSession(): Unit = runBlocking {
+        val holdLoad = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.initialize_session" to "{}"))
+        daemon.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        live.create("box", "/repo", firstMessage = PROMPT)
+        val asked = withTimeout(5_000) {
+            while (daemon.count("daemon.initialize_session") < 1) delay(10)
+            daemon.calls.first { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+        }
+        val unknown = withTimeout(5_000) {
+            live.turns.first { it.singleOrNull()?.phase is FirstTurnPhase.Unknown }.single().phase as FirstTurnPhase.Unknown
+        }
+        assertEquals(FirstTurnPhase.Unknown(asked, created = false, resume = true), unknown)
+
+        holdLoad.countDown()
+        val opened = checkNotNull(live.created.await { it != null })
+        assertEquals(asked, opened.sessionId)
+        assertEquals(1, daemon.count("daemon.initialize_session"))
+    }
+
+    @Test
     fun anUnknownFirstTurnIsVisibleOnNewSessionWhileOffline(): Unit = runBlocking {
         stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
         val next = sessions()

@@ -11,8 +11,10 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.TranscriptRow
+import dev.parthd.android.Loadable
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.DiffContent
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.scopesOf
 import dev.parthd.android.chat.diff.InlineDiff
@@ -69,7 +71,7 @@ private val sampleDiff = GitDiff(
     pullRequestStatus = PullRequestStatus("none"),
 )
 
-private val sampleChanges = ChangesState(diff = sampleDiff, scopes = scopesOf(sampleDiff))
+private val sampleChanges = ChangesState(body = Loadable.Content(DiffContent.Available(sampleDiff, scopesOf(sampleDiff))))
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

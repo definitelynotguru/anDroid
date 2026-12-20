@@ -17,7 +17,8 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.LatestQuery
 import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
-import kotlinx.coroutines.CancellationException
+import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -98,17 +99,17 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
         }
         // The last list stays under the line until the new answer, so the rows do not blink on each keystroke.
         latest.run(onStart = { FileMatches(query, it?.files.orEmpty(), searching = true) }) { ticket ->
-            val files = try {
+            val outcome = runRpcOutcome {
                 if (query.isEmpty()) {
                     list().take(MENTION_LIMIT)
                 } else {
                     delay(SEARCH_DELAY_MS)
                     search(query).take(MENTION_LIMIT)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
+            }
+            val files = when (outcome) {
+                is RpcOutcome.Ok -> outcome.value
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> emptyList()
             }
             ticket.commit { FileMatches(query, files, searching = false) }
         }

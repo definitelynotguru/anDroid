@@ -4,20 +4,24 @@ import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import dev.parthd.android.CreateCloseGate
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.CreateTerminalParams
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethod
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.ResizeTerminalParams
+import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.callMarkedOutcome
+import dev.parthd.protocol.runRpcOutcome
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.TerminalInfo
 import dev.parthd.protocol.TerminalParams
 import dev.parthd.protocol.WriteTerminalDataParams
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -287,48 +291,53 @@ class TerminalController(
     }
 
     private suspend fun sync(stretch: ReadyStretch, reconnected: Boolean, before: List<DaemonTerminal>) {
-        try {
-            val targetBeforeSync = synchronized(lock) { pendingSelected }
-            listInOrder(stretch) { listed ->
-                val byId = listed.associateBy { it.id }
-                for (info in listed) discover(info.id)
-                val (known, leftover) = synchronized(lock) {
-                    if (pendingSelected == targetBeforeSync) pendingSelected = null
-                    remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
-                }
-                // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
-                for (id in leftover) closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    withContext(NonCancellable) { closeTerminal(id) { stretch } }
-                }
-                for (remote in known) {
-                    val info = byId[remote.id]
-                    when {
-                        info != null -> if (reconnected) remote.redraw(info)
-                        remote in before -> remote.closed(-1)
-                    }
+        val targetBeforeSync = synchronized(lock) { pendingSelected }
+        val outcome = listInOrder(stretch) { listed ->
+            val byId = listed.associateBy { it.id }
+            for (info in listed) discover(info.id)
+            val (known, leftover) = synchronized(lock) {
+                if (pendingSelected == targetBeforeSync) pendingSelected = null
+                remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
+            }
+            // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
+            for (id in leftover) closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) { closeTerminal(id) { stretch } }
+            }
+            for (remote in known) {
+                val info = byId[remote.id]
+                when {
+                    info != null -> if (reconnected) remote.redraw(info)
+                    remote in before -> remote.closed(-1)
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "list_terminals failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            _state.update { it.copy(loading = false, error = describe(e)) }
-            return
         }
-        _state.update { it.copy(loading = false, error = null) }
+        when (outcome) {
+            is RpcOutcome.Ok -> _state.update { it.copy(loading = false, error = null) }
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                recordFailure("list_terminals", outcome)
+                _state.update { it.copy(loading = false, error = outcome.describeFailure()) }
+            }
+        }
     }
+
+    private suspend fun <P, R> callOutcome(stretch: () -> ReadyStretch, method: DaemonMethod<P, R>, params: P): RpcOutcome<R> =
+        runRpcOutcome { stretch().call(method, params) }
 
     private suspend fun closeTerminal(id: String, stretch: () -> ReadyStretch) {
-        call("close_terminal") { stretch().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) }
+        when (val outcome = callOutcome(stretch, DaemonMethods.CloseTerminal, TerminalParams(sessionId, id))) {
+            is RpcOutcome.Ok -> Unit
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                recordFailure("close_terminal", outcome)
+        }
     }
 
-    private suspend fun <T> call(what: String, block: suspend () -> T): T? = try {
-        block()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-        null
+    private fun recordFailure(what: String, outcome: RpcOutcome<Nothing>) {
+        debug.record(
+            Category.Sessions,
+            "$what failed",
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
+            error = outcome.causeOrNull(),
+        )
     }
 
     private fun deliver(event: SessionEvent) {
@@ -344,19 +353,26 @@ class TerminalController(
      * Lists the terminals and runs [draw] with the answer where it arrived among the events. Output
      * read before the answer is already in its screens, and output read after it lands on top.
      */
-    private suspend fun listInOrder(stretch: ReadyStretch, draw: (List<TerminalInfo>) -> Unit) = listing.withLock {
+    private suspend fun listInOrder(stretch: ReadyStretch, draw: (List<TerminalInfo>) -> Unit): RpcOutcome<Unit> = listing.withLock {
         // A mark published before its connection's events are read is lost, so the list waits for the reading.
         withTimeoutOrNull(MARK_WAIT_MS) { reading.first { it === stretch.connection } }
         val list = Listing(draw)
         inbox.send(Listing.Begin(list))
         try {
-            val marked = stretch.callMarked(DaemonMethods.ListTerminals, SessionIdParams(sessionId), sessionId)
+            val marked = when (val outcome = stretch.callMarkedOutcome(DaemonMethods.ListTerminals, SessionIdParams(sessionId), sessionId)) {
+                is RpcOutcome.Ok -> outcome.value
+                is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                    inbox.trySend(Listing.End(list))
+                    return@withLock outcome
+                }
+            }
             inbox.send(Listing.Answer(list, marked.requestId, marked.result.terminals))
             // The mark comes on the events of the connection the list went out on, which may no longer be read.
             if (withTimeoutOrNull(MARK_WAIT_MS) { list.done.await() } == null) {
                 inbox.send(Listing.End(list))
                 list.done.await()
             }
+            RpcOutcome.Ok(Unit)
         } catch (e: Throwable) {
             inbox.trySend(Listing.End(list))
             throw e
@@ -465,11 +481,18 @@ class TerminalController(
                 } else {
                     if (!gate.beginCreate()) return@launch
                     val keepOpen = withContext(NonCancellable) {
-                        val result = call("create_terminal") {
-                            stretch().call(
+                        val result = when (
+                            val outcome = callOutcome(
+                                ::stretch,
                                 DaemonMethods.CreateTerminal,
                                 CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()),
                             )
+                        ) {
+                            is RpcOutcome.Ok -> outcome.value
+                            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                                recordFailure("create_terminal", outcome)
+                                null
+                            }
                         }
                         if (result?.success != true) {
                             gate.onCreateFailed()
@@ -490,12 +513,20 @@ class TerminalController(
                             append(first)
                             while (length < MAX_WRITE) append(writes.tryReceive().getOrNull() ?: break)
                         }
-                        call("write_terminal_data") { stretch().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) }
+                        when (val outcome = callOutcome(::stretch, DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text))) {
+                            is RpcOutcome.Ok -> Unit
+                            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                                recordFailure("write_terminal_data", outcome)
+                        }
                     }
                 }
                 // A resize that failed while offline is not sent again by itself, so each return sends the size.
                 combine(sizes.filterNotNull(), link.filterIsInstance<Link.Online>()) { size, _ -> size }.collect { (cols, rows) ->
-                    call("resize_terminal") { stretch().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
+                    when (val outcome = callOutcome(::stretch, DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows))) {
+                        is RpcOutcome.Ok -> Unit
+                        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                            recordFailure("resize_terminal", outcome)
+                    }
                 }
             }
             job = launched
@@ -575,15 +606,13 @@ class TerminalController(
         private suspend fun listed(): TerminalInfo? {
             while (true) {
                 val online = link.filterIsInstance<Link.Online>().first()
-                try {
-                    var info: TerminalInfo? = null
-                    listInOrder(online.stretch) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
-                    return info
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "list_terminals failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    link.first { it is Link.Online && it !== online }
+                var info: TerminalInfo? = null
+                when (val outcome = listInOrder(online.stretch) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }) {
+                    is RpcOutcome.Ok -> return info
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
+                        recordFailure("list_terminals", outcome)
+                        link.first { it is Link.Online && it !== online }
+                    }
                 }
             }
         }

@@ -228,6 +228,8 @@ class AuthController(
                             debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
                             ticket.commit { reduceAuth(it, AuthEvent.Succeeded(credential)) }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "signed_in") }, error = e)
                         auth.value is AuthState.SignedIn

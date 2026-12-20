@@ -85,6 +85,33 @@ class FolderChecksTest {
     }
 
     @Test
+    fun entityNotFoundOnValidateWorkingDirectoryStaysUnknown() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf(VALIDATE to """{"code":-32004,"message":"Session not found"}"""),
+        )
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+
+        checks.check(MachineId("box"), listOf("/maybe"))
+        withTimeout(5_000) { while (daemon.checked().isEmpty()) delay(10) }
+        delay(200)
+
+        assertEquals(emptyMap<FolderKey, Boolean>(), checks.known.value)
+    }
+
+    @Test
+    fun directoryNotFoundInvalidParamsMarksFolderMissing() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf(VALIDATE to """{"code":-32602,"message":"Directory not found"}"""),
+        )
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+
+        checks.check(MachineId("box"), listOf("/gone"))
+        assertEquals(mapOf(FolderKey(MachineId("box"), "/gone") to false), checks.known.await { it.size == 1 })
+    }
+
+    @Test
     fun aCheckThatFailsMidwayStopsThereKeepsTheAnswersBeforeItAndTheNextOpeningAsksAgain() = runBlocking {
         // Anything but "/here" gets the scripted `{}`, which does not decode, so its check fails.
         val daemon = ScriptedDaemon(

@@ -23,7 +23,11 @@ import dev.parthd.protocol.FrameDirection
 import dev.parthd.protocol.OfflineReason
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.ServerRequestHandlers
+import dev.parthd.protocol.causeOrNull
+import dev.parthd.protocol.describeFailure
+import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -358,13 +362,20 @@ class MachinesRepository(
 
     private suspend fun recordActivity(machine: Machine) {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
-        try {
-            val result = restFor(credential.bearer).recordActivity(machine.id)
-            debug.record(Category.Machines, "activity sent", machine = machine.name, data = buildJsonObject { put("lastActiveAt", result.lastActiveAt) })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Machines, "activity failed", machine = machine.name, data = buildJsonObject { put("message", describe(e)) }, error = e)
+        when (val outcome = runRpcOutcome { restFor(credential.bearer).recordActivity(machine.id) }) {
+            is RpcOutcome.Ok -> debug.record(
+                Category.Machines,
+                "activity sent",
+                machine = machine.name,
+                data = buildJsonObject { put("lastActiveAt", outcome.value.lastActiveAt) },
+            )
+            is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> debug.record(
+                Category.Machines,
+                "activity failed",
+                machine = machine.name,
+                data = buildJsonObject { put("message", outcome.describeFailure()) },
+                error = outcome.causeOrNull(),
+            )
         }
     }
 
