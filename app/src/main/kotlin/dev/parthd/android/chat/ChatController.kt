@@ -161,8 +161,8 @@ class ChatController internal constructor(
     private val loadTimeout: Duration = LOAD_TIMEOUT,
     private val putBackRetry: Duration = PUT_BACK_RETRY,
 ) {
-    private val machineKey = MachineId(machineId)
-    private val key = SessionKey(machineKey, sessionId)
+    internal val machineKey = MachineId(machineId)
+    internal val key = SessionKey(machineKey, sessionId)
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
 
     /** The first message that waits in this session after the daemon did not take it. */

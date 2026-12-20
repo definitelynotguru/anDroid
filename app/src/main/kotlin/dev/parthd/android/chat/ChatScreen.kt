@@ -94,6 +94,7 @@ import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.PaneBorder
 import dev.parthd.android.PanelPlacement
 import dev.parthd.android.R
+import dev.parthd.android.RequestKey
 import dev.parthd.android.Scrim
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.changes.ChangesPane
@@ -328,16 +329,19 @@ private fun ChatScreenBody(
     val chatAutoFocus = !covered && !siblingFocused
     val chatAutoFocusNow by rememberUpdatedState(chatAutoFocus)
     // Decided as soon as a permission becomes current, even while the transcript is frozen under a Compact page.
-    val permissionFocus = remember(controller) { HashMap<String, Boolean>() }
+    val permissionFocus = remember(controller) { HashMap<RequestKey, Boolean>() }
     LaunchedEffect(controller) {
-        controller.state.map { it.pendingPermissions.firstOrNull()?.requestId }.distinctUntilChanged().collect { id ->
-            if (id == null) {
-                permissionFocus.clear()
-            } else if (id !in permissionFocus) {
-                permissionFocus.clear()
-                permissionFocus[id] = chatAutoFocusNow
+        controller.state
+            .map { it.pendingPermissions.firstOrNull()?.requestId?.let { id -> RequestKey(controller.machineKey, id) } }
+            .distinctUntilChanged()
+            .collect { key ->
+                if (key == null) {
+                    permissionFocus.clear()
+                } else if (key !in permissionFocus) {
+                    permissionFocus.clear()
+                    permissionFocus[key] = chatAutoFocusNow
+                }
             }
-        }
     }
     val draft = rememberTextFieldState()
     var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
@@ -802,8 +806,9 @@ private fun ChatScreenBody(
                 answer = when {
                     currentPermission != null -> {
                         {
-                            val allowFocus = remember(currentPermission.requestId) {
-                                permissionFocus.getOrPut(currentPermission.requestId) { chatAutoFocusNow }
+                            val permissionKey = RequestKey(controller.machineKey, currentPermission.requestId)
+                            val allowFocus = remember(permissionKey) {
+                                permissionFocus.getOrPut(permissionKey) { chatAutoFocusNow }
                             }
                             CompositionLocalProvider(
                                 LocalSurfaceFocus provides SurfaceFocus(
