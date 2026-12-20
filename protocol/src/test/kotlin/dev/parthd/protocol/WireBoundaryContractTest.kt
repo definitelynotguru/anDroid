@@ -63,6 +63,28 @@ class WireBoundaryContractTest {
     }
 
     @Test
+    fun malformedPermissionOptionsAreDroppedWithoutFailingTheRequest() {
+        val mixed = json.decodeFromString(
+            PermissionRequest.serializer(),
+            """{"sessionId":"s1","requestId":"r1","toolUses":[],"options":[
+                "not-an-object",
+                null,
+                {"label":"Missing value"},
+                {"label":123,"value":"proceed_always"},
+                {"label":"Allow","value":"proceed_once"}
+            ]}""",
+        )
+        assertEquals(listOf("proceed_once"), mixed.options.map { it.value.value })
+        assertEquals(listOf("Allow"), mixed.options.map { it.label?.value })
+
+        val allBad = json.decodeFromString(
+            PermissionRequest.serializer(),
+            """{"sessionId":"s1","requestId":"r2","toolUses":[],"options":["bad",null,{"label":"No value"},{"label":42,"value":"x"}]}""",
+        )
+        assertEquals(emptyList<PermissionOption>(), allBad.options)
+    }
+
+    @Test
     fun blankValuePermissionOptionsAreDroppedAndBlankLabelsNormalizeToNull() {
         val decoded = json.decodeFromString(
             PermissionRequest.serializer(),

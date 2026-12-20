@@ -12,6 +12,7 @@ import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -243,6 +244,16 @@ class MissionsTest {
             ),
             workerRows(mission).map { it.status },
         )
+    }
+
+    @Test
+    fun aBlankWorkerFailedReasonFromWireIsAbsent() {
+        val entry = FrameCodec.json.decodeFromString(
+            MissionProgressEntry.serializer(),
+            """{"timestamp":"t","type":"worker_failed","workerSessionId":"w1","spawnId":"s","exitCode":2,"reason":"   "}""",
+        ) as MissionProgressEntry.WorkerFailed
+        assertNull(entry.reason)
+        assertNull((workerStatus(MissionSnapshot(MissionState.Running, progressLog = listOf(entry)), "w1") as WorkerStatus.Failed).reason)
     }
 
     @Test
