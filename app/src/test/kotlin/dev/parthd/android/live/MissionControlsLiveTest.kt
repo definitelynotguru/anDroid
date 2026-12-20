@@ -428,7 +428,7 @@ class MissionControlsLiveTest {
         reconnect(live, scope, phone, chat, echoes)
         val afterPhone = sessionValues(live, id, echoes)
         println("LIVE lane 11 phone pick after a reconnect session=$afterPhone")
-        assertEquals(LIVE_MODEL, afterPhone.workerModel)
+        assertEquals(LIVE_MODEL, afterPhone.workerModel?.value)
 
         phone.value.values.forEach { it.connection.close() }
         phone.value = emptyMap()

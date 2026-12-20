@@ -176,7 +176,7 @@ class LiveDaemonTest {
         assertEquals("", diff.data.diff)
         val branches = connection.call(DaemonMethods.ListGitBranches, ListGitBranchesParams(cwd = repo.toString()))
         assertTrue(branches.isGitRepository)
-        assertEquals("main", branches.currentBranch)
+        assertEquals("main", branches.currentBranch?.value)
 
         // Files: read with fingerprint, write, then write stale.
         val read = connection.call(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, "seed.txt"))
