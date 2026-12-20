@@ -121,7 +121,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     val resolved = call?.resolve()
                     if (resolved != null && isSuspendPsiMethod(resolved)) return true
                     val name = resolved?.name ?: call?.methodName
-                    if (name != null && name in INLINE_PASSTHROUGH_FUNCTIONS) {
+                    if ((resolved != null && isInlinePsiMethod(resolved)) || (name != null && name in INLINE_PASSTHROUGH_FUNCTIONS)) {
                         current = call?.uastParent
                         continue
                     }
@@ -144,6 +144,11 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         if (ktFn != null && ktFn.hasModifier(KtTokens.SUSPEND_KEYWORD)) return true
         val lastParam = method.parameterList.parameters.lastOrNull()?.type ?: return false
         return isContinuationType(lastParam)
+    }
+
+    private fun isInlinePsiMethod(method: PsiMethod): Boolean {
+        val ktFn = method.navigationElement as? KtNamedFunction ?: return false
+        return ktFn.hasModifier(KtTokens.INLINE_KEYWORD)
     }
 
     private fun isSuspendLambdaType(lambda: ULambdaExpression): Boolean {

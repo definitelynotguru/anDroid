@@ -51,6 +51,7 @@ import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.NotFoundKind
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.SessionEvent
@@ -1292,7 +1293,7 @@ class ChatController internal constructor(
         val (handoffBeforeLoad, marked) = when (loadOutcome) {
             is RpcOutcome.Ok -> loadOutcome.value
             is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
-                val message = describe(loadOutcome)
+                val message = loadOutcome.describeFailure()
                 recordOutcomeFailure("load_session", debug, loadOutcome)
                 val gone = loadOutcome is RpcOutcome.NotFound && loadOutcome.kind == NotFoundKind.Entity
                 val unreachable = loadOutcome is RpcOutcome.Transient && (loadOutcome.cause as? Exception)?.let(::isUnreachableLoadError) == true
@@ -1632,7 +1633,7 @@ private fun recordOutcomeFailure(what: String, debug: DebugLog, outcome: RpcOutc
     debug.record(
         Category.Sessions,
         "$what failed",
-        data = buildJsonObject { put("message", describe(outcome)) },
+        data = buildJsonObject { put("message", outcome.describeFailure()) },
         error = (outcome as? RpcOutcome.Transient)?.cause,
     )
 }
@@ -1653,17 +1654,6 @@ internal fun describe(e: Exception): String = when (e) {
     is CallTimeoutException -> "The machine did not respond in time."
     is IOException -> if (e.javaClass == IOException::class.java) e.message ?: "Check your connection." else "Check your connection."
     else -> e.message ?: e.javaClass.simpleName
-}
-
-internal fun describe(outcome: RpcOutcome<*>): String = when (outcome) {
-    is RpcOutcome.Ok -> ""
-    is RpcOutcome.NotFound -> outcome.detail ?: "Not found."
-    is RpcOutcome.AuthRejected -> outcome.detail ?: "Authentication rejected."
-    is RpcOutcome.Refused -> outcome.detail ?: "Request refused."
-    is RpcOutcome.Transient -> when (val e = outcome.cause) {
-        is Exception -> describe(e)
-        else -> e.message ?: e.javaClass.simpleName
-    }
 }
 
 /** A session `/fork` or the session menu's Fork made, with its chosen title. */
@@ -2404,7 +2394,7 @@ class ChatSessions(
             }
             is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                 recordOutcomeFailure("initialize_session", debug, credOutcome)
-                settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(credOutcome)) }
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(credOutcome.describeFailure()) }
                 return
             }
         }
@@ -2426,23 +2416,23 @@ class ChatSessions(
             is RpcOutcome.Ok -> initOutcome.value
             is RpcOutcome.NotFound -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                val reason = if (initOutcome.kind == NotFoundKind.Directory) missingFolderMessage(turn.cwd) else describe(initOutcome)
+                val reason = if (initOutcome.kind == NotFoundKind.Directory) missingFolderMessage(turn.cwd) else initOutcome.describeFailure()
                 settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason) }
                 return
             }
             is RpcOutcome.AuthRejected -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) }
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(initOutcome.describeFailure()) }
                 return
             }
             is RpcOutcome.Refused -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                if (initOutcome.code != null) settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) } else settleUnknown()
+                if (initOutcome.code != null) settleTurn(turn.attempt) { FirstTurnPhase.Failed(initOutcome.describeFailure()) } else settleUnknown()
                 return
             }
             is RpcOutcome.Transient -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                if (initOutcome.cause is NotConnectedException) settleTurn(turn.attempt) { FirstTurnPhase.Failed(describe(initOutcome)) } else settleUnknown()
+                if (initOutcome.cause is NotConnectedException) settleTurn(turn.attempt) { FirstTurnPhase.Failed(initOutcome.describeFailure()) } else settleUnknown()
                 return
             }
         }
@@ -2647,11 +2637,11 @@ class ChatSessions(
                     is RpcOutcome.Ok -> return PollOutcome.Checked(pollOutcome.value)
                     is RpcOutcome.NotFound -> {
                         if (pollOutcome.kind == NotFoundKind.Entity) return PollOutcome.Checked(DeliveryCheck.SessionGone)
-                        debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("message", describe(pollOutcome)) })
+                        debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("message", pollOutcome.describeFailure()) })
                         delay(reconcileRetry)
                     }
                     is RpcOutcome.AuthRejected -> {
-                        debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(pollOutcome)) })
+                        debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", pollOutcome.describeFailure()) })
                         forceRefresh = true
                         delay(reconcileRetry)
                     }
@@ -2661,7 +2651,7 @@ class ChatSessions(
                             "first message check daemon error",
                             data = buildJsonObject {
                                 pollOutcome.code?.let { put("code", it) }
-                                put("message", describe(pollOutcome))
+                                put("message", pollOutcome.describeFailure())
                             },
                         )
                         delay(reconcileRetry)
@@ -2670,7 +2660,7 @@ class ChatSessions(
                         debug.record(
                             Category.Sessions,
                             "first message check failed",
-                            data = buildJsonObject { put("message", describe(pollOutcome)) },
+                            data = buildJsonObject { put("message", pollOutcome.describeFailure()) },
                             error = pollOutcome.cause,
                         )
                         delay(reconcileRetry)

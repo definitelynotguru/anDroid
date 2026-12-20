@@ -44,15 +44,21 @@ fun classifyDaemonFailure(t: Throwable): RpcOutcome<Nothing> {
 
 fun RpcOutcome<*>.describeFailure(): String = when (this) {
     is RpcOutcome.Ok -> ""
-    is RpcOutcome.NotFound -> detail?.takeIf { it.isNotBlank() } ?: "not found"
-    is RpcOutcome.AuthRejected -> detail?.takeIf { it.isNotBlank() } ?: "authentication rejected"
+    is RpcOutcome.NotFound -> detail?.takeIf { it.isNotBlank() } ?: "Not found."
+    is RpcOutcome.AuthRejected -> detail?.takeIf { it.isNotBlank() } ?: "Authentication rejected."
     is RpcOutcome.Refused -> when {
-        code != null && !detail.isNullOrBlank() -> "$code $detail"
         !detail.isNullOrBlank() -> detail
-        code != null -> "refused ($code)"
-        else -> "refused"
+        code != null -> "Request refused ($code)."
+        else -> "Request refused."
     }
-    is RpcOutcome.Transient -> cause.message?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+    is RpcOutcome.Transient -> when (val e = cause) {
+        is DaemonError -> e.message.takeIf { it.isNotBlank() } ?: "Request refused."
+        is ConnectionLostException -> "The connection was lost. Check your connection and try again."
+        is NotConnectedException -> "The machine is not connected."
+        is CallTimeoutException -> "The machine did not respond in time."
+        is IOException -> if (e.javaClass == IOException::class.java) e.message?.takeIf { it.isNotBlank() } ?: "Check your connection." else "Check your connection."
+        else -> e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+    }
 }
 
 suspend fun <T> runRpcOutcome(block: suspend () -> T): RpcOutcome<T> = try {

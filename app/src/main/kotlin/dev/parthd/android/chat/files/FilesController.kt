@@ -8,7 +8,7 @@ import dev.parthd.android.LatestQuery
 import dev.parthd.android.Loadable
 import dev.parthd.android.dataOrNull
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
@@ -673,13 +673,13 @@ class FilesController(
                     recordOutcome("write_workspace_file_content failed", outcome)
                     val conflict = outcome.code == DaemonError.CONFLICT
                     ticket.commit { cur ->
-                        if (conflict) cur?.copy(saving = false, conflict = true) else cur?.copy(saving = false, saveError = describe(outcome))
+                        if (conflict) cur?.copy(saving = false, conflict = true) else cur?.copy(saving = false, saveError = outcome.describeFailure())
                     }
                     true
                 }
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Transient -> {
                     recordOutcome("write_workspace_file_content failed", outcome)
-                    ticket.commit { cur -> cur?.copy(saving = false, saveError = describe(outcome)) }
+                    ticket.commit { cur -> cur?.copy(saving = false, saveError = outcome.describeFailure()) }
                     true
                 }
             }
@@ -695,7 +695,7 @@ class FilesController(
         debug.record(
             Category.Sessions,
             message,
-            data = buildJsonObject { put("message", describe(outcome)) },
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
             error = (outcome as? RpcOutcome.Transient)?.cause,
         )
 

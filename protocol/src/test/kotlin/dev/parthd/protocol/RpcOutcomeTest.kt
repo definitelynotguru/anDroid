@@ -94,4 +94,21 @@ class RpcOutcomeTest {
         assertTrue("Expected Transient for TimeoutCancellationException, got $outcome", outcome is RpcOutcome.Transient)
         assertTrue((outcome as RpcOutcome.Transient).cause is TimeoutCancellationException)
     }
+
+    @Test
+    fun describeFailureHandlesBlankDetailsRefusalCodesAndTransportCauses() {
+        assertEquals("Not found.", RpcOutcome.NotFound("   ").describeFailure())
+        assertEquals("Authentication rejected.", RpcOutcome.AuthRejected("").describeFailure())
+        assertEquals("Request refused (-32602).", RpcOutcome.Refused(code = -32602, detail = " ").describeFailure())
+        assertEquals("Request refused.", RpcOutcome.Refused(code = null, detail = null).describeFailure())
+        assertEquals("nothing to commit", RpcOutcome.Refused(code = -32000, detail = "nothing to commit").describeFailure())
+        assertEquals(
+            "The connection was lost. Check your connection and try again.",
+            RpcOutcome.Transient(ConnectionLostException("drop")).describeFailure(),
+        )
+        assertEquals(
+            "The machine did not respond in time.",
+            RpcOutcome.Transient(CallTimeoutException("m", 5.seconds)).describeFailure(),
+        )
+    }
 }

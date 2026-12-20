@@ -4,7 +4,7 @@ import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import dev.parthd.android.CreateCloseGate
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.CreateTerminalParams
@@ -314,7 +314,7 @@ class TerminalController(
             is RpcOutcome.Ok -> _state.update { it.copy(loading = false, error = null) }
             is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                 recordFailure("list_terminals", outcome)
-                _state.update { it.copy(loading = false, error = describe(outcome)) }
+                _state.update { it.copy(loading = false, error = outcome.describeFailure()) }
             }
         }
     }
@@ -334,7 +334,7 @@ class TerminalController(
         debug.record(
             Category.Sessions,
             "$what failed",
-            data = buildJsonObject { put("message", describe(outcome)) },
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
             error = (outcome as? RpcOutcome.Transient)?.cause,
         )
     }

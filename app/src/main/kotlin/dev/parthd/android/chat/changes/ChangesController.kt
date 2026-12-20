@@ -3,7 +3,7 @@ package dev.parthd.android.chat.changes
 import dev.parthd.android.Fenced
 import dev.parthd.android.LatestQuery
 import dev.parthd.android.Loadable
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.parseUnifiedDiff
 import dev.parthd.android.dataOrNull
@@ -191,7 +191,7 @@ class ChangesController(
                     }
                 }
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
-                    val message = describe(outcome)
+                    val message = outcome.describeFailure()
                     debug.record(
                         Category.Sessions,
                         "get_git_diff failed",
@@ -221,7 +221,7 @@ class ChangesController(
                 debug.record(
                     Category.Sessions,
                     "resolve_pull_request_statuses failed",
-                    data = buildJsonObject { put("message", describe(outcome)) },
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
                     error = (outcome as? RpcOutcome.Transient)?.cause,
                 )
                 synchronized(lock) {
@@ -263,7 +263,7 @@ class ChangesController(
                     publish()
                 }
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
-                    val reason = describe(outcome)
+                    val reason = outcome.describeFailure()
                     debug.record(
                         Category.Sessions,
                         "git_commit failed",

@@ -19,6 +19,7 @@ import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionTag
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -113,7 +114,7 @@ class MissionCreator(
                 val warning = when (val outcome = connection.callOutcome(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd))) {
                     is RpcOutcome.Ok -> outcome.value.warning
                     is RpcOutcome.NotFound -> {
-                        debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(outcome)) })
+                        debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", outcome.describeFailure()) })
                         if (outcome.kind == NotFoundKind.Directory) return@launchWork NewMissionState.Failed(missingFolderMessage(clean.cwd))
                         null
                     }
@@ -121,7 +122,7 @@ class MissionCreator(
                         debug.record(
                             Category.Sessions,
                             "inspect_mission_readiness failed",
-                            data = buildJsonObject { put("message", describe(outcome)) },
+                            data = buildJsonObject { put("message", outcome.describeFailure()) },
                             error = (outcome as? RpcOutcome.Transient)?.cause,
                         )
                         null
@@ -146,7 +147,7 @@ class MissionCreator(
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> debug.record(
                     Category.Sessions,
                     "acknowledge_mission_readiness_warning failed",
-                    data = buildJsonObject { put("message", describe(outcome)) },
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
                     error = (outcome as? RpcOutcome.Transient)?.cause,
                 )
             }
@@ -189,10 +190,10 @@ class MissionCreator(
                 debug.record(
                     Category.Sessions,
                     "new mission failed",
-                    data = buildJsonObject { put("message", describe(outcome)) },
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
                     error = (outcome as? RpcOutcome.Transient)?.cause,
                 )
-                return NewMissionState.Failed(describe(outcome))
+                return NewMissionState.Failed(outcome.describeFailure())
             }
         }
         val autonomy = when (val outcome = stretch.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
@@ -218,18 +219,18 @@ class MissionCreator(
         ) {
             is RpcOutcome.Ok -> outcome.value
             is RpcOutcome.NotFound -> {
-                debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(outcome)) })
-                val reason = if (outcome.kind == NotFoundKind.Directory) missingFolderMessage(draft.cwd) else describe(outcome)
+                debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", outcome.describeFailure()) })
+                val reason = if (outcome.kind == NotFoundKind.Directory) missingFolderMessage(draft.cwd) else outcome.describeFailure()
                 return NewMissionState.Failed(reason)
             }
             is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                 debug.record(
                     Category.Sessions,
                     "new mission failed",
-                    data = buildJsonObject { put("message", describe(outcome)) },
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
                     error = (outcome as? RpcOutcome.Transient)?.cause,
                 )
-                return NewMissionState.Failed(describe(outcome))
+                return NewMissionState.Failed(outcome.describeFailure())
             }
         }
         // A droid without missions answers with a plain session, which must not pass as a mission.
@@ -249,10 +250,10 @@ class MissionCreator(
                 debug.record(
                     Category.Sessions,
                     "mission goal failed",
-                    data = buildJsonObject { put("message", describe(outcome)) },
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
                     error = (outcome as? RpcOutcome.Transient)?.cause,
                 )
-                NewMissionState.Failed("The mission was created but its goal was not sent. ${describe(outcome)}", UnsentGoal(draft, sessionId))
+                NewMissionState.Failed("The mission was created but its goal was not sent. ${outcome.describeFailure()}", UnsentGoal(draft, sessionId))
             }
         }
 }

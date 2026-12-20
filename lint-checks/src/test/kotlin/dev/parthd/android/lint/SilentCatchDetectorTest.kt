@@ -297,6 +297,65 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun flagsSwallowedCancellationInsideCustomInlineHelperInSuspendFunction() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.auth
+
+                class InlineHolder {
+                    var failed: String? = null
+
+                    private inline fun guarded(block: () -> Unit) = block()
+
+                    suspend fun signIn() {
+                        guarded {
+                            try {
+                                failed = null
+                            } catch (e: Exception) {
+                                failed = e.message
+                            }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/auth/InlineHolder.kt:12: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                        } catch (e: Exception) {
+                          ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun allowsNonSuspendForEachLambdaWithLoggedCatch() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                class Runner {
+                    val errors = mutableListOf<String>()
+
+                    fun each(items: List<() -> Unit>) {
+                        items.forEach {
+                            try {
+                                it()
+                            } catch (e: Exception) {
+                                errors += e.message ?: "failed"
+                            }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
     fun respectsSuppressSilentBroadCatch() {
         check(
             kotlin(

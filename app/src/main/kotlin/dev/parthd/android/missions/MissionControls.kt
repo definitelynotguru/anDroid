@@ -21,6 +21,7 @@ import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -131,7 +132,7 @@ class MissionControls(
             when (val outcome = active.callOutcome(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))) {
                 is RpcOutcome.Ok -> delay(stopSettle)
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
-                    val message = describe(outcome)
+                    val message = outcome.describeFailure()
                     debug.record(
                         Category.Sessions,
                         "kill_worker_session failed",
@@ -229,7 +230,7 @@ class MissionControls(
                             }
                             is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                                 recordFailure("mission settings change", outcome)
-                                describe(outcome)
+                                outcome.describeFailure()
                             }
                         }
                     }
@@ -288,7 +289,7 @@ class MissionControls(
         debug.record(
             Category.Sessions,
             "$what failed",
-            data = buildJsonObject { put("message", describe(outcome)) },
+            data = buildJsonObject { put("message", outcome.describeFailure()) },
             error = (outcome as? RpcOutcome.Transient)?.cause,
         )
     }

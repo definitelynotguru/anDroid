@@ -2,7 +2,7 @@ package dev.parthd.android.settings
 
 import dev.parthd.android.Fenced
 import dev.parthd.android.MachineId
-import dev.parthd.android.chat.describe
+import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonMethod
@@ -329,7 +329,7 @@ class SessionDefaultsEditor(
         return active.callOutcome(method, params)
     }
 
-    private fun failure(what: String, outcome: RpcOutcome<Nothing>): String = describe(outcome).also { message ->
+    private fun failure(what: String, outcome: RpcOutcome<Nothing>): String = outcome.describeFailure().also { message ->
         debug.record(
             Category.Sessions,
             "$what failed",
