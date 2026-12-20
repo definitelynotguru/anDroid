@@ -12,9 +12,7 @@ import com.android.tools.lint.detector.api.SourceCodeScanner
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiLocalVariable
 import com.intellij.psi.PsiMethod
-import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import com.intellij.psi.PsiWildcardType
 import java.util.EnumSet
@@ -81,7 +79,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             for (clause in node.catchClauses) {
                 val caughtTypes = clause.typeReferences
                 val catchParam = clause.parameters.firstOrNull()
-                if (caughtTypes.any(::isCancellationType) && alwaysThrows(clause.body, catchParam)) {
+                if (caughtTypes.any(::isCancellationType) && handlesCancellation(clause.body, catchParam)) {
                     cancellationRethrownEarlier = true
                 }
                 val broadType = caughtTypes.firstOrNull(::isBroadExceptionType) ?: continue
@@ -224,31 +222,27 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
     }
 
     private fun handlesCancellation(body: UExpression, catchParam: UParameter?): Boolean =
-        evalOutcome(body, assumeCancellation = true, catchParam = catchParam) == PathOutcome.ALWAYS_THROWS
+        evalCancellationOutcome(body, catchParam) == PathOutcome.ALWAYS_THROWS
 
-    private fun alwaysThrows(expr: UExpression, catchParam: UParameter?): Boolean =
-        evalOutcome(expr, assumeCancellation = false, catchParam = catchParam) == PathOutcome.ALWAYS_THROWS
-
-    private fun evalOutcome(expr: UExpression, assumeCancellation: Boolean, catchParam: UParameter?): PathOutcome =
+    private fun evalCancellationOutcome(expr: UExpression, catchParam: UParameter?): PathOutcome =
         when (val unwrapped = expr.skipParenthesizedExprDown()) {
             is UThrowExpression -> PathOutcome.ALWAYS_THROWS
-            is UYieldExpression -> unwrapped.expression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
+            is UYieldExpression -> unwrapped.expression?.let { evalCancellationOutcome(it, catchParam) } ?: PathOutcome.FALLS_THROUGH
             is UReturnExpression -> {
-                val ret = unwrapped.returnExpression?.let { evalOutcome(it, assumeCancellation, catchParam) }
+                val ret = unwrapped.returnExpression?.let { evalCancellationOutcome(it, catchParam) }
                 if (ret == PathOutcome.ALWAYS_THROWS) PathOutcome.ALWAYS_THROWS else PathOutcome.MAY_EXIT
             }
             is UBreakExpression, is UContinueExpression -> PathOutcome.MAY_EXIT
-            is UBlockExpression -> sequenceOutcome(unwrapped.expressions, assumeCancellation, catchParam)
-            is UExpressionList -> sequenceOutcome(unwrapped.expressions, assumeCancellation, catchParam)
+            is UBlockExpression -> sequenceOutcome(unwrapped.expressions, catchParam)
+            is UExpressionList -> sequenceOutcome(unwrapped.expressions, catchParam)
             is UIfExpression -> {
-                val cond = if (assumeCancellation) evalPredicate(unwrapped.condition, assumeCancellation = true, catchParam = catchParam) else null
-                when (cond) {
-                    true -> unwrapped.thenExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
-                    false -> unwrapped.elseExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH
+                when (evalPredicate(unwrapped.condition, assumeCancellation = true, catchParam = catchParam)) {
+                    true -> unwrapped.thenExpression?.let { evalCancellationOutcome(it, catchParam) } ?: PathOutcome.FALLS_THROUGH
+                    false -> unwrapped.elseExpression?.let { evalCancellationOutcome(it, catchParam) } ?: PathOutcome.FALLS_THROUGH
                     null -> joinOutcome(
                         listOf(
-                            unwrapped.thenExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH,
-                            unwrapped.elseExpression?.let { evalOutcome(it, assumeCancellation, catchParam) } ?: PathOutcome.FALLS_THROUGH,
+                            unwrapped.thenExpression?.let { evalCancellationOutcome(it, catchParam) } ?: PathOutcome.FALLS_THROUGH,
+                            unwrapped.elseExpression?.let { evalCancellationOutcome(it, catchParam) } ?: PathOutcome.FALLS_THROUGH,
                         ),
                     )
                 }
@@ -260,30 +254,26 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 var definitelyMatched = false
                 for (clause in clauses) {
                     if (clause.caseValues.isEmpty()) {
-                        outcomes += evalOutcome(clause.body, assumeCancellation, catchParam)
+                        outcomes += evalCancellationOutcome(clause.body, catchParam)
                         definitelyMatched = true
                         break
-                    }
-                    if (!assumeCancellation) {
-                        outcomes += evalOutcome(clause.body, assumeCancellation = false, catchParam = catchParam)
-                        continue
                     }
                     val caseVals = clause.caseValues.map {
                         evalCaseValue(it, assumeCancellation = true, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch)
                     }
                     if (caseVals.any { it == true }) {
-                        outcomes += evalOutcome(clause.body, assumeCancellation = true, catchParam = catchParam)
+                        outcomes += evalCancellationOutcome(clause.body, catchParam)
                         definitelyMatched = true
                         break
                     }
                     if (caseVals.all { it == false }) continue
-                    outcomes += evalOutcome(clause.body, assumeCancellation = true, catchParam = catchParam)
+                    outcomes += evalCancellationOutcome(clause.body, catchParam)
                 }
                 if (!definitelyMatched) outcomes += PathOutcome.FALLS_THROUGH
                 joinOutcome(outcomes)
             }
             is UCallExpression -> {
-                if (assumeCancellation && unwrapped.methodName in CANCELLATION_SAFE_HELPERS) {
+                if (unwrapped.methodName in CANCELLATION_SAFE_HELPERS) {
                     PathOutcome.ALWAYS_THROWS
                 } else {
                     val unwrappedArgs = unwrapped.valueArguments.map(::unwrapArg)
@@ -292,13 +282,13 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                         unwrapped.receiver?.let(::add)
                         unwrappedArgs.filterNot { it is ULambdaExpression }.forEach(::add)
                     }
-                    val partOutcome = sequenceOutcome(evalParts, assumeCancellation, catchParam)
+                    val partOutcome = sequenceOutcome(evalParts, catchParam)
                     when {
                         partOutcome != PathOutcome.FALLS_THROUGH -> partOutcome
                         lambdas.size == 1 &&
                             unwrapped.methodName in ONCE_INLINE_FUNCTIONS &&
                             !isSafeQualifiedCall(unwrapped) &&
-                            evalOutcome(lambdas.first().body, assumeCancellation, catchParam) == PathOutcome.ALWAYS_THROWS ->
+                            evalCancellationOutcome(lambdas.first().body, catchParam) == PathOutcome.ALWAYS_THROWS ->
                             PathOutcome.ALWAYS_THROWS
                         lambdas.any(::hasNonLocalReturn) -> PathOutcome.MAY_EXIT
                         else -> PathOutcome.FALLS_THROUGH
@@ -307,31 +297,31 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             }
             is UDeclarationsExpression -> {
                 val initializers = unwrapped.declarations.mapNotNull { (it as? ULocalVariable)?.uastInitializer }
-                sequenceOutcome(initializers, assumeCancellation, catchParam)
+                sequenceOutcome(initializers, catchParam)
             }
             is UBinaryExpression -> when {
-                unwrapped.operator is UastBinaryOperator.AssignOperator -> evalOutcome(unwrapped.rightOperand, assumeCancellation, catchParam)
+                unwrapped.operator is UastBinaryOperator.AssignOperator -> evalCancellationOutcome(unwrapped.rightOperand, catchParam)
                 unwrapped.operator.text == "?:" ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_AND ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_OR -> {
-                    val left = evalOutcome(unwrapped.leftOperand, assumeCancellation, catchParam)
+                    val left = evalCancellationOutcome(unwrapped.leftOperand, catchParam)
                     if (left == PathOutcome.ALWAYS_THROWS) {
                         PathOutcome.ALWAYS_THROWS
                     } else {
-                        val right = evalOutcome(unwrapped.rightOperand, assumeCancellation, catchParam)
+                        val right = evalCancellationOutcome(unwrapped.rightOperand, catchParam)
                         if (left == PathOutcome.MAY_EXIT || right == PathOutcome.MAY_EXIT) PathOutcome.MAY_EXIT else PathOutcome.FALLS_THROUGH
                     }
                 }
-                else -> sequenceOutcome(listOf(unwrapped.leftOperand, unwrapped.rightOperand), assumeCancellation, catchParam)
+                else -> sequenceOutcome(listOf(unwrapped.leftOperand, unwrapped.rightOperand), catchParam)
             }
-            is UQualifiedReferenceExpression -> sequenceOutcome(listOf(unwrapped.receiver, unwrapped.selector), assumeCancellation, catchParam)
+            is UQualifiedReferenceExpression -> sequenceOutcome(listOf(unwrapped.receiver, unwrapped.selector), catchParam)
             is UTryExpression -> {
-                val fin = unwrapped.finallyClause?.let { evalOutcome(it, assumeCancellation, catchParam) }
+                val fin = unwrapped.finallyClause?.let { evalCancellationOutcome(it, catchParam) }
                 if (fin == PathOutcome.ALWAYS_THROWS) {
                     PathOutcome.ALWAYS_THROWS
                 } else {
-                    val tryOut = evalOutcome(unwrapped.tryClause, assumeCancellation, catchParam)
-                    val catchOuts = unwrapped.catchClauses.map { evalOutcome(it.body, assumeCancellation, catchParam) }
+                    val tryOut = evalCancellationOutcome(unwrapped.tryClause, catchParam)
+                    val catchOuts = unwrapped.catchClauses.map { evalCancellationOutcome(it.body, catchParam) }
                     val bodyOut = if (catchOuts.isEmpty()) tryOut else joinOutcome(listOf(tryOut) + catchOuts)
                     if (fin == PathOutcome.MAY_EXIT) PathOutcome.MAY_EXIT else bodyOut
                 }
@@ -340,9 +330,9 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             else -> PathOutcome.FALLS_THROUGH
         }
 
-    private fun sequenceOutcome(expressions: List<UExpression>, assumeCancellation: Boolean, catchParam: UParameter?): PathOutcome {
+    private fun sequenceOutcome(expressions: List<UExpression>, catchParam: UParameter?): PathOutcome {
         for (expr in expressions) {
-            when (evalOutcome(expr, assumeCancellation, catchParam)) {
+            when (evalCancellationOutcome(expr, catchParam)) {
                 PathOutcome.ALWAYS_THROWS -> return PathOutcome.ALWAYS_THROWS
                 PathOutcome.MAY_EXIT -> return PathOutcome.MAY_EXIT
                 PathOutcome.FALLS_THROUGH -> continue
@@ -454,7 +444,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         val base = when {
             isCancellationType(ref) -> assumeCancellation
             isTimeoutCancellationType(ref) -> false
-            assumeCancellation && !negated && isDisjointFromCancellation(ref) -> false
+            assumeCancellation && isDisjointFromCancellation(ref) -> false
             else -> return null
         }
         return if (negated) !base else base
@@ -505,7 +495,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 }
             }
         }
-        return ref.identifier == catchParam.name && (resolved is PsiParameter || resolved is PsiLocalVariable)
+        return false
     }
 
     private fun isCancellationOnlyGuard(stmt: UExpression, catchParam: UParameter?): Boolean {

@@ -827,6 +827,17 @@ class SilentCatchDetectorTest {
                         }
                         Kind.FAILED
                     }
+
+                    suspend fun whenBodiedCancellationClause(): Kind? = try {
+                        Kind.OK
+                    } catch (e: CancellationException) {
+                        when (e) {
+                            is kotlinx.coroutines.TimeoutCancellationException -> null
+                            else -> throw e
+                        }
+                    } catch (e: Exception) {
+                        Kind.FAILED
+                    }
                 }
                 """,
             ).indented(),
@@ -873,6 +884,13 @@ class SilentCatchDetectorTest {
                             else -> LoadResult.Failed(e.message ?: "err")
                         }
                     }
+
+                    suspend fun loadNegatedDisjoint(): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (e !is IOException) throw e
+                        null
+                    }
                 }
                 """,
             ).indented(),
@@ -910,6 +928,13 @@ class SilentCatchDetectorTest {
                         if (cause is CancellationException) throw cause
                         LoadResult.Failed(e.message ?: "err")
                     }
+
+                    suspend fun shadowedLambdaParam(other: Exception): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        other.let { e -> if (e is CancellationException) throw e }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
                 }
                 """,
             ).indented(),
@@ -918,7 +943,10 @@ class SilentCatchDetectorTest {
             src/dev/parthd/android/chat/LoadResult.kt:21: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
                 } catch (e: Exception) {
                   ^
-            1 errors, 0 warnings
+            src/dev/parthd/android/chat/LoadResult.kt:30: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            2 errors, 0 warnings
             """.trimIndent(),
         )
     }
