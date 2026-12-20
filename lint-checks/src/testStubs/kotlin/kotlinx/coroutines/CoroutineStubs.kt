@@ -33,6 +33,20 @@ object Dispatchers {
     val Main: CoroutineDispatcher = object : CoroutineDispatcher() {}
 }
 
+class CoroutineName(val name: String) : CoroutineContext.Element {
+    override val key: CoroutineContext.Key<*> get() = Key
+    companion object Key : CoroutineContext.Key<CoroutineName>
+}
+
+interface CoroutineExceptionHandler : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<CoroutineExceptionHandler>
+}
+
+fun CoroutineExceptionHandler(handler: (CoroutineContext, Throwable) -> Unit): CoroutineExceptionHandler =
+    object : CoroutineExceptionHandler {
+        override val key: CoroutineContext.Key<*> get() = CoroutineExceptionHandler.Key
+    }
+
 enum class CoroutineStart { DEFAULT, LAZY, ATOMIC, UNDISPATCHED }
 
 fun CoroutineScope(context: CoroutineContext): CoroutineScope = object : CoroutineScope {

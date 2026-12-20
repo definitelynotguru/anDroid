@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -413,7 +414,9 @@ class TerminalController(
 
     /** One daemon PTY as Termux's emulator sees it. */
     private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
+        private val sinkLock = Any()
         @Volatile private var sink: RemoteIO.Sink? = null
+        private var closedCode: Int? = null
 
         private val gate = CreateCloseGate(alreadyCreated = existing) { closeRemote() }
 
@@ -433,8 +436,20 @@ class TerminalController(
         private var carry = ByteArray(0)
 
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
-            this.sink = sink
-            if (gate.isClosed) return
+            val closedWith = synchronized(sinkLock) {
+                val code = closedCode ?: if (gate.isClosed || !scope.isActive) -1 else null
+                if (code != null) {
+                    closedCode = code
+                    code
+                } else {
+                    this.sink = sink
+                    null
+                }
+            }
+            if (closedWith != null) {
+                sink.onClosed(closedWith)
+                return
+            }
             val launched = scope.launch {
                 // A tab can lay out before the session loads, and its PTY then waits for the load.
                 link.first { it is Link.Online }
@@ -515,13 +530,21 @@ class TerminalController(
         fun stop() {
             writes.close()
             // Ends the session on the phone too, which stops its writer thread and lets the transcript go.
-            sink?.onClosed(-1)
+            terminateSink(-1)
             if (gate.close()) job?.cancel()
         }
 
         fun detach() {
             writes.close()
-            sink?.onClosed(-1)
+            terminateSink(-1)
+        }
+
+        private fun terminateSink(exitCode: Int) {
+            val active = synchronized(sinkLock) {
+                if (closedCode == null) closedCode = exitCode
+                sink.also { sink = null }
+            }
+            active?.onClosed(exitCode)
         }
 
         private fun closeRemote() {
@@ -544,7 +567,7 @@ class TerminalController(
         fun closed(exitCode: Int) {
             writes.close()
             job?.cancel()
-            sink?.onClosed(exitCode)
+            terminateSink(exitCode)
             markExited(id)
         }
 

@@ -376,6 +376,98 @@ class LifecycleScopeDetectorTest {
     }
 
     @Test
+    fun rejectsArbitraryCoroutineContextCallAfterPlusWhileAllowingKnownNonJobElements() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                import kotlin.coroutines.CoroutineContext
+                import kotlin.coroutines.EmptyCoroutineContext
+                import kotlinx.coroutines.CoroutineExceptionHandler
+                import kotlinx.coroutines.CoroutineName
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.Dispatchers
+                import kotlinx.coroutines.SupervisorJob
+
+                fun extraContext(): CoroutineContext = SupervisorJob()
+
+                class ContextCalls(private val parent: CoroutineScope) {
+                    private val bad = CoroutineScope(parent.coroutineContext + extraContext())
+                    private val good = CoroutineScope(
+                        parent.coroutineContext +
+                            Dispatchers.IO +
+                            CoroutineName("worker") +
+                            CoroutineExceptionHandler { _, _ -> } +
+                            EmptyCoroutineContext,
+                    )
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/ContextCalls.kt:14: Error: Detached CoroutineScope has no parent Job and no paired .cancel() in its owner, so coroutines launched on it can outlive the owner and leak resources. Bind it to a parent Job with SupervisorJob(parentScope.coroutineContext[Job]), call .cancel() when the owner closes, or pass an existing owner scope. [DetachedCoroutineScope]
+                private val bad = CoroutineScope(parent.coroutineContext + extraContext())
+                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsExternalHoldsReleasedViaLocalsLoopsAndCallsInsideRawLaunch() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.machines
+
+                import dev.parthd.android.Hold
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.launch
+
+                class Pick(val hold: Hold)
+
+                class LoopLeaks(private val scope: CoroutineScope) {
+                    fun bad(items: List<Pick>, holds: List<Hold>, external: Hold) {
+                        scope.launch {
+                            for (pick in items) {
+                                pick.hold.use {}
+                            }
+                            for (hold in holds) {
+                                hold.close()
+                            }
+                            holds.forEach { it.close() }
+                            val alias = external
+                            alias.close()
+                            holds.first().close()
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/machines/Pick.kt:13: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                            pick.hold.use {}
+                            ~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/machines/Pick.kt:16: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                            hold.close()
+                            ~~~~~~~~~~~~
+            src/dev/parthd/android/machines/Pick.kt:18: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        holds.forEach { it.close() }
+                                        ~~~~~~~~~~
+            src/dev/parthd/android/machines/Pick.kt:20: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        alias.close()
+                        ~~~~~~~~~~~~~
+            src/dev/parthd/android/machines/Pick.kt:21: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        holds.first().close()
+                        ~~~~~~~~~~~~~~~~~~~~~
+            5 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun allowsLaunchHeldAndUse() {
         check(
             kotlin(
@@ -405,8 +497,21 @@ class LifecycleScopeDetectorTest {
 
                     fun makeAll(keys: List<String>): List<Hold> = keys.map { Hold.once {} }
 
-                    fun consumeInsideLaunch(items: List<Pick>) {
+                    fun localHoldInsideRawLaunch(clear: () -> Unit) {
                         scope.launch {
+                            Hold.once(clear).use {}
+                            val local = Hold.once(clear)
+                            try {
+                                // work
+                            } finally {
+                                local.close()
+                            }
+                            Hold.NoOp.use {}
+                        }
+                    }
+
+                    fun consumeInsideLaunchHeld(items: List<Pick>) {
+                        scope.launchHeld(Hold.once { items.forEach { it.hold.close() } }) {
                             for (pick in items) {
                                 pick.hold.use {
                                     // work

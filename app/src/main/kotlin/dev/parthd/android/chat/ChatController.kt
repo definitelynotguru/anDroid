@@ -321,7 +321,7 @@ class ChatController internal constructor(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             specHandoffs.created.collect { (from, handoff) -> if (from == key) _handoffs.trySend(handoff) }
         }
-        scope.launch(attachContext) {
+        scope.launchHeld(Hold.once { picks.cancel() }, attachContext) {
             for (pick in picks) {
                 pick.hold.use {
                     try {

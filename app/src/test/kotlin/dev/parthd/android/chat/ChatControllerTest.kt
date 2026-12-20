@@ -757,7 +757,7 @@ class ChatControllerTest {
                 assertFalse(chat.forking.value)
                 chat.fork("[Fork] Retry")
                 assertEquals(Forked("s-fork", "[Fork] Retry"), withTimeout(5_000) { chat.forks.first() })
-                assertFalse(chat.forking.value)
+                assertFalse(chat.forking.await { !it })
             },
         )
     }

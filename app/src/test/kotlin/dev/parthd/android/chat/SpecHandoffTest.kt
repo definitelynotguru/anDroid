@@ -177,6 +177,31 @@ class SpecHandoffTest {
     }
 
     @Test
+    fun aRefusedHandoffKeepsItsChatOpenWithItsFirstMessageInTheComposer() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker)
+        val handoffId = handoffAsked(daemon, chats)
+
+        daemon.notify(created("s-new", handoffId))
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        delay(300)
+
+        val loadsBeforeOpen = daemon.calls.count {
+            it.first == "daemon.load_session" && it.second["sessionId"]?.jsonPrimitive?.content == "s-new"
+        }
+        assertEquals(1, loadsBeforeOpen)
+
+        val opened = chats.open("box", "s-new")
+        assertEquals(ChatStatus.Ready, opened.status.value)
+        assertEquals("Implement the approved spec", withTimeout(5_000) { opened.restoredDrafts.first { it.isNotEmpty() }.first().text })
+        delay(300)
+        val loadsAfterOpen = daemon.calls.count {
+            it.first == "daemon.load_session" && it.second["sessionId"]?.jsonPrimitive?.content == "s-new"
+        }
+        assertEquals(1, loadsAfterOpen)
+    }
+
+    @Test
     fun aNewSessionThatFailsToLoadKeepsTheFirstMessageInItsComposer() = runBlocking {
         val daemon = ScriptedDaemon("[]", failLoads = 1)
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)

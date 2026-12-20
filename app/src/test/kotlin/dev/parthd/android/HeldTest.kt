@@ -105,6 +105,28 @@ class HeldTest {
     }
 
     @Test
+    fun launchHeldReleasesWhenStartThrows() {
+        val failing = object : CoroutineDispatcher() {
+            override fun isDispatchNeeded(context: CoroutineContext): Boolean {
+                throw IllegalStateException("dispatcher unavailable")
+            }
+
+            override fun dispatch(context: CoroutineContext, block: Runnable) = Unit
+        }
+        val scope = CoroutineScope(SupervisorJob() + failing)
+        val released = AtomicInteger()
+        try {
+            val result = runCatching {
+                scope.launchHeld(Hold.once { released.incrementAndGet() }) {}
+            }
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertEquals(1, released.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun createCloseGateClosesImmediatelyWhileWaitingWithoutRemoteClose() {
         val closes = AtomicInteger()
         val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
