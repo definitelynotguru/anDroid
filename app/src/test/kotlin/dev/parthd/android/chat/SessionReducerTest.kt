@@ -10,6 +10,7 @@ import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -279,6 +280,32 @@ class SessionReducerTest {
             listOf(AssistantText("a1/0", "a1", "Hello", streaming = false), Thinking("a1/1", "a1", "Hmm", streaming = false)),
             streamed.items,
         )
+    }
+
+    @Test
+    fun retractingAnAssistantMessagePrunesItsPendingToolOutcomes() {
+        val assistant = """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""
+        val retracted = listOf(
+            createMessage(assistant),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("out")),
+            SessionEvent.AssistantMessageRetracted("s", "a1"),
+        ).fold(SessionState(), ::reduce)
+
+        assertEquals(emptyList<TranscriptItem>(), retracted.items)
+        assertEquals(emptyMap<String, ToolOutcome>(), retracted.toolOutcomes)
+
+        val redelivered = reduce(retracted, createMessage(assistant))
+        val run = redelivered.items.single() as ToolRun
+        assertEquals(ToolStatus.Pending, run.status)
+        assertNull(run.result)
+
+        val result = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"out"}]}"""
+        val retractedConfirmed = listOf(
+            createMessage(assistant),
+            createMessage(result),
+            SessionEvent.AssistantMessageRetracted("s", "a1"),
+        ).fold(SessionState(), ::reduce)
+        assertEquals(emptySet<Pair<String, String>>(), retractedConfirmed.retiredToolResults)
     }
 
     @Test
