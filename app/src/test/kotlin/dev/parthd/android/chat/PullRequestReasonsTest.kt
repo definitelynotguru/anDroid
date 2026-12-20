@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -119,5 +120,26 @@ class PullRequestReasonsTest {
         delay(300)
         assertEquals(emptyList<String>(), daemon.lookups())
         chat.close()
+    }
+
+    @Test
+    fun blankRemoteUrlMatchesTheDiffWhileBlankBranchDoesNot() = runBlocking {
+        val blankRemote =
+            """{"statuses":[{"subject":{"kind":"branch","sessionId":"$SESSION"},"branch":"feature","status":{"state":"open","url":"https://github.com/owner/repo/pull/8"},""" +
+                """"resolvedAt":1,"staleAfterMs":300000,"provider":"github","remoteUrl":"   "}]}"""
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to blankRemote))
+        val chat = ready(daemon, "null")
+        chat.changes.state.await { it.diff?.pullRequestStatus?.state == "open" }
+        chat.close()
+
+        val blankBranch =
+            """{"statuses":[{"subject":{"kind":"branch","sessionId":"$SESSION"},"branch":"   ","status":{"state":"open","url":"https://github.com/owner/repo/pull/8"},""" +
+                """"resolvedAt":1,"staleAfterMs":300000,"provider":"github","remoteUrl":"git@github.com:owner/repo.git"}]}"""
+        val daemon2 = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to blankBranch))
+        val chat2 = ready(daemon2, "null")
+        withTimeout(5_000) { while (daemon2.lookups().isEmpty()) delay(10) }
+        delay(200)
+        assertNull(chat2.changes.state.value.diff?.pullRequestStatus)
+        chat2.close()
     }
 }

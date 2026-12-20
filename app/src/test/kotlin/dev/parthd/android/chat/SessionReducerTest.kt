@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -278,5 +279,18 @@ class SessionReducerTest {
             listOf(AssistantText("a1/0", "a1", "Hello", streaming = false), Thinking("a1/1", "a1", "Hmm", streaming = false)),
             streamed.items,
         )
+    }
+
+    @Test
+    fun aBlankWireTitleUpdateClearsTheSessionTitle() {
+        val fromNull = reduce(SessionState(title = "Old"), SessionEvent.TitleUpdated("s1", title = null))
+        assertNull(fromNull.title)
+
+        val wire = FrameCodec.json.decodeFromString(
+            SessionEvent.TitleUpdated.serializer(),
+            """{"sessionId":"s1","title":"   "}""",
+        )
+        assertNull(wire.title)
+        assertNull(reduce(SessionState(title = "Old"), wire).title)
     }
 }
