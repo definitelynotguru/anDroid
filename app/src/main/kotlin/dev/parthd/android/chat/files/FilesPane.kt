@@ -158,7 +158,25 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
                     FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
                 }
                 Loadable.Loading -> Spinner(Modifier.align(Alignment.Center))
-                is Loadable.Content -> TreeContent(listing.data, state.expanded, state.showHidden, marks, controller)
+                is Loadable.Content -> Column(Modifier.fillMaxSize()) {
+                    if (listing.refreshError != null) {
+                        Row(
+                            Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicText(
+                                stringResource(R.string.files_list_failed),
+                                Modifier.weight(1f),
+                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                            )
+                            FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        TreeContent(listing.data, state.expanded, state.showHidden, marks, controller)
+                    }
+                }
             }
         }
     }

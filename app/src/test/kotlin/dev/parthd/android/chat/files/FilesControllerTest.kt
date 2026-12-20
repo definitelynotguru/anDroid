@@ -130,6 +130,58 @@ class FilesControllerTest {
     }
 
     @Test
+    fun failedTreeRefreshPreservesCachedListingAndRetryKeepsItVisibleWhileReloading() {
+        daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt","b.kt"]}""")
+        val files = files()
+        files.show(true)
+        runUntil("initial listing") { files.state.value.listing.dataOrNull?.tree?.files == setOf("a.kt", "b.kt") }
+
+        daemon.failing = setOf("daemon.list_files")
+        files.show(false)
+        scheduler.runCurrent()
+        files.show(true)
+        runUntil("refresh error while preserving cached listing") {
+            val listing = files.state.value.listing
+            daemon.calls.count { it.first == "daemon.list_files" } >= 2 &&
+                ((listing is Loadable.Content && !listing.refreshing && listing.refreshError != null) || listing is Loadable.Failed)
+        }
+        val afterFail = files.state.value.listing
+        assertTrue("Expected cached Loadable.Content with refreshError, got $afterFail", afterFail is Loadable.Content)
+        val failedContent = afterFail as Loadable.Content
+        assertEquals(setOf("a.kt", "b.kt"), failedContent.data.tree.files)
+        assertFalse(failedContent.refreshing)
+        assertNotNull(failedContent.refreshError)
+
+        val retryGate = CountDownLatch(1)
+        val retryAsked = CountDownLatch(1)
+        daemon.failing = emptySet()
+        daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt","c.kt"]}""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.list_files") {
+                retryAsked.countDown()
+                retryGate
+            } else {
+                null
+            }
+        }
+        files.retry()
+        runUntil("retry call to start") { retryAsked.count == 0L }
+        val duringRetry = files.state.value.listing
+        assertTrue("Expected cached Loadable.Content while retrying, got $duringRetry", duringRetry is Loadable.Content)
+        val retryingContent = duringRetry as Loadable.Content
+        assertEquals(setOf("a.kt", "b.kt"), retryingContent.data.tree.files)
+        assertTrue(retryingContent.refreshing)
+        assertNull(retryingContent.refreshError)
+
+        retryGate.countDown()
+        runUntil("recovered listing") {
+            val listing = files.state.value.listing
+            listing is Loadable.Content && !listing.refreshing && listing.data.tree.files == setOf("a.kt", "c.kt")
+        }
+        assertNull((files.state.value.listing as Loadable.Content).refreshError)
+    }
+
+    @Test
     fun openDuringSpillRestoreDropsLateSpillResult() {
         daemon.answers = mapOf(
             "daemon.get_workspace_file_content" to """{"path":"b.kt","content":"val b = 2\n","byteLength":10,"isBinary":false,"fingerprint":"fp-b"}""",

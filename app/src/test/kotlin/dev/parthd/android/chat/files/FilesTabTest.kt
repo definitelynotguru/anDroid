@@ -245,6 +245,24 @@ class FilesTabTest {
     }
 
     @Test
+    fun aFailedRefreshKeepsCachedTreeVisibleWithRetryBannerAndRecovers() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.list_files")
+        compose.closePanel()
+        compose.showPanel("Files")
+        awaitText("Could not load workspace files.")
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+
+        daemon.failing = emptySet()
+        listing = """{"files":["README.md","updated.md"],"totalFiles":2,"truncated":false}"""
+        compose.onNodeWithText("Retry").performClick()
+        awaitText("updated.md")
+        assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun aFailedSearchOffersRetryThatSearchesAgain() {
         val daemon = openFiles()
         awaitText("README.md")

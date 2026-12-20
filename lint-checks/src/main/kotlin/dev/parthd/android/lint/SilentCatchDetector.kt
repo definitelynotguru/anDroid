@@ -26,19 +26,28 @@ import org.jetbrains.uast.UContinueExpression
 import org.jetbrains.uast.UDeclarationsExpression
 import org.jetbrains.uast.UElement
 import org.jetbrains.uast.UExpression
+import org.jetbrains.uast.UExpressionList
+import org.jetbrains.uast.UIfExpression
 import org.jetbrains.uast.ULambdaExpression
 import org.jetbrains.uast.ULiteralExpression
 import org.jetbrains.uast.ULocalVariable
 import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
 import org.jetbrains.uast.UParenthesizedExpression
+import org.jetbrains.uast.UPrefixExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReturnExpression
 import org.jetbrains.uast.USimpleNameReferenceExpression
+import org.jetbrains.uast.USwitchClauseExpression
+import org.jetbrains.uast.USwitchClauseExpressionWithBody
+import org.jetbrains.uast.USwitchExpression
 import org.jetbrains.uast.UThrowExpression
 import org.jetbrains.uast.UTryExpression
 import org.jetbrains.uast.UTypeReferenceExpression
+import org.jetbrains.uast.UYieldExpression
+import org.jetbrains.uast.UastBinaryExpressionWithTypeKind
 import org.jetbrains.uast.UastBinaryOperator
+import org.jetbrains.uast.UastPrefixOperator
 import org.jetbrains.uast.getParameterForArgument
 import org.jetbrains.uast.skipParenthesizedExprDown
 import org.jetbrains.uast.visitor.AbstractUastVisitor
@@ -58,7 +67,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             var cancellationRethrownEarlier = false
             for (clause in node.catchClauses) {
                 val caughtTypes = clause.typeReferences
-                if (caughtTypes.any(::isCancellationType) && containsThrow(clause.body)) {
+                if (caughtTypes.any(::isCancellationType) && alwaysThrows(clause.body)) {
                     cancellationRethrownEarlier = true
                 }
                 val broadType = caughtTypes.firstOrNull(::isBroadExceptionType) ?: continue
@@ -191,6 +200,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
     }
 
     private fun handlesCancellation(body: UExpression): Boolean {
+        if (swallowsCancellation(body)) return false
         val statements = blockStatements(body)
         if (statements.lastOrNull()?.skipParenthesizedExprDown() is UThrowExpression) return true
         var handled = false
@@ -204,9 +214,25 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 return false
             }
 
-            override fun visitBinaryExpressionWithType(node: UBinaryExpressionWithType): Boolean {
+            override fun visitIfExpression(node: UIfExpression): Boolean {
                 if (handled) return true
-                if (node.typeReference?.let(::isCancellationType) == true && containsThrow(body)) {
+                val polarity = cancellationCheckPolarity(node.condition)
+                if (polarity == true && node.thenExpression?.let(::alwaysThrows) == true) {
+                    handled = true
+                    return true
+                }
+                if (polarity == false && node.elseExpression?.let(::alwaysThrows) == true) {
+                    handled = true
+                    return true
+                }
+                return false
+            }
+
+            override fun visitSwitchClauseExpression(node: USwitchClauseExpression): Boolean {
+                if (handled) return true
+                val matchesCancel = node.caseValues.any { cancellationCheckPolarity(it) == true }
+                val clauseBody = (node as? USwitchClauseExpressionWithBody)?.body
+                if (matchesCancel && clauseBody != null && alwaysThrows(clauseBody)) {
                     handled = true
                     return true
                 }
@@ -214,6 +240,129 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             }
         })
         return handled
+    }
+
+    private fun swallowsCancellation(body: UExpression): Boolean {
+        var swallowed = false
+        body.accept(object : AbstractUastVisitor() {
+            override fun visitIfExpression(node: UIfExpression): Boolean {
+                if (swallowed) return true
+                when (cancellationCheckPolarity(node.condition)) {
+                    true -> {
+                        val thenExpr = node.thenExpression
+                        if (thenExpr == null || !alwaysThrows(thenExpr)) {
+                            swallowed = true
+                            return true
+                        }
+                    }
+                    false -> {
+                        val elseExpr = node.elseExpression
+                        if (elseExpr != null && !alwaysThrows(elseExpr)) {
+                            swallowed = true
+                            return true
+                        }
+                    }
+                    null -> Unit
+                }
+                return false
+            }
+
+            override fun visitSwitchClauseExpression(node: USwitchClauseExpression): Boolean {
+                if (swallowed) return true
+                val matchesCancel = node.caseValues.any { cancellationCheckPolarity(it) == true }
+                if (matchesCancel) {
+                    val clauseBody = (node as? USwitchClauseExpressionWithBody)?.body
+                    if (clauseBody == null || !alwaysThrows(clauseBody)) {
+                        swallowed = true
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+        return swallowed
+    }
+
+    private fun cancellationCheckPolarity(expr: UExpression): Boolean? = when (val unwrapped = expr.skipParenthesizedExprDown()) {
+        is UBinaryExpressionWithType -> {
+            if (unwrapped.typeReference?.let(::isCancellationType) != true) {
+                null
+            } else {
+                when {
+                    unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> true
+                    unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> false
+                    else -> null
+                }
+            }
+        }
+        is UTypeReferenceExpression -> if (isCancellationType(unwrapped)) true else null
+        is UPrefixExpression -> {
+            if (unwrapped.operator == UastPrefixOperator.LOGICAL_NOT) {
+                cancellationCheckPolarity(unwrapped.operand)?.let { !it }
+            } else {
+                null
+            }
+        }
+        is UBinaryExpression -> {
+            if (unwrapped.operator == UastBinaryOperator.LOGICAL_AND || unwrapped.operator == UastBinaryOperator.LOGICAL_OR) {
+                cancellationCheckPolarity(unwrapped.leftOperand) ?: cancellationCheckPolarity(unwrapped.rightOperand)
+            } else {
+                null
+            }
+        }
+        else -> null
+    }
+
+    private fun alwaysThrows(expr: UExpression): Boolean = when (val unwrapped = expr.skipParenthesizedExprDown()) {
+        is UThrowExpression -> true
+        is UYieldExpression -> unwrapped.expression?.let(::alwaysThrows) == true
+        is UReturnExpression -> unwrapped.returnExpression?.let(::alwaysThrows) == true
+        is UBlockExpression -> unwrapped.expressions.any(::alwaysThrows)
+        is UExpressionList -> unwrapped.expressions.any(::alwaysThrows)
+        is UIfExpression -> {
+            val thenExpr = unwrapped.thenExpression
+            val elseExpr = unwrapped.elseExpression
+            thenExpr != null && elseExpr != null && alwaysThrows(thenExpr) && alwaysThrows(elseExpr)
+        }
+        else -> false
+    }
+
+    private fun isCancellationRethrowGuard(stmt: UExpression): Boolean {
+        val unwrapped = stmt.skipParenthesizedExprDown()
+        if (unwrapped is UIfExpression) {
+            return unwrapped.elseExpression == null &&
+                cancellationCheckPolarity(unwrapped.condition) == true &&
+                unwrapped.thenExpression?.let(::alwaysThrows) == true
+        }
+        if (unwrapped is USwitchExpression) {
+            val clauses = unwrapped.body.expressions.filterIsInstance<USwitchClauseExpressionWithBody>()
+            return clauses.isNotEmpty() && clauses.all { clause ->
+                clause.caseValues.isNotEmpty() &&
+                    clause.caseValues.all { cancellationCheckPolarity(it) == true } &&
+                    alwaysThrows(clause.body)
+            }
+        }
+        return false
+    }
+
+    private fun nonCancellationStatements(body: UExpression): List<UExpression> {
+        val statements = blockStatements(body)
+        if (statements.size == 1) {
+            val single = statements.single().skipParenthesizedExprDown()
+            val ifExpr = when (single) {
+                is UIfExpression -> single
+                is UReturnExpression -> single.returnExpression?.skipParenthesizedExprDown() as? UIfExpression
+                else -> null
+            }
+            if (ifExpr != null &&
+                cancellationCheckPolarity(ifExpr.condition) == true &&
+                ifExpr.thenExpression?.let(::alwaysThrows) == true &&
+                ifExpr.elseExpression != null
+            ) {
+                return nonCancellationStatements(ifExpr.elseExpression!!)
+            }
+        }
+        return statements.filterNot(::isCancellationRethrowGuard)
     }
 
     private fun containsThrow(expr: UExpression): Boolean {
@@ -228,8 +377,8 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
     }
 
     private fun isSilentBroadCatch(body: UExpression, inSuspend: Boolean): Boolean {
-        if (containsThrow(body)) return false
-        val statements = blockStatements(body)
+        val statements = nonCancellationStatements(body)
+        if (statements.any(::containsThrow)) return false
         if (statements.isEmpty()) return true
 
         val last = statements.last().skipParenthesizedExprDown()

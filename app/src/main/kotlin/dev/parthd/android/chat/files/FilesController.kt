@@ -217,7 +217,7 @@ class FilesController(
 
     private fun <T> Loadable<T>.withConnectivity(offline: Boolean): Loadable<T> = when {
         !offline -> this
-        this is Loadable.Content -> Loadable.Offline(cached = data)
+        this is Loadable.Content && refreshError == null -> Loadable.Offline(cached = data)
         this is Loadable.Offline -> this
         else -> Loadable.Offline()
     }
@@ -264,7 +264,10 @@ class FilesController(
         if (search.value.results is Loadable.Failed) {
             search.begin { it.copy(results = Loadable.Loading) }
         }
-        if (tree.value.listing is Loadable.Failed) loadTree()
+        val listing = tree.value.listing
+        if (listing is Loadable.Failed || (listing is Loadable.Content && listing.refreshError != null)) {
+            loadTree()
+        }
     }
 
     private fun loadTree() {
@@ -274,8 +277,9 @@ class FilesController(
             onStart = {
                 replacedOnStart = it.folders
                 val next = when (val cur = it.listing) {
-                    is Loadable.Content -> cur.copy(refreshing = true)
-                    else -> Loadable.Loading
+                    is Loadable.Content -> cur.copy(refreshing = true, refreshError = null)
+                    is Loadable.Offline -> cur.cached?.let { cached -> Loadable.Content(cached, refreshing = true) } ?: Loadable.Loading
+                    Loadable.Loading, is Loadable.Failed -> Loadable.Loading
                 }
                 TreeSlice(listing = next, folders = null)
             },
@@ -305,7 +309,15 @@ class FilesController(
                 }
                 is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient -> {
                     recordOutcome("list_files failed", outcome)
-                    ticket.commit { TreeSlice(listing = Loadable.Failed(null), folders = null) }
+                    val message = outcome.describeFailure()
+                    ticket.commit { slice ->
+                        val next = when (val cur = slice.listing) {
+                            is Loadable.Content -> cur.copy(refreshing = false, refreshError = message)
+                            is Loadable.Offline -> cur.cached?.let { Loadable.Content(it, refreshing = false, refreshError = message) } ?: Loadable.Failed(message)
+                            Loadable.Loading, is Loadable.Failed -> Loadable.Failed(message)
+                        }
+                        TreeSlice(listing = next, folders = null)
+                    }
                 }
             }
         }

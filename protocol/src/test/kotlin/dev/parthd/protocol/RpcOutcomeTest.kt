@@ -26,6 +26,21 @@ class RpcOutcomeTest {
         val dirMissing = classifyDaemonFailure(dirErr)
         assertEquals(RpcOutcome.NotFound("Directory not found: /tmp/gone", NotFoundKind.Directory, dirErr), dirMissing)
         assertSame(dirErr, dirMissing.causeOrNull())
+
+        val exactDirErr = DaemonError(DaemonError.INVALID_PARAMS, "Directory not found")
+        assertEquals(RpcOutcome.NotFound("Directory not found", NotFoundKind.Directory, exactDirErr), classifyDaemonFailure(exactDirErr))
+
+        val parenDirErr = DaemonError(DaemonError.INVALID_PARAMS, "Directory not found (/tmp/gone)")
+        assertEquals(RpcOutcome.NotFound("Directory not found (/tmp/gone)", NotFoundKind.Directory, parenDirErr), classifyDaemonFailure(parenDirErr))
+    }
+
+    @Test
+    fun classifiesPermissionDeniedContainingDirectoryNotFoundAsRefused() {
+        val permErr = DaemonError(DaemonError.INVALID_PARAMS, "Permission denied: /repo/Directory not found")
+        assertEquals(
+            RpcOutcome.Refused(DaemonError.INVALID_PARAMS, "Permission denied: /repo/Directory not found", permErr),
+            classifyDaemonFailure(permErr),
+        )
     }
 
     @Test
@@ -98,6 +113,24 @@ class RpcOutcomeTest {
         }
         assertTrue("Expected Transient for TimeoutCancellationException, got $outcome", outcome is RpcOutcome.Transient)
         assertTrue((outcome as RpcOutcome.Transient).cause is TimeoutCancellationException)
+    }
+
+    @Test
+    fun propagatesOuterWithTimeoutCancellationInsteadOfReturningTransient() {
+        var ranAfter = false
+        try {
+            runBlocking {
+                withTimeout(20) {
+                    runRpcOutcome {
+                        kotlinx.coroutines.delay(5_000)
+                    }
+                    ranAfter = true
+                }
+            }
+            fail("Expected outer withTimeout TimeoutCancellationException to propagate")
+        } catch (_: TimeoutCancellationException) {
+            assertEquals(false, ranAfter)
+        }
     }
 
     @Test

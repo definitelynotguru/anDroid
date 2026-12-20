@@ -5,6 +5,8 @@ import java.util.UUID
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Discriminated outcome of a daemon RPC or Factory REST call. */
 enum class NotFoundKind { Entity, Directory }
@@ -34,7 +36,7 @@ fun classifyDaemonFailure(t: Throwable): RpcOutcome<Nothing> {
     return when (t) {
         is DaemonError -> when {
             t.code == DaemonError.ENTITY_NOT_FOUND -> RpcOutcome.NotFound(t.message, NotFoundKind.Entity, t)
-            t.code == DaemonError.INVALID_PARAMS && t.message.contains(DaemonError.DIRECTORY_NOT_FOUND, ignoreCase = true) ->
+            t.code == DaemonError.INVALID_PARAMS && isDirectoryNotFoundMessage(t.message) ->
                 RpcOutcome.NotFound(t.message, NotFoundKind.Directory, t)
             t.code == DaemonError.AUTHENTICATION_ERROR -> RpcOutcome.AuthRejected(t.message, t)
             else -> RpcOutcome.Refused(t.code, t.message, t)
@@ -74,8 +76,18 @@ fun RpcOutcome<*>.describeFailure(): String = when (this) {
     }
 }
 
+private fun isDirectoryNotFoundMessage(message: String): Boolean {
+    val trimmed = message.trim()
+    return trimmed.equals(DaemonError.DIRECTORY_NOT_FOUND, ignoreCase = true) ||
+        trimmed.startsWith("${DaemonError.DIRECTORY_NOT_FOUND}:", ignoreCase = true) ||
+        trimmed.startsWith("${DaemonError.DIRECTORY_NOT_FOUND} (", ignoreCase = true)
+}
+
 suspend fun <T> runRpcOutcome(block: suspend () -> T): RpcOutcome<T> = try {
     RpcOutcome.Ok(block())
+} catch (e: TimeoutCancellationException) {
+    currentCoroutineContext().ensureActive()
+    classifyDaemonFailure(e)
 } catch (e: Exception) {
     classifyDaemonFailure(e)
 }
