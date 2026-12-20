@@ -16,6 +16,7 @@ import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.WireCursor
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -358,7 +359,7 @@ class SessionsRepository(
             "$what failed",
             machine = nameOf(id),
             data = buildJsonObject { put("message", outcome.describeFailure()) },
-            error = (outcome as? RpcOutcome.Transient)?.cause,
+            error = outcome.causeOrNull(),
         )
     }
 

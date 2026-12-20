@@ -7,6 +7,7 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.RpcOutcome
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -226,7 +227,7 @@ open class CloudFeed<T>(
                     Category.Sessions,
                     "$what failed",
                     data = buildJsonObject { put("message", answer.describeFailure()) },
-                    error = (answer as? RpcOutcome.Transient)?.cause,
+                    error = answer.causeOrNull(),
                 )
             }
             val kept = ticket.commit { current ->

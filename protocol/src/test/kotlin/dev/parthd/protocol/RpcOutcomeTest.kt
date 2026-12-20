@@ -17,32 +17,37 @@ class RpcOutcomeTest {
 
     @Test
     fun classifiesDaemonEntityNotFoundAndDirectoryNotFoundWithDistinctKinds() {
-        val sessionMissing = classifyDaemonFailure(DaemonError(DaemonError.ENTITY_NOT_FOUND, "session missing"))
-        assertEquals(RpcOutcome.NotFound("session missing", NotFoundKind.Entity), sessionMissing)
+        val sessionErr = DaemonError(DaemonError.ENTITY_NOT_FOUND, "session missing")
+        val sessionMissing = classifyDaemonFailure(sessionErr)
+        assertEquals(RpcOutcome.NotFound("session missing", NotFoundKind.Entity, sessionErr), sessionMissing)
+        assertSame(sessionErr, sessionMissing.causeOrNull())
 
-        val dirMissing = classifyDaemonFailure(DaemonError(DaemonError.INVALID_PARAMS, "Directory not found: /tmp/gone"))
-        assertEquals(RpcOutcome.NotFound("Directory not found: /tmp/gone", NotFoundKind.Directory), dirMissing)
+        val dirErr = DaemonError(DaemonError.INVALID_PARAMS, "Directory not found: /tmp/gone")
+        val dirMissing = classifyDaemonFailure(dirErr)
+        assertEquals(RpcOutcome.NotFound("Directory not found: /tmp/gone", NotFoundKind.Directory, dirErr), dirMissing)
+        assertSame(dirErr, dirMissing.causeOrNull())
     }
 
     @Test
     fun separatesValidationRefusalAndInternalErrorFromNotFound() {
-        val validationError = classifyDaemonFailure(DaemonError(DaemonError.INVALID_PARAMS, "Not a git repository"))
-        assertEquals(RpcOutcome.Refused(DaemonError.INVALID_PARAMS, "Not a git repository"), validationError)
+        val validationErr = DaemonError(DaemonError.INVALID_PARAMS, "Not a git repository")
+        assertEquals(RpcOutcome.Refused(DaemonError.INVALID_PARAMS, "Not a git repository", validationErr), classifyDaemonFailure(validationErr))
 
-        val internalError = classifyDaemonFailure(DaemonError(DaemonError.INTERNAL_ERROR, "sqlite busy"))
-        assertEquals(RpcOutcome.Refused(DaemonError.INTERNAL_ERROR, "sqlite busy"), internalError)
+        val internalErr = DaemonError(DaemonError.INTERNAL_ERROR, "sqlite busy")
+        assertEquals(RpcOutcome.Refused(DaemonError.INTERNAL_ERROR, "sqlite busy", internalErr), classifyDaemonFailure(internalErr))
 
-        val methodMissing = classifyDaemonFailure(DaemonError(DaemonError.METHOD_NOT_FOUND, "unknown method"))
-        assertEquals(RpcOutcome.Refused(DaemonError.METHOD_NOT_FOUND, "unknown method"), methodMissing)
+        val methodErr = DaemonError(DaemonError.METHOD_NOT_FOUND, "unknown method")
+        assertEquals(RpcOutcome.Refused(DaemonError.METHOD_NOT_FOUND, "unknown method", methodErr), classifyDaemonFailure(methodErr))
 
-        val conflict = classifyDaemonFailure(DaemonError(DaemonError.CONFLICT, "stale base"))
-        assertEquals(RpcOutcome.Refused(DaemonError.CONFLICT, "stale base"), conflict)
+        val conflictErr = DaemonError(DaemonError.CONFLICT, "stale base")
+        assertEquals(RpcOutcome.Refused(DaemonError.CONFLICT, "stale base", conflictErr), classifyDaemonFailure(conflictErr))
     }
 
     @Test
     fun classifiesAuthRejectionSeparately() {
-        val daemonAuth = classifyDaemonFailure(DaemonError(DaemonError.AUTHENTICATION_ERROR, "token expired"))
-        assertEquals(RpcOutcome.AuthRejected("token expired"), daemonAuth)
+        val authErr = DaemonError(DaemonError.AUTHENTICATION_ERROR, "token expired")
+        val daemonAuth = classifyDaemonFailure(authErr)
+        assertEquals(RpcOutcome.AuthRejected("token expired", authErr), daemonAuth)
 
         val rest401 = classifyDaemonFailure(FactoryRestException(401, "unauthorized"))
         assertTrue(rest401 is RpcOutcome.AuthRejected)
@@ -72,7 +77,7 @@ class RpcOutcomeTest {
         assertSame(io, (classifyDaemonFailure(io) as RpcOutcome.Transient).cause)
 
         val badJson = SerializationException("unexpected token")
-        assertEquals(RpcOutcome.Refused(code = null, detail = "unexpected token"), classifyDaemonFailure(badJson))
+        assertEquals(RpcOutcome.Refused(code = null, detail = "unexpected token", cause = badJson), classifyDaemonFailure(badJson))
     }
 
     @Test
@@ -101,6 +106,7 @@ class RpcOutcomeTest {
         assertEquals("Authentication rejected.", RpcOutcome.AuthRejected("").describeFailure())
         assertEquals("Request refused (-32602).", RpcOutcome.Refused(code = -32602, detail = " ").describeFailure())
         assertEquals("Request refused.", RpcOutcome.Refused(code = null, detail = null).describeFailure())
+        assertEquals("IllegalStateException", classifyDaemonFailure(IllegalStateException()).describeFailure())
         assertEquals("nothing to commit", RpcOutcome.Refused(code = -32000, detail = "nothing to commit").describeFailure())
         assertEquals(
             "The connection was lost. Check your connection and try again.",

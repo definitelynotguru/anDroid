@@ -8,6 +8,7 @@ import dev.parthd.android.LatestQuery
 import dev.parthd.android.Loadable
 import dev.parthd.android.dataOrNull
 import dev.parthd.android.chat.SessionExit
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -696,7 +697,7 @@ class FilesController(
             Category.Sessions,
             message,
             data = buildJsonObject { put("message", outcome.describeFailure()) },
-            error = (outcome as? RpcOutcome.Transient)?.cause,
+            error = outcome.causeOrNull(),
         )
 
     private fun TextFieldState.replaceWith(text: String) = edit {

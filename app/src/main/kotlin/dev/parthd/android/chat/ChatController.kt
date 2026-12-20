@@ -51,6 +51,7 @@ import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.NotFoundKind
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import dev.parthd.protocol.SearchFilesParams
@@ -1634,7 +1635,7 @@ private fun recordOutcomeFailure(what: String, debug: DebugLog, outcome: RpcOutc
         Category.Sessions,
         "$what failed",
         data = buildJsonObject { put("message", outcome.describeFailure()) },
-        error = (outcome as? RpcOutcome.Transient)?.cause,
+        error = outcome.causeOrNull(),
     )
 }
 

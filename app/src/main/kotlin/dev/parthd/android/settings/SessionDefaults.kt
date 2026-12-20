@@ -2,6 +2,7 @@ package dev.parthd.android.settings
 
 import dev.parthd.android.Fenced
 import dev.parthd.android.MachineId
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -334,7 +335,7 @@ class SessionDefaultsEditor(
             Category.Sessions,
             "$what failed",
             data = buildJsonObject { put("message", message) },
-            error = (outcome as? RpcOutcome.Transient)?.cause,
+            error = outcome.causeOrNull(),
         )
     }
 }

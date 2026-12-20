@@ -4,6 +4,7 @@ import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import dev.parthd.android.CreateCloseGate
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -335,7 +336,7 @@ class TerminalController(
             Category.Sessions,
             "$what failed",
             data = buildJsonObject { put("message", outcome.describeFailure()) },
-            error = (outcome as? RpcOutcome.Transient)?.cause,
+            error = outcome.causeOrNull(),
         )
     }
 

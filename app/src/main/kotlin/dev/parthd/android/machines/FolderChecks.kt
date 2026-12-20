@@ -13,6 +13,7 @@ import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.WorkingDirectoryParams
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,7 +95,7 @@ internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: De
                 Category.Sessions,
                 "validate_working_directory failed",
                 data = buildJsonObject { put("message", outcome.describeFailure()) },
-                error = (outcome as? RpcOutcome.Transient)?.cause,
+                error = outcome.causeOrNull(),
             )
             null
         }

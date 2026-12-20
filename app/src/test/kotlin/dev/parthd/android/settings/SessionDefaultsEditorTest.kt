@@ -94,6 +94,27 @@ class SessionDefaultsEditorTest {
     }
 
     @Test
+    fun aFailedRereadAfterUpdateKeepsPreviousSettingsAndReportsRefusal() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf(MachineId("a") to daemons.connect(daemon)))
+        val editor = SessionDefaultsEditor(scope, connections)
+        editor.load(MachineId("a"))
+        val loaded = editor.state.await { it[MachineId("a")] is MachineDefaults.Loaded }[MachineId("a")] as MachineDefaults.Loaded
+
+        daemon.answers = mapOf("daemon.update_session_defaults" to """{"success":true}""")
+        daemon.errors = mapOf("daemon.get_default_settings" to """{"code":-32000,"message":"reread failed"}""")
+        editor.write(loaded.source, DefaultsWrite(DefaultField.Autonomy, "low"))
+
+        val after = editor.state.await {
+            val cur = it[MachineId("a")] as? MachineDefaults.Loaded
+            cur != null && cur.saving == null && cur.refused != null
+        }[MachineId("a")] as MachineDefaults.Loaded
+        assertEquals("high", after.settings.autonomyLevel)
+        assertNull(after.saving)
+        assertEquals(Refusal.Refused(DefaultField.Autonomy, "reread failed"), after.refused)
+    }
+
+    @Test
     fun aRefreshAfterSignOutOverAConnectionStillReadySendsNothingAndKeepsNothing() = runBlocking {
         val old = ScriptedDaemon("[]")
         // The old account's connection stays Ready after sign-out, testing closed SessionDefaultsEditor isolation directly.

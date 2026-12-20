@@ -19,6 +19,7 @@ import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.SessionTag
 import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -123,7 +124,7 @@ class MissionCreator(
                             Category.Sessions,
                             "inspect_mission_readiness failed",
                             data = buildJsonObject { put("message", outcome.describeFailure()) },
-                            error = (outcome as? RpcOutcome.Transient)?.cause,
+                            error = outcome.causeOrNull(),
                         )
                         null
                     }
@@ -148,7 +149,7 @@ class MissionCreator(
                     Category.Sessions,
                     "acknowledge_mission_readiness_warning failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
             }
             launch(connection, chosen)
@@ -191,7 +192,7 @@ class MissionCreator(
                     Category.Sessions,
                     "new mission failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 return NewMissionState.Failed(outcome.describeFailure())
             }
@@ -228,7 +229,7 @@ class MissionCreator(
                     Category.Sessions,
                     "new mission failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 return NewMissionState.Failed(outcome.describeFailure())
             }
@@ -251,7 +252,7 @@ class MissionCreator(
                     Category.Sessions,
                     "mission goal failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 NewMissionState.Failed("The mission was created but its goal was not sent. ${outcome.describeFailure()}", UnsentGoal(draft, sessionId))
             }

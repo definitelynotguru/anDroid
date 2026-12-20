@@ -3,6 +3,7 @@ package dev.parthd.android.chat.changes
 import dev.parthd.android.Fenced
 import dev.parthd.android.LatestQuery
 import dev.parthd.android.Loadable
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.parseUnifiedDiff
@@ -196,7 +197,7 @@ class ChangesController(
                         Category.Sessions,
                         "get_git_diff failed",
                         data = buildJsonObject { put("message", message) },
-                        error = (outcome as? RpcOutcome.Transient)?.cause,
+                        error = outcome.causeOrNull(),
                     )
                     ticket.commit { current ->
                         when (current) {
@@ -222,7 +223,7 @@ class ChangesController(
                     Category.Sessions,
                     "resolve_pull_request_statuses failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 synchronized(lock) {
                     if (ticket.isCurrent) {
@@ -268,7 +269,7 @@ class ChangesController(
                         Category.Sessions,
                         "git_commit failed",
                         data = buildJsonObject { put("message", reason) },
-                        error = (outcome as? RpcOutcome.Transient)?.cause,
+                        error = outcome.causeOrNull(),
                     )
                     committing.updateAndGet { it.copy(committing = false, commitError = reason) }
                     publish()

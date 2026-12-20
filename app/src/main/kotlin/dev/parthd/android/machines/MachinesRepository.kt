@@ -25,6 +25,7 @@ import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.ServerRequestHandlers
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CancellationException
@@ -373,7 +374,7 @@ class MachinesRepository(
                 "activity failed",
                 machine = machine.name,
                 data = buildJsonObject { put("message", outcome.describeFailure()) },
-                error = (outcome as? RpcOutcome.Transient)?.cause,
+                error = outcome.causeOrNull(),
             )
         }
     }

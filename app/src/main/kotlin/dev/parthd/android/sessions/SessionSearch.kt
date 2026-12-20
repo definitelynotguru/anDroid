@@ -18,6 +18,7 @@ import dev.parthd.protocol.SessionHost
 import dev.parthd.protocol.SessionSearchResult
 import dev.parthd.protocol.callOutcome
 import dev.parthd.protocol.codePointSafeStart
+import dev.parthd.protocol.causeOrNull
 import dev.parthd.protocol.describeFailure
 import dev.parthd.protocol.runRpcOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -436,7 +437,7 @@ class SessionSearch(
                     Category.Sessions,
                     "search_sessions failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 null
             }
@@ -458,7 +459,7 @@ class SessionSearch(
                     Category.Sessions,
                     "hosted search failed",
                     data = buildJsonObject { put("message", if (timedOut) "timed out" else outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 return Cloud.Failed
             }
@@ -491,7 +492,7 @@ class SessionSearch(
                     Category.Sessions,
                     "hosted lookup failed",
                     data = buildJsonObject { put("message", outcome.describeFailure()) },
-                    error = (outcome as? RpcOutcome.Transient)?.cause,
+                    error = outcome.causeOrNull(),
                 )
                 null
             }
