@@ -678,12 +678,12 @@ class ChatControllerTest {
         chat.close()
     }
 
-    @Test
-    fun aGitActionCancelledBeforeItStartsLeavesGitActionsRunnable() = runBlocking {
-        val daemon = ScriptedDaemon("[]")
-        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
-            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
-            "unstagedTotalAdditions":1,"pullRequestStatus":{"state":"none"}}}"""
+    private suspend fun withPreStartCancellation(
+        daemon: ScriptedDaemon,
+        prepare: suspend (ChatController) -> Unit = {},
+        trigger: (ChatController) -> Unit,
+        verify: suspend (ChatController) -> Unit,
+    ) {
         val queueNew = AtomicBoolean(false)
         val queued = ConcurrentLinkedQueue<Runnable>()
         val switchable = object : CoroutineDispatcher() {
@@ -695,29 +695,71 @@ class ChatControllerTest {
         try {
             val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connect(daemon))), credentials, broker, parentScope)
             chat.status.await { it == ChatStatus.Ready }
-            chat.changes.state.await { it.diff != null }
+            prepare(chat)
 
             val chatJob = parentScope.coroutineContext.job.children.single()
             val before = chatJob.children.toSet()
             queueNew.set(true)
-            assertTrue(chat.runGitAction(GitAction.Commit))
-            val launched = (chatJob.children.toSet() - before).single()
-            launched.cancel()
+            trigger(chat)
+            val launched = chatJob.children.toSet() - before
+            assertTrue(launched.isNotEmpty())
+            launched.forEach { it.cancel() }
             queueNew.set(false)
             while (true) {
                 val next = queued.poll() ?: break
                 next.run()
             }
 
-            assertTrue(chat.runGitAction(GitAction.Commit))
-            withTimeout(5_000) {
-                while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10)
-            }
+            verify(chat)
             chat.close()
         } finally {
             queueNew.set(false)
             parentScope.cancel()
         }
+    }
+
+    @Test
+    fun aGitActionCancelledBeforeItStartsLeavesGitActionsRunnable() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
+            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
+            "unstagedTotalAdditions":1,"pullRequestStatus":{"state":"none"}}}"""
+        withPreStartCancellation(
+            daemon = daemon,
+            prepare = { chat -> chat.changes.state.await { it.diff != null } },
+            trigger = { chat -> assertTrue(chat.runGitAction(GitAction.Commit)) },
+            verify = { chat ->
+                assertTrue(chat.runGitAction(GitAction.Commit))
+                withTimeout(5_000) {
+                    while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10)
+                }
+            },
+        )
+    }
+
+    @Test
+    fun aCompressCancelledBeforeItStartsReturnsCompactionToIdle() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+        withPreStartCancellation(
+            daemon = daemon,
+            trigger = { chat -> assertEquals(Submitted.Sent, chat.submit("/compress")) },
+            verify = { chat -> assertEquals(Compaction.Idle, chat.compaction.value) },
+        )
+    }
+
+    @Test
+    fun aForkCancelledBeforeItStartsClearsForking() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        withPreStartCancellation(
+            daemon = daemon,
+            trigger = { chat -> chat.fork("[Fork] First") },
+            verify = { chat ->
+                assertFalse(chat.forking.value)
+                chat.fork("[Fork] Retry")
+                assertEquals(Forked("s-fork", "[Fork] Retry"), withTimeout(5_000) { chat.forks.first() })
+                assertFalse(chat.forking.value)
+            },
+        )
     }
 
     private suspend fun gitReady(daemon: ScriptedDaemon, pullRequest: String = """{"state":"none"}""", remote: String = "git@github.com:owner/repo.git"): ChatController {
