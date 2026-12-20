@@ -290,6 +290,8 @@ class LifecycleScopeDetectorTest {
                             // work
                         }
                     }
+
+                    fun show(hide: () -> Unit): () -> Unit = Hold.once(hide)::close
                 }
                 """,
             ).indented(),

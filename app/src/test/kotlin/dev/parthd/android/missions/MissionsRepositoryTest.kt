@@ -599,13 +599,14 @@ class MissionsRepositoryTest {
                 else -> "{}"
             }
         }
-        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
 
         val hide = repo.show()
         hide()
         hide()
 
+        connections.value = mapOf(MachineId("box") to connect(daemon))
         val hideAgain = repo.show()
         try {
             val loaded = withTimeout(1_000) { repo.state.first { it is MissionsState.Loaded } } as MissionsState.Loaded
