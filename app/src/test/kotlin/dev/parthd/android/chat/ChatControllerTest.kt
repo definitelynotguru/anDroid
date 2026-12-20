@@ -2542,15 +2542,27 @@ class ChatControllerTest {
             .get(chat) as MutableStateFlow<SessionState>
         val dropTriggered = AtomicBoolean(false)
         val dropDone = CountDownLatch(1)
+        val sawStaleReady = AtomicBoolean(false)
+        val statusWatcher = launch(Dispatchers.Unconfined) {
+            chat.status.collect { status ->
+                if (status == ChatStatus.Ready && connections.value[MachineId("box")] === first) {
+                    sawStaleReady.set(true)
+                }
+            }
+        }
         val observer = launch(Dispatchers.Unconfined) {
             sessionFlow.collect { state ->
                 if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
                     Thread {
                         checkNotNull(daemon.socket).close(1001, "drop-during-publish")
-                        dropDone.countDown()
                     }.start()
-                    // Hold attach mid-publication long enough for the socket drop to reach end().
-                    Thread.sleep(50)
+                    // Hold attach strictly inside the publication window until first.end() finishes.
+                    runBlocking {
+                        withTimeout(5_000) {
+                            first.connection.readyStretch.first { it !== first && !first.isActive }
+                        }
+                    }
+                    dropDone.countDown()
                 }
             }
         }
@@ -2558,7 +2570,9 @@ class ChatControllerTest {
             assertTrue(dropDone.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
             assertFalse(first.isActive)
-            // Once end() finishes on the dropped stretch, status must already be Connecting, never stale Ready.
+            // Once attach unwinds after the mid-publication drop, status must settle to Connecting and never expose stale Ready.
+            chat.status.await { it == ChatStatus.Connecting }
+            assertFalse("dropped first stretch must never publish stale Ready", sawStaleReady.get())
             assertEquals(ChatStatus.Connecting, chat.status.value)
             assertFalse(chat.send("must not send before reload"))
 
@@ -2571,6 +2585,7 @@ class ChatControllerTest {
             chat.status.await { it == ChatStatus.Ready }
         } finally {
             secondLoadHeld.countDown()
+            statusWatcher.cancel()
             observer.cancel()
             chat.close()
         }
@@ -2599,9 +2614,13 @@ class ChatControllerTest {
                 if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
                     Thread {
                         checkNotNull(daemon.socket).close(1001, "drop-during-publish")
-                        dropStarted.countDown()
                     }.start()
-                    Thread.sleep(50)
+                    runBlocking {
+                        withTimeout(5_000) {
+                            first.connection.readyStretch.first { it !== first && !first.isActive }
+                        }
+                    }
+                    dropStarted.countDown()
                 }
             }
         }
