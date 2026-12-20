@@ -3,6 +3,10 @@ package kotlinx.coroutines
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
+open class CancellationException(message: String? = null) : IllegalStateException(message)
+
+class TimeoutCancellationException(message: String) : CancellationException(message)
+
 interface Job : CoroutineContext.Element {
     fun cancel()
     companion object Key : CoroutineContext.Key<Job>
