@@ -121,7 +121,7 @@ class WireBoundaryContractTest {
             ListAvailableSessionsResult.serializer(),
             """{"sessions":[],"hasMore":true,"nextCursor":1780000005.5}""",
         )
-        assertEquals(1_780_000_005L, list.nextCursor)
+        assertEquals(WireCursor("1780000005.5"), list.nextCursor)
 
         val loaded = json.decodeFromString(
             LoadSessionResult.serializer(),
@@ -280,5 +280,58 @@ class WireBoundaryContractTest {
         assertEquals("abc", "abc".truncateCodePoints(3))
         assertEquals(1, "a😀b".codePointSafeEnd(2))
         assertEquals(3, "a😀b".codePointSafeStart(2))
+    }
+
+    @Test
+    fun epochLongSerializerHandlesLongBoundariesFractionalAndOutOfRangeValues() {
+        assertEquals(Long.MIN_VALUE, json.decodeFromString(EpochLongSerializer, "-9223372036854775808"))
+        assertEquals(Long.MAX_VALUE, json.decodeFromString(EpochLongSerializer, "9223372036854775807"))
+        assertEquals(Long.MIN_VALUE, json.decodeFromString(EpochLongSerializer, "-9223372036854775808.0"))
+        assertEquals(Long.MAX_VALUE, json.decodeFromString(EpochLongSerializer, "9223372036854775807.0"))
+        assertEquals(Long.MIN_VALUE, json.decodeFromString(EpochLongSerializer, "-9223372036854775808.9999"))
+        assertEquals(Long.MAX_VALUE, json.decodeFromString(EpochLongSerializer, "9223372036854775807.9999"))
+        assertEquals(1_793_031_051_857L, json.decodeFromString(EpochLongSerializer, "1793031051857.0483"))
+        assertEquals(0L, json.decodeFromString(EpochLongSerializer, "-0.99"))
+
+        for (outOfRange in listOf("9223372036854775808", "-9223372036854775809", "9223372036854775808.0", "-9223372036854775809.0", "1e19", "-1e19")) {
+            assertThrows(outOfRange, SerializationException::class.java) {
+                json.decodeFromString(EpochLongSerializer, outOfRange)
+            }
+        }
+    }
+
+    @Test
+    fun wireCursorPreservesFractionalPrecisionVerbatimAndRejectsNonNumbers() {
+        val result = json.decodeFromString(
+            ListAvailableSessionsResult.serializer(),
+            """{"sessions":[],"hasMore":true,"nextCursor":100.8}""",
+        )
+        assertEquals(WireCursor("100.8"), result.nextCursor)
+        assertEquals("100.8", result.nextCursor?.token)
+
+        val encoded = json.encodeToString(
+            ListAvailableSessionsParams.serializer(),
+            ListAvailableSessionsParams(limit = 60, endBefore = result.nextCursor),
+        )
+        assertEquals("""{"limit":60,"endBefore":100.8}""", encoded)
+
+        val integerCursor = WireCursor(1_700_000_800L)
+        assertEquals(WireCursor("1700000800"), integerCursor)
+        assertEquals(
+            """{"endBefore":1700000800}""",
+            json.encodeToString(ListAvailableSessionsParams.serializer(), ListAvailableSessionsParams(endBefore = integerCursor)),
+        )
+
+        assertEquals(true, WireCursor("100.5") < WireCursor("100.8"))
+        assertEquals(0, WireCursor("100.8").compareTo(WireCursor("100.80")))
+        assertEquals(true, WireCursor("100.8") > WireCursor(100L))
+
+        for (invalid in listOf("\"100.8\"", "true", "false", "{}", "[]", "\"abc\"")) {
+            assertThrows(invalid, SerializationException::class.java) {
+                json.decodeFromString(WireCursor.serializer(), invalid)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { WireCursor("not-a-number") }
+        assertThrows(IllegalArgumentException::class.java) { WireCursor("01") }
     }
 }

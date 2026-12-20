@@ -122,16 +122,20 @@ private fun labelFromValue(value: String): String =
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 /**
- * One row per tool use, with a Script's calls spread into a row each. Calls without a type or name
- * are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is approved blind.
+ * One row per tool use, with a Script's calls spread into a row each. Calls without a confirmation
+ * type are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is
+ * approved blind. Blank or missing call names keep their confirmation with a fallback display name
+ * so READ_FIRST gating and review rendering still see them.
  */
 internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = request.toolUses.flatMap { tool ->
     val calls = tool.details?.calls.orEmpty()
     if (tool.confirmationType != ToolConfirmation.SCRIPT || calls.isEmpty()) return@flatMap listOf(tool)
     calls.mapIndexedNotNull { index, call ->
-        val confirmation = call.confirmation?.takeIf { it.type.isNotEmpty() }
+        val confirmation = call.confirmation?.takeIf { it.type.isNotBlank() } ?: return@mapIndexedNotNull null
         val name = call.toolName?.value
-        if (confirmation == null || name == null) return@mapIndexedNotNull null
+            ?: confirmation.toolName?.value
+            ?: tool.toolUse.name.takeIf { it.isNotBlank() }
+            ?: "Tool"
         val input = call.toolInput as? JsonObject ?: JsonObject(emptyMap())
         ToolConfirmation(ToolUse("${tool.toolUse.id}:$index", name, input), confirmation.type, confirmation)
     }.ifEmpty { listOf(tool) }

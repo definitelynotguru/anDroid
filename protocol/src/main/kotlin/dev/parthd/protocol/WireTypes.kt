@@ -1,5 +1,6 @@
 package dev.parthd.protocol
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -12,10 +13,13 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.longOrNull
 import java.math.BigDecimal
+import java.math.BigInteger
 
 @Serializable(with = NonBlankStringSerializer::class)
 @JvmInline
@@ -52,6 +56,7 @@ object NonBlankStringSerializer : KSerializer<NonBlankString> {
     override fun serialize(encoder: Encoder, value: NonBlankString) = encoder.encodeString(value.value)
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 object NullableNonBlankStringSerializer : KSerializer<NonBlankString?> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("dev.parthd.protocol.NullableNonBlankString", PrimitiveKind.STRING).nullable
@@ -101,6 +106,8 @@ object ValidPermissionOptionsSerializer : KSerializer<List<PermissionOption>> {
 
 /** Real daemons sometimes emit fractional epoch numbers (for example `1793031051857.0483`). */
 object EpochLongSerializer : KSerializer<Long> {
+    private val minLong = BigInteger.valueOf(Long.MIN_VALUE)
+    private val maxLong = BigInteger.valueOf(Long.MAX_VALUE)
     private val minExclusive = BigDecimal.valueOf(Long.MIN_VALUE).subtract(BigDecimal.ONE)
     private val maxExclusive = BigDecimal.valueOf(Long.MAX_VALUE).add(BigDecimal.ONE)
 
@@ -122,7 +129,12 @@ object EpochLongSerializer : KSerializer<Long> {
                 throw SerializationException("Numeric timestamp out of Long range: $primitive")
             }
             if (decimal.abs().compareTo(BigDecimal.ONE) < 0) return 0L
-            return decimal.toBigInteger().longValueExact()
+            // BigInteger.longValueExact() requires Android API 31 (minSdk is 26); range-check then toLong().
+            val integer = decimal.toBigInteger()
+            if (integer < minLong || integer > maxLong) {
+                throw SerializationException("Numeric timestamp out of Long range: $primitive")
+            }
+            return integer.toLong()
         }
         return decoder.decodeLong()
     }
@@ -131,6 +143,78 @@ object EpochLongSerializer : KSerializer<Long> {
 }
 
 typealias WireTimestamp = @Serializable(with = EpochLongSerializer::class) Long
+
+/**
+ * Exact numeric pagination cursor (for example `1700000800` or `100.8`) preserved verbatim across
+ * decode and re-encode so fractional cursors never truncate and skip rows between pages.
+ */
+@Serializable(with = WireCursorSerializer::class)
+@JvmInline
+value class WireCursor(val raw: JsonPrimitive) : Comparable<WireCursor> {
+    init {
+        require(isValidNumericToken(raw)) { "WireCursor must be a finite JSON number, got $raw" }
+    }
+
+    constructor(value: Long) : this(JsonPrimitive(value))
+
+    constructor(token: String) : this(jsonNumberPrimitive(token))
+
+    val token: String get() = raw.content
+
+    override fun compareTo(other: WireCursor): Int =
+        raw.content.toBigDecimal().compareTo(other.raw.content.toBigDecimal())
+
+    override fun toString(): String = raw.content
+
+    companion object {
+        private val jsonNumber = Regex("""^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$""")
+
+        internal fun isValidNumericToken(primitive: JsonPrimitive): Boolean =
+            !primitive.isString &&
+                primitive !is JsonNull &&
+                jsonNumber.matches(primitive.content) &&
+                primitive.content.toBigDecimalOrNull() != null
+
+        @OptIn(ExperimentalSerializationApi::class)
+        private fun jsonNumberPrimitive(token: String): JsonPrimitive {
+            require(jsonNumber.matches(token) && token.toBigDecimalOrNull() != null) {
+                "WireCursor must be a finite JSON number, got $token"
+            }
+            return JsonUnquotedLiteral(token)
+        }
+    }
+}
+
+object WireCursorSerializer : KSerializer<WireCursor> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("dev.parthd.protocol.WireCursor", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): WireCursor {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            val primitive = element as? JsonPrimitive
+                ?: throw SerializationException("Expected numeric cursor, got $element")
+            if (!WireCursor.isValidNumericToken(primitive)) {
+                throw SerializationException("Expected numeric cursor, got $primitive")
+            }
+            return WireCursor(primitive)
+        }
+        val raw = decoder.decodeString()
+        return try {
+            WireCursor(raw)
+        } catch (e: IllegalArgumentException) {
+            throw SerializationException(e.message ?: "Expected numeric cursor", e)
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: WireCursor) {
+        if (encoder is JsonEncoder) {
+            encoder.encodeJsonElement(value.raw)
+        } else {
+            encoder.encodeString(value.token)
+        }
+    }
+}
 
 fun String.codePointSafeEnd(maxChars: Int): Int {
     val limit = maxChars.coerceIn(0, length)

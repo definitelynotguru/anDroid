@@ -14,6 +14,7 @@ import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.WireCursor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -323,7 +324,7 @@ class SessionsRepository(
     /** Every page up to [MAX_SESSIONS]. [onPage] gets the list so far, so the first page shows without waiting for the rest. */
     private suspend fun listAvailable(stretch: ReadyStretch, onPage: (List<AvailableSession>) -> Unit): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
-        var cursor: Long? = null
+        var cursor: WireCursor? = null
         while (true) {
             val page = stretch.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE, endBefore = cursor))
             all += page.sessions

@@ -176,7 +176,7 @@ data class OpenedSession(
 data class ListAvailableSessionsParams(
     val limit: Int? = null,
     /** Unix epoch seconds cursor, from [ListAvailableSessionsResult.nextCursor]. */
-    val endBefore: Long? = null,
+    val endBefore: WireCursor? = null,
     val includeArchived: Boolean? = null,
     /** Fills [AvailableSession.mission] on mission orchestrators. */
     val includeMissionMetadata: Boolean? = null,
@@ -187,7 +187,7 @@ data class ListAvailableSessionsParams(
 data class ListAvailableSessionsResult(
     val sessions: List<AvailableSession>,
     val hasMore: Boolean = false,
-    val nextCursor: WireTimestamp? = null,
+    val nextCursor: WireCursor? = null,
 )
 
 @Serializable

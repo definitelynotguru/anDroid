@@ -852,6 +852,37 @@ class SessionsRepositoryTest {
         assertEquals(listOf("s3" to "New open", "s2" to "Kept"), titles(repository.loadedGroups()))
     }
 
+    @Test
+    fun fractionalNextCursorIsSentVerbatimAsEndBeforeOnTheNextPage() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (val endBefore = params["endBefore"]) {
+                    null -> """{"sessions":[{"sessionId":"s1","updatedAt":101,"title":"First page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":100.8}"""
+                    else -> if (!endBefore.jsonPrimitive.isString && endBefore.jsonPrimitive.content == "100.8") {
+                        """{"sessions":[{"sessionId":"s2","updatedAt":100,"title":"Between fractional cursor","cwd":"/work/alpha"}],"hasMore":false,"nextCursor":null}"""
+                    } else {
+                        null
+                    }
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
+        val repository = quietRepository(connections)
+        connections.value = mapOf(MachineId("box") to connect(daemon))
+
+        val groups = repository.awaitLoaded { ids(it) == listOf("s1", "s2") }
+        assertEquals(listOf("s1", "s2"), ids(groups))
+        val endBefores = daemon.calls
+            .filter { it.first == "daemon.list_available_sessions" }
+            .map { it.second["endBefore"] }
+        assertEquals(2, endBefores.size)
+        assertEquals(null, endBefores[0])
+        assertEquals(false, endBefores[1]!!.jsonPrimitive.isString)
+        assertEquals("100.8", endBefores[1]!!.jsonPrimitive.content)
+    }
+
     private fun titles(groups: List<ProjectGroup>) = groups.flatMap { g -> g.sessions.map { it.id to it.title } }
 
     private fun SessionsRepository.loadedGroups() = (state.value as SessionsState.Loaded).groups
