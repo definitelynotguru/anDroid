@@ -8,7 +8,6 @@ import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.WorkerState
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -51,8 +50,9 @@ data class SessionState(
     val decompSessionType: String? = null,
     /** Turns seen to end, so a watcher that missed a short turn's working state still sees it end. */
     val turnsEnded: Int = 0,
-    /** By tool use id, a shown run's streamed results whose messages have not yet said whether user views show them. */
-    val streamedOutputs: Map<String, StreamedOutput> = emptyMap(),
+    val toolOutcomes: Map<String, ToolOutcome> = emptyMap(),
+    val retiredToolResults: Set<Pair<String, String>> = emptySet(),
+    val settledInterruptIds: Set<String> = emptySet(),
     /** Numbers the rows an event adds with no id of its own. The list can shrink, so its size would repeat a key. */
     val liveRows: Int = 0,
 ) {
@@ -80,8 +80,15 @@ data class SessionState(
 
 fun initialState(load: LoadSessionResult): SessionState {
     val workingState = load.workingState ?: if (load.isAgentLoopInProgress) "thinking" else SessionState.IDLE
+    val projection = projectTranscript(
+        load.session.messages,
+        inProgress = load.isAgentLoopInProgress || workingState != SessionState.IDLE,
+    )
     return SessionState(
-        items = transcriptOf(load.session.messages, inProgress = load.isAgentLoopInProgress || workingState != SessionState.IDLE),
+        items = projection.items,
+        toolOutcomes = projection.toolOutcomes,
+        retiredToolResults = projection.retiredToolResults,
+        settledInterruptIds = projection.settledInterruptIds,
         workingState = workingState,
         queued = load.queuedMessages.mapNotNull(::queuedOf),
         settings = load.settings,
@@ -160,17 +167,29 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.ThinkingTextComplete -> state.mapItem("${event.messageId}/${event.blockIndex}") {
         if (it is TranscriptItem.Thinking) it.copy(streaming = false, durationMs = event.durationMs ?: it.durationMs) else it
     }
-    is SessionEvent.AssistantMessageRetracted -> state.copy(items = state.items.filterNot { messageIdOf(it) == event.messageId })
-    is SessionEvent.CreateMessage -> createMessage(state, event.message)
-    is SessionEvent.ToolCall -> {
-        val run = toolRun(event.toolUse.id, event.toolUse.name, event.toolUse.input, ToolStatus.Pending)
-        val existing = state.items.firstOrNull { it.key == run.key } as? TranscriptItem.ToolRun
-        if (existing == null) {
-            state.copy(items = state.items + run)
-        } else {
-            state.mapItem(run.key) { existing.copy(title = run.title, header = run.header, plan = run.plan ?: existing.plan) }
+    is SessionEvent.AssistantMessageRetracted -> {
+        val retractedTools = state.items.mapNotNullTo(HashSet()) { item ->
+            (item as? TranscriptItem.ToolRun)?.takeIf { item.messageId == event.messageId }?.key
         }
+        state.copy(
+            items = state.items.filterNot { messageIdOf(it) == event.messageId },
+            toolOutcomes = if (retractedTools.isEmpty()) state.toolOutcomes else state.toolOutcomes - retractedTools,
+            retiredToolResults = if (retractedTools.isEmpty() || state.retiredToolResults.isEmpty()) {
+                state.retiredToolResults
+            } else {
+                state.retiredToolResults.filterNotTo(LinkedHashSet()) { it.first in retractedTools }
+            },
+        )
     }
+    is SessionEvent.CreateMessage -> {
+        val id = event.message.string("id") ?: return state
+        val projection = state.projection().applyMessage(event.message, fallbackId = id)
+        val queued = if (event.message.string("role") == "user") state.queued.filterNot { it.id == id } else state.queued
+        state.withProjection(projection, queued = queued)
+    }
+    is SessionEvent.ToolCall -> state.withProjection(
+        state.projection().applyToolCall(event.toolUse.id, event.toolUse.name, event.toolUse.input),
+    )
     // A turn-completed event buffered during load_session can belong to an older turn and cancel
     // this tool's row; executing proves the tool is alive, so it revives a Cancelled row too.
     is SessionEvent.ToolExecutionPhaseChanged -> if (event.phase == "executing") {
@@ -180,27 +199,13 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     } else {
         state
     }
-    is SessionEvent.ToolResult -> {
-        val run = state.items.firstOrNull { it.key == event.toolUseId } as? TranscriptItem.ToolRun
-        if (run == null) {
-            state
-        } else {
-            // As on reload and on desktop, a tool with any successful result did not fail.
-            val failed = event.isError && run.status != ToolStatus.Done
-            val output = resultText(event.content)
-            val outputs = if (run.hidden) {
-                state.streamedOutputs
-            } else {
-                val known = state.streamedOutputs[run.key] ?: StreamedOutput(shown = run.result, pending = emptyList())
-                state.streamedOutputs + (run.key to known.copy(pending = known.pending.filterNot { it.first == event.messageId } + (event.messageId to output)))
-            }
-            state.copy(streamedOutputs = outputs).mapItem(run.key) { run.copy(status = settledStatus(run.name, failed, output), result = output) }
-        }
-    }
+    is SessionEvent.ToolResult -> state.withProjection(
+        state.projection().applyToolResult(event.messageId, event.toolUseId, event.content, event.isError),
+    )
     is SessionEvent.WorkingStateChanged ->
         state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
-        val settled = state.copy(items = state.items.map(::settle), liveRows = state.liveRows + 1)
+        val settled = state.withProjection(state.projection().settle()).copy(liveRows = state.liveRows + 1)
         if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: "live-${state.liveRows}"}") else settled
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
@@ -240,18 +245,36 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     -> state
 }
 
+private fun SessionState.projection(): TranscriptProjection =
+    TranscriptProjection(items, toolOutcomes, retiredToolResults, settledInterruptIds)
+
+private fun SessionState.withProjection(
+    projection: TranscriptProjection,
+    queued: List<QueuedMessage> = this.queued,
+): SessionState =
+    if (
+        projection.items == items &&
+        projection.toolOutcomes == toolOutcomes &&
+        projection.retiredToolResults == retiredToolResults &&
+        projection.settledInterruptIds == settledInterruptIds &&
+        queued == this.queued
+    ) {
+        this
+    } else {
+        copy(
+            items = projection.items,
+            toolOutcomes = projection.toolOutcomes,
+            retiredToolResults = projection.retiredToolResults,
+            settledInterruptIds = projection.settledInterruptIds,
+            queued = queued,
+        )
+    }
+
 private fun SessionState.dequeued(requestIds: List<String>): SessionState = copy(queued = queued.filterNot { it.requestId in requestIds })
 
 // A mission created moments ago can load with no snapshot yet, so its first event starts one.
 private fun SessionState.withMission(transform: (MissionSnapshot) -> MissionSnapshot): SessionState =
     copy(mission = transform(mission ?: MissionSnapshot(state = MissionState.Unknown)))
-
-private fun messageIdOf(item: TranscriptItem): String? = when (item) {
-    is TranscriptItem.AssistantText -> item.messageId
-    is TranscriptItem.Thinking -> item.messageId
-    is TranscriptItem.ToolRun -> item.messageId
-    else -> null
-}
 
 private fun SessionState.mapItem(key: String, transform: (TranscriptItem) -> TranscriptItem): SessionState {
     val index = items.indexOfFirst { it.key == key }
@@ -280,86 +303,8 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
     }
 }
 
-/**
- * A full message replaces whatever streamed for it: its text and thinking blocks by message id,
- * its tool runs by tool use id, which keep the status and result they already reached.
- */
-private fun createMessage(streamed: SessionState, message: JsonObject): SessionState {
-    val id = message.string("id") ?: return streamed
-    val state = streamed.settleOutput(id, toolResults(message).mapTo(mutableSetOf()) { it.first }, message.hiddenFromUserViews)
-    val incoming = messageItems(message, id)
-    if (message.string("role") == "user") {
-        val queued = state.queued.filterNot { it.id == id }
-        val user = incoming.singleOrNull() ?: return state.copy(queued = queued)
-        val index = state.items.indexOfFirst { it.key == id }
-        val items = if (index >= 0) state.items.toMutableList().also { it[index] = user } else state.items + user
-        return state.copy(items = items, queued = queued)
-    }
-    if (message.string("role") == "system") {
-        return when (val item = incoming.singleOrNull()) {
-            is TranscriptItem.Interrupted -> state.copy(items = state.items.dropLastWhile { it is TranscriptItem.Interrupted } + item)
-            is TranscriptItem.Notice -> state.copy(items = state.items.filterNot { it.key == item.key } + item)
-            else -> state
-        }
-    }
-    val existing = state.items.filterIsInstance<TranscriptItem.ToolRun>().associateBy { it.key }
-    val merged = incoming.map { item ->
-        if (item !is TranscriptItem.ToolRun) return@map item
-        val known = existing[item.key]
-        item.copy(status = known?.status ?: ToolStatus.Pending, result = known?.result)
-    }
-    // A hidden message brings only its TodoWrite runs, and streamed tool runs carry no message id, so they go by tool use id.
-    val replaced = merged.map { it.key }.toSet() + toolUseIds(message)
-    fun stale(item: TranscriptItem) = messageIdOf(item) == id || item.key in replaced
-    // Everything before the first stale row is kept, so the message lands where it started streaming.
-    val first = state.items.indexOfFirst(::stale)
-    val kept = state.items.filterNot(::stale)
-    val at = if (first < 0) kept.size else first
-    return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
-}
-
-/**
- * A shown run's output before its pending results, and those results by message id in arrival order. Droid 1.3.0 sends a
- * tool message only with a request id, so a result's message may never come or come after later results.
- */
-data class StreamedOutput(val shown: String?, val pending: List<Pair<String, String?>>) {
-    val latest: String? get() = if (pending.isEmpty()) shown else pending.last().second
-}
-
-/** As on reload, a shown run shows its latest result whose message is not hidden. */
-private fun SessionState.settleOutput(messageId: String, toolUseIds: Set<String>, hidden: Boolean): SessionState {
-    val outputs = streamedOutputs.toMutableMap()
-    var items = items
-    for (toolUseId in toolUseIds) {
-        val known = outputs[toolUseId] ?: continue
-        val index = known.pending.indexOfFirst { it.first == messageId }
-        if (index < 0) continue
-        val next = if (hidden) {
-            known.copy(pending = known.pending.filterIndexed { i, _ -> i != index })
-        } else {
-            StreamedOutput(shown = known.pending[index].second, pending = known.pending.drop(index + 1))
-        }
-        if (next.pending.isEmpty()) outputs -= toolUseId else outputs[toolUseId] = next
-        if (hidden) items = items.map { if (it is TranscriptItem.ToolRun && !it.hidden && it.key == toolUseId) it.copy(result = next.latest) else it }
-    }
-    return if (outputs == streamedOutputs) this else copy(items = items, streamedOutputs = outputs)
-}
-
-private fun toolUseIds(message: JsonObject): List<String> = (message["content"] as? JsonArray).orEmpty().mapNotNull { block ->
-    (block as? JsonObject)?.takeIf { it.string("type") == "tool_use" }?.string("id")
-}
-
 private fun SessionState.withInterrupted(key: String): SessionState =
     if (items.lastOrNull() is TranscriptItem.Interrupted) this else copy(items = items + TranscriptItem.Interrupted(key))
-
-/** At the end of a turn nothing streams, and a tool that never got a result was cancelled. */
-private fun settle(item: TranscriptItem): TranscriptItem = when (item) {
-    is TranscriptItem.AssistantText -> if (item.streaming) item.copy(streaming = false) else item
-    is TranscriptItem.Thinking -> if (item.streaming) item.copy(streaming = false) else item
-    is TranscriptItem.ToolRun -> if (item.status == ToolStatus.Pending || item.status == ToolStatus.Running) item.copy(status = ToolStatus.Cancelled) else item
-    is TranscriptItem.UserMessage -> if (item.pending) item.copy(pending = false) else item
-    else -> item
-}
 
 internal fun merge(settings: SessionSettings, patch: SessionEvent.SettingsPatch) = settings.copy(
     modelId = patch.modelId ?: settings.modelId,
