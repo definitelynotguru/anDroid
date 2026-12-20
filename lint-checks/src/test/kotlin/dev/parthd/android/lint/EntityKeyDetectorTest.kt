@@ -1597,8 +1597,8 @@ class EntityKeyDetectorTest {
                 var open by rememberSaveable { mutableStateOf(false) }
                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             src/dev/parthd/android/chat/test.kt:29: Error: rememberSaveable holds state while open.machineId, open.sessionId is in scope without key(open.machineId, open.sessionId). Wrap it in key(open.machineId, open.sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
-                var draft by rememberSaveable { mutableStateOf("") }
-                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                    var draft by rememberSaveable { mutableStateOf("") }
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             src/dev/parthd/android/chat/test.kt:49: Error: rememberSaveable holds state while summary.machineId is in scope without key(summary.machineId). Wrap it in key(summary.machineId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
                 var expanded by rememberSaveable { mutableStateOf(false) }
                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
