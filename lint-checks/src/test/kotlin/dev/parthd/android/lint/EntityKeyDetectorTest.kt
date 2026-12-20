@@ -1446,4 +1446,164 @@ class EntityKeyDetectorTest {
             ).indented(),
         ).expectClean()
     }
+
+    @Test
+    fun flagsUnkeyedStateWithMachineIdParameterAndAcceptsKeyed() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                @JvmInline
+                value class MachineId(val value: String)
+                """,
+            ).indented(),
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.MachineId
+
+                @Composable
+                fun UnkeyedDirectMachineId(machineId: MachineId) {
+                    var picked by rememberSaveable { mutableStateOf("") }
+                }
+
+                @Composable
+                fun KeyedDirectMachineId(machineId: MachineId) {
+                    key(machineId) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun UnkeyedTypedMachineId(target: MachineId) {
+                    var picked by rememberSaveable { mutableStateOf("") }
+                }
+
+                @Composable
+                fun KeyedTypedMachineId(target: MachineId) {
+                    key(target) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun KeyedPrivateHelperCaller(machineId: MachineId) {
+                    key(machineId) {
+                        PrivateMachineIdBody(machineId)
+                    }
+                }
+
+                @Composable
+                private fun PrivateMachineIdBody(target: MachineId) {
+                    var picked by rememberSaveable { mutableStateOf("") }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:13: Error: rememberSaveable holds state while machineId is in scope without key(machineId). Wrap it in key(machineId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var picked by rememberSaveable { mutableStateOf("") }
+                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:25: Error: rememberSaveable holds state while target is in scope without key(target). Wrap it in key(target) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var picked by rememberSaveable { mutableStateOf("") }
+                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsUnkeyedStateWithValueClassEntityDtoGettersAndAcceptsKeyed() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                @JvmInline
+                value class MachineId(val value: String)
+
+                data class Machine(val id: MachineId, val name: String)
+                data class MachineUi(val machine: Machine)
+                data class SessionSummary(val id: String, val machineId: MachineId)
+                data class OpenSession(val machineId: MachineId, val sessionId: String)
+                data class SessionKey(val machineId: MachineId, val sessionId: String)
+                """,
+            ).indented(),
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.MachineUi
+                import dev.parthd.android.OpenSession
+                import dev.parthd.android.SessionKey
+                import dev.parthd.android.SessionSummary
+
+                @Composable
+                fun UnkeyedMachineUi(ui: MachineUi) {
+                    var open by rememberSaveable { mutableStateOf(false) }
+                }
+
+                @Composable
+                fun KeyedMachineUi(ui: MachineUi) {
+                    key(ui.machine.id) {
+                        var open by rememberSaveable { mutableStateOf(false) }
+                    }
+                }
+
+                @Composable
+                fun PartialOpenSession(open: OpenSession) {
+                    key(open.sessionId) {
+                        var draft by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun KeyedOpenSession(open: OpenSession) {
+                    key(open.machineId, open.sessionId) {
+                        var draft by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun KeyedSessionKey(session: SessionKey) {
+                    key(session) {
+                        var draft by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun UnkeyedSessionSummary(summary: SessionSummary) {
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:16: Error: rememberSaveable holds state while ui.machine.id is in scope without key(ui.machine.id). Wrap it in key(ui.machine.id) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var open by rememberSaveable { mutableStateOf(false) }
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:29: Error: rememberSaveable holds state while open.machineId, open.sessionId is in scope without key(open.machineId, open.sessionId). Wrap it in key(open.machineId, open.sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var draft by rememberSaveable { mutableStateOf("") }
+                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:49: Error: rememberSaveable holds state while summary.machineId is in scope without key(summary.machineId). Wrap it in key(summary.machineId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
 }
