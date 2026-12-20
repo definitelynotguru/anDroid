@@ -21,6 +21,7 @@ import java.util.EnumSet
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.uast.UBinaryExpression
 import org.jetbrains.uast.UBinaryExpressionWithType
 import org.jetbrains.uast.UBlockExpression
@@ -212,6 +213,16 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return parent as? UCallExpression
     }
 
+    private fun unwrapArg(expr: UExpression): UExpression {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        return if (unwrapped is UNamedExpression) unwrapped.expression.skipParenthesizedExprDown() else unwrapped
+    }
+
+    private fun isSafeQualifiedCall(call: UCallExpression): Boolean {
+        val psi = call.sourcePsi ?: return false
+        return psi is KtSafeQualifiedExpression || psi.parent is KtSafeQualifiedExpression
+    }
+
     private fun handlesCancellation(body: UExpression, catchParam: UParameter?): Boolean =
         evalOutcome(body, assumeCancellation = true, catchParam = catchParam) == PathOutcome.ALWAYS_THROWS
 
@@ -275,17 +286,21 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 if (assumeCancellation && unwrapped.methodName in CANCELLATION_SAFE_HELPERS) {
                     PathOutcome.ALWAYS_THROWS
                 } else {
+                    val unwrappedArgs = unwrapped.valueArguments.map(::unwrapArg)
+                    val lambdas = unwrappedArgs.filterIsInstance<ULambdaExpression>()
                     val evalParts = buildList {
                         unwrapped.receiver?.let(::add)
-                        unwrapped.valueArguments.filterNot { it.skipParenthesizedExprDown() is ULambdaExpression }.forEach(::add)
+                        unwrappedArgs.filterNot { it is ULambdaExpression }.forEach(::add)
                     }
                     val partOutcome = sequenceOutcome(evalParts, assumeCancellation, catchParam)
                     when {
                         partOutcome != PathOutcome.FALLS_THROUGH -> partOutcome
-                        unwrapped.valueArguments.any {
-                            val lambda = it.skipParenthesizedExprDown() as? ULambdaExpression
-                            lambda != null && hasNonLocalReturn(lambda)
-                        } -> PathOutcome.MAY_EXIT
+                        lambdas.size == 1 &&
+                            unwrapped.methodName in ONCE_INLINE_FUNCTIONS &&
+                            !isSafeQualifiedCall(unwrapped) &&
+                            evalOutcome(lambdas.first().body, assumeCancellation, catchParam) == PathOutcome.ALWAYS_THROWS ->
+                            PathOutcome.ALWAYS_THROWS
+                        lambdas.any(::hasNonLocalReturn) -> PathOutcome.MAY_EXIT
                         else -> PathOutcome.FALLS_THROUGH
                     }
                 }
@@ -707,6 +722,15 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         )
         private val LOG_METHODS = setOf("record", "d", "e", "i", "v", "w", "wtf", "println")
         private val PURE_FORMAT_HELPERS = setOf("describe", "toString", "orEmpty", "take", "trim")
+        private val ONCE_INLINE_FUNCTIONS = setOf(
+            "let",
+            "run",
+            "apply",
+            "also",
+            "with",
+            "use",
+            "synchronized",
+        )
         private val INLINE_PASSTHROUGH_FUNCTIONS = setOf(
             "let",
             "run",
