@@ -528,6 +528,19 @@ class SilentCatchDetectorTest {
                             else -> LoadResult.Failed(e.message ?: "err")
                         }
                     }
+
+                    suspend fun handleNonCancellationWhen(important: Boolean) {
+                        try {
+                            debug.record("work")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            when {
+                                important -> LoadResult.Failed(e.message ?: "err")
+                                else -> Unit
+                            }
+                        }
+                    }
                 }
                 """,
             ).indented(),

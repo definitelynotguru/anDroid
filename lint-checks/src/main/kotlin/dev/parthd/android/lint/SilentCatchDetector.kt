@@ -294,7 +294,9 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             }
             is UBinaryExpression -> when {
                 unwrapped.operator is UastBinaryOperator.AssignOperator -> evalOutcome(unwrapped.rightOperand, assumeCancellation, catchParam)
-                unwrapped.operator.text == "?:" -> {
+                unwrapped.operator.text == "?:" ||
+                    unwrapped.operator == UastBinaryOperator.LOGICAL_AND ||
+                    unwrapped.operator == UastBinaryOperator.LOGICAL_OR -> {
                     val left = evalOutcome(unwrapped.leftOperand, assumeCancellation, catchParam)
                     if (left == PathOutcome.ALWAYS_THROWS) {
                         PathOutcome.ALWAYS_THROWS
@@ -376,14 +378,16 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         }
         if (unwrapped is UBinaryExpressionWithType && subjectMatchesCatch) {
             val typeRef = unwrapped.typeReference ?: return null
-            val negated = when {
-                unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> false
-                unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> true
-                else -> return null
-            }
+            val negated = instanceCheckNegated(unwrapped) ?: return null
             return evalTypeCheck(typeRef, negated = negated, assumeCancellation = assumeCancellation)
         }
         return evalPredicate(unwrapped, assumeCancellation = assumeCancellation, catchParam = catchParam)
+    }
+
+    private fun instanceCheckNegated(expr: UBinaryExpressionWithType): Boolean? = when {
+        expr.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> false
+        expr.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && expr.operationKind.name == "!is" -> true
+        else -> null
     }
 
     private fun evalPredicate(expr: UExpression, assumeCancellation: Boolean, catchParam: UParameter?): Boolean? =
@@ -393,12 +397,9 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 if (typeRef == null || !matchesCatchParam(unwrapped.operand, catchParam)) {
                     null
                 } else {
-                    val negated = when {
-                        unwrapped.operationKind == UastBinaryExpressionWithTypeKind.InstanceCheck.INSTANCE -> false
-                        unwrapped.operationKind is UastBinaryExpressionWithTypeKind.InstanceCheck && unwrapped.operationKind.name == "!is" -> true
-                        else -> null
+                    instanceCheckNegated(unwrapped)?.let {
+                        evalTypeCheck(typeRef, negated = it, assumeCancellation = assumeCancellation)
                     }
-                    negated?.let { evalTypeCheck(typeRef, negated = it, assumeCancellation = assumeCancellation) }
                 }
             }
             is UPrefixExpression -> {
@@ -461,7 +462,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
     }
 
     private fun matchesCatchParam(expr: UExpression, catchParam: UParameter?): Boolean {
-        if (catchParam == null) return true
+        if (catchParam == null) return false
         val ref = expr.skipParenthesizedExprDown() as? USimpleNameReferenceExpression ?: return false
         val resolved = ref.resolve() ?: return ref.identifier == catchParam.name
         val targetPsi = resolved.toUElement()?.sourcePsi ?: resolved.navigationElement
@@ -506,13 +507,22 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             is USwitchExpression -> {
                 val subjectMatchesCatch = target.expression?.let { matchesCatchParam(it, catchParam) } == true
                 val clauses = target.body.expressions.filterIsInstance<USwitchClauseExpressionWithBody>()
-                val broadClause = clauses.firstOrNull { clause ->
-                    clause.caseValues.isEmpty() ||
-                        clause.caseValues.any {
-                            evalCaseValue(it, assumeCancellation = false, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch) == true
-                        }
+                val hasCancellationClause = clauses.any { clause ->
+                    clause.caseValues.isNotEmpty() && clause.caseValues.any {
+                        evalCaseValue(it, assumeCancellation = false, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch) != null
+                    }
                 }
-                broadClause?.body
+                if (!hasCancellationClause) {
+                    null
+                } else {
+                    val broadClause = clauses.firstOrNull { clause ->
+                        clause.caseValues.isEmpty() ||
+                            clause.caseValues.any {
+                                evalCaseValue(it, assumeCancellation = false, catchParam = catchParam, subjectMatchesCatch = subjectMatchesCatch) == true
+                            }
+                    }
+                    broadClause?.body
+                }
             }
             else -> null
         }
