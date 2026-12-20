@@ -233,7 +233,6 @@ class SessionEquivalenceTest {
             val messages = generateHistory(rng, caseIndex, length = rng.nextInt(10, 28))
             assertBothLivePathsMatchReload("random#$caseIndex", messages, inProgress = false)
 
-            // Also verify mid-history reload + live continuation of the tail converges to full reload.
             val split = rng.nextInt(1, messages.size)
             val prefix = messages.subList(0, split)
             val suffix = messages.subList(split, messages.size)
