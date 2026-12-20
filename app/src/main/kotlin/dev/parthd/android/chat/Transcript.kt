@@ -424,11 +424,7 @@ internal data class TranscriptProjection(
             .apply { applyToolResult(messageId, toolUseId, content, isError) }
             .snapshot()
 
-    fun settle(): TranscriptProjection = copy(
-        items = items.map(::settleItem),
-        toolOutcomes = toolOutcomes.mapValues { (_, outcome) -> outcome.copy(staleMessageIds = emptySet()) }
-            .filterValues { it.pending.isNotEmpty() },
-    )
+    fun settle(): TranscriptProjection = copy(items = items.map(::settleItem))
 }
 
 private class TranscriptAccumulator(

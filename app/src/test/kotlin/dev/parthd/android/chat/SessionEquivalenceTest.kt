@@ -300,6 +300,20 @@ class SessionEquivalenceTest {
                 assertEquals("reloaded toolOutcomes should be pruned", emptyMap<String, ToolOutcome>(), reloaded.toolOutcomes)
             }
         }
+
+        // Delayed earlier CreateMessage(r1) arriving even after AgentTurnCompleted must not overwrite r2.
+        val r1 = json("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"OLD"}]}""")
+        val r2 = json("""{"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"NEW"}]}""")
+        val delayedLive = listOf(
+            SessionEvent.CreateMessage("s", call),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("OLD")),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("NEW")),
+            SessionEvent.CreateMessage("s", r2),
+            SessionEvent.AgentTurnCompleted("s", "completed"),
+            SessionEvent.CreateMessage("s", r1),
+        ).fold(SessionState(settings = settings), ::reduce)
+        assertEquivalent("delayed r1 after AgentTurnCompleted", loadState(listOf(call, r1, r2)), delayedLive)
+        assertEquals(emptyMap<String, ToolOutcome>(), delayedLive.toolOutcomes)
     }
 
     @Test
