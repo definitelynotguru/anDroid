@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 
 class FolderChecksTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -146,10 +147,10 @@ class FolderChecksTest {
     fun aCheckCancelledBeforeItStartsReleasesItsInFlightKeys() = runBlocking {
         val daemon = ScriptedDaemon("[]", answerFor = { method, _ -> if (method == VALIDATE) """{"isValid":true}""" else null })
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
-        val queued = ArrayDeque<Runnable>()
+        val queued = ConcurrentLinkedQueue<Runnable>()
         val manual = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
-                queued.addLast(block)
+                queued.add(block)
             }
         }
         val queuedScope = CoroutineScope(SupervisorJob() + manual)
@@ -157,13 +158,19 @@ class FolderChecksTest {
         try {
             queuedChecks.check(MachineId("box"), listOf("/here"))
             queuedScope.coroutineContext.job.children.single().cancel()
-            while (queued.isNotEmpty()) queued.removeFirst().run()
+            while (true) {
+                val next = queued.poll() ?: break
+                next.run()
+            }
             assertEquals(emptyList<String>(), daemon.checked())
 
             queuedChecks.check(MachineId("box"), listOf("/here"))
             withTimeout(5_000) {
                 while (daemon.checked().isEmpty()) {
-                    while (queued.isNotEmpty()) queued.removeFirst().run()
+                    while (true) {
+                        val next = queued.poll() ?: break
+                        next.run()
+                    }
                     delay(10)
                 }
             }
