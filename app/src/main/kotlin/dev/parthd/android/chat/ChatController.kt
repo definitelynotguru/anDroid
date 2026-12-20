@@ -295,6 +295,7 @@ class ChatController internal constructor(
         debug = debug,
         folder = sessionFolder,
         currentFolder = { session.value.cwd },
+        closeScope = parent,
     )
 
     private val _draft = MutableStateFlow(AttachmentDraft())
@@ -2303,14 +2304,17 @@ class ChatSessions(
             throw t
         }
         if (deferred == null) {
-            synchronized(open) {
-                if (!closed) {
-                    retryAttachments.remove(attempt)
-                    val rolledBack = allTurns.map { if (it.attempt == attempt) previous else it }
-                    settleLocked(rolledBack)
+            try {
+                synchronized(open) {
+                    if (!closed) {
+                        retryAttachments.remove(attempt)
+                        val rolledBack = allTurns.map { if (it.attempt == attempt) previous else it }
+                        settleLocked(rolledBack)
+                    }
                 }
+            } finally {
+                held.hold.close()
             }
-            held.hold.close()
             return RetryStart.NotReady
         }
         launchHeldWork(held.hold) {

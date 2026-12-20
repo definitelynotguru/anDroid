@@ -287,6 +287,97 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aTabClosedBeforeReadinessCancelsImmediatelyWithoutCreatingAPty() {
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+            val connection = runBlocking { daemons.connect(daemon) }
+            val ready = MutableStateFlow<ReadyStretch?>(null)
+            val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, owned)
+            terminals.show()
+            val idle = owned.coroutineContext.job.children.count()
+
+            terminals.create()
+            val tab = terminals.state.value.tabs.single()
+            tab.session.updateSize(80, 24, 10, 20)
+            val startedDeadline = System.nanoTime() + 5_000_000_000
+            while (owned.coroutineContext.job.children.count() <= idle) {
+                check(System.nanoTime() < startedDeadline) { "tab start job never launched while waiting for readiness" }
+                Thread.sleep(10)
+            }
+
+            terminals.close(tab.id)
+            val cancelDeadline = System.nanoTime() + 5_000_000_000
+            while (owned.coroutineContext.job.children.count() != idle) {
+                check(System.nanoTime() < cancelDeadline) { "waiting tab job did not cancel immediately on close" }
+                Thread.sleep(10)
+            }
+
+            ready.value = connection
+            runBlocking { terminals.state.awaitValue { !it.loading } }
+            assertTrue(daemon.calls.none { it.first == CREATE })
+            assertTrue(daemon.calls.none { it.first == CLOSE })
+        } finally {
+            owned.cancel()
+        }
+    }
+
+    @Test
+    fun aTabClosedMidCreateStillClosesRemotePtyAfterLeavingChat() {
+        val createdDirect = CountDownLatch(1)
+        val daemonDirect = ScriptedDaemon(
+            "[]",
+            answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", CLOSE to """{"success":true}"""),
+        )
+        daemonDirect.deferUntil = { method, _ -> createdDirect.takeIf { method == CREATE } }
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val connection = runBlocking { daemons.connect(daemonDirect) }
+            val current = MutableStateFlow<ReadyStretch?>(connection)
+            val terminals = TerminalController(SESSION, current, current, owned)
+            terminals.show()
+            runBlocking { terminals.state.awaitValue { !it.loading } }
+            terminals.create()
+            val tab = terminals.state.value.tabs.single()
+            tab.session.updateSize(80, 24, 10, 20)
+            awaitCall(daemonDirect, CREATE)
+
+            terminals.close(tab.id)
+            owned.cancel()
+            assertTrue(daemonDirect.calls.none { it.first == CLOSE })
+
+            createdDirect.countDown()
+            assertEquals(tab.id, awaitCall(daemonDirect, CLOSE).string("terminalId"))
+            assertTrue(daemonDirect.calls.none { it.first == RESIZE })
+        } finally {
+            owned.cancel()
+        }
+
+        val createdChat = CountDownLatch(1)
+        val daemonChat = ScriptedDaemon(
+            "[]",
+            answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", CLOSE to """{"success":true}"""),
+        )
+        daemonChat.deferUntil = { method, _ -> createdChat.takeIf { method == CREATE } }
+        val connectionChat = runBlocking { daemons.connect(daemonChat) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connectionChat)), syntheticCredentials, ApprovalsBroker(), scope)
+        chat.terminals.show()
+        runBlocking { chat.terminals.state.awaitValue { !it.loading } }
+        chat.terminals.create()
+        val chatTab = chat.terminals.state.value.tabs.single()
+        chatTab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemonChat, CREATE)
+
+        chat.terminals.close(chatTab.id)
+        chat.close()
+        assertTrue(daemonChat.calls.none { it.first == CLOSE })
+
+        createdChat.countDown()
+        assertEquals(chatTab.id, awaitCall(daemonChat, CLOSE).string("terminalId"))
+        assertTrue(daemonChat.calls.none { it.first == RESIZE })
+    }
+
+    @Test
     fun aRefusedListStopsTheSpinnerAndSaysWhy() {
         val daemon = ScriptedDaemon("[]", failing = setOf(LIST))
         val connection = runBlocking { daemons.connect(daemon) }

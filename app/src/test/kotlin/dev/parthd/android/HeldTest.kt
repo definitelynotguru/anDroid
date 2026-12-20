@@ -105,16 +105,35 @@ class HeldTest {
     }
 
     @Test
+    fun createCloseGateClosesImmediatelyWhileWaitingWithoutRemoteClose() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+
+        assertFalse(gate.isCreated)
+        assertFalse(gate.isClosed)
+        assertTrue(gate.close())
+        assertTrue(gate.isClosed)
+        assertEquals(0, closes.get())
+
+        assertFalse(gate.beginCreate())
+        assertFalse(gate.close())
+        assertEquals(0, closes.get())
+    }
+
+    @Test
     fun createCloseGateClosesOnceWhenClosedAfterCreate() {
         val closes = AtomicInteger()
         val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
 
         assertFalse(gate.isCreated)
+        assertTrue(gate.beginCreate())
+        assertFalse(gate.beginCreate())
         assertTrue(gate.onCreated())
         assertTrue(gate.isCreated)
         assertEquals(0, closes.get())
 
         assertTrue(gate.close())
+        assertTrue(gate.isClosed)
         assertEquals(1, closes.get())
 
         assertFalse(gate.close())
@@ -126,10 +145,12 @@ class HeldTest {
         val closes = AtomicInteger()
         val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
 
+        assertTrue(gate.beginCreate())
         assertFalse(gate.close())
         assertEquals(0, closes.get())
 
         assertFalse(gate.onCreated())
+        assertTrue(gate.isClosed)
         assertEquals(1, closes.get())
 
         assertFalse(gate.close())
@@ -137,12 +158,29 @@ class HeldTest {
     }
 
     @Test
+    fun createCloseGateSettlesToClosedWithoutRemoteCloseWhenCreateFails() {
+        val closes = AtomicInteger()
+        val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+
+        assertTrue(gate.beginCreate())
+        gate.onCreateFailed()
+        assertTrue(gate.isClosed)
+        assertFalse(gate.isCreated)
+        assertFalse(gate.close())
+        assertEquals(0, closes.get())
+    }
+
+    @Test
     fun createCloseGateNeverClosesWhenInFlightCreateFailsAfterClose() {
         val closes = AtomicInteger()
         val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
 
+        assertTrue(gate.beginCreate())
         assertFalse(gate.close())
         assertFalse(gate.close())
+        gate.onCreateFailed()
+        assertTrue(gate.isClosed)
+        assertFalse(gate.onCreated())
         assertEquals(0, closes.get())
     }
 
@@ -152,7 +190,9 @@ class HeldTest {
         val gate = CreateCloseGate(alreadyCreated = true) { closes.incrementAndGet() }
 
         assertTrue(gate.isCreated)
+        assertFalse(gate.beginCreate())
         assertTrue(gate.close())
+        assertTrue(gate.isClosed)
         assertEquals(1, closes.get())
         assertFalse(gate.close())
         assertEquals(1, closes.get())
@@ -165,6 +205,7 @@ class HeldTest {
             repeat(200) {
                 val closes = AtomicInteger()
                 val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+                assertTrue(gate.beginCreate())
                 val barrier = CyclicBarrier(2)
                 val createdFuture = pool.submit<Boolean> {
                     barrier.await(5, TimeUnit.SECONDS)
@@ -179,6 +220,38 @@ class HeldTest {
                 assertEquals(1, closes.get())
                 assertEquals(createdReturn, closeReturn)
                 assertFalse(gate.isCreated)
+                assertTrue(gate.isClosed)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun createCloseGateConcurrentBeginCreateAndCloseAdmitsOnlyOneWinner() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(200) {
+                val closes = AtomicInteger()
+                val gate = CreateCloseGate(alreadyCreated = false) { closes.incrementAndGet() }
+                val barrier = CyclicBarrier(2)
+                val beginFuture = pool.submit<Boolean> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    gate.beginCreate()
+                }
+                val closeFuture = pool.submit<Boolean> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    gate.close()
+                }
+                val began = beginFuture.get(5, TimeUnit.SECONDS)
+                val closedImmediately = closeFuture.get(5, TimeUnit.SECONDS)
+                assertEquals(!began, closedImmediately)
+                assertEquals(0, closes.get())
+                if (began) {
+                    assertFalse(gate.onCreated())
+                    assertEquals(1, closes.get())
+                }
+                assertTrue(gate.isClosed)
             }
         } finally {
             pool.shutdownNow()

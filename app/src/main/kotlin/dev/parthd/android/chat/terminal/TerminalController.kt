@@ -23,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,10 +40,10 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -93,6 +95,8 @@ class TerminalController(
     private val folder: Flow<String?> = emptyFlow(),
     /** Synchronous authoritative folder read when readiness arrives before [folder] collects. */
     private val currentFolder: (() -> String?)? = null,
+    /** Surviving parent scope for remote close calls after [scope] cancels (e.g. leaving the chat). */
+    private val closeScope: CoroutineScope = scope,
 ) {
     private val _state = MutableStateFlow(TerminalsState(cwd = resolveCwd(fallback = null)))
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
@@ -197,8 +201,12 @@ class TerminalController(
         }
         // Leaving the chat keeps its PTYs on the machine for the next visit, but each session's writer
         // thread and transcript live on the phone and would otherwise outlive the chat.
-        scope.coroutineContext.job.invokeOnCompletion {
-            synchronized(lock) { remotes.values.toList() }.forEach { it.detach() }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                synchronized(lock) { remotes.values.toList() }.forEach { it.detach() }
+            }
         }
     }
 
@@ -288,7 +296,9 @@ class TerminalController(
                     remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
                 }
                 // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
-                for (id in leftover) scope.launch { closeTerminal(id) { stretch } }
+                for (id in leftover) closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    withContext(NonCancellable) { closeTerminal(id) { stretch } }
+                }
                 for (remote in known) {
                     val info = byId[remote.id]
                     when {
@@ -424,7 +434,8 @@ class TerminalController(
 
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
             this.sink = sink
-            job = scope.launch {
+            if (gate.isClosed) return
+            val launched = scope.launch {
                 // A tab can lay out before the session loads, and its PTY then waits for the load.
                 link.first { it is Link.Online }
                 if (existing) {
@@ -437,16 +448,25 @@ class TerminalController(
                     // A resize during the fetch is newer than the size the start was called with.
                     sizes.compareAndSet(null, columns to rows)
                 } else {
-                    val result = call("create_terminal") {
-                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()))
+                    if (!gate.beginCreate()) return@launch
+                    val keepOpen = withContext(NonCancellable) {
+                        val result = call("create_terminal") {
+                            stretch().call(
+                                DaemonMethods.CreateTerminal,
+                                CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()),
+                            )
+                        }
+                        if (result?.success != true) {
+                            gate.onCreateFailed()
+                            val reason = result?.error ?: "The terminal did not start."
+                            output("\r\n[$reason]\r\n")
+                            closed(-1)
+                            false
+                        } else {
+                            gate.onCreated()
+                        }
                     }
-                    if (result?.success != true) {
-                        val reason = result?.error ?: "The terminal did not start."
-                        output("\r\n[$reason]\r\n")
-                        closed(-1)
-                        return@launch
-                    }
-                    if (!gate.onCreated()) return@launch
+                    if (!keepOpen) return@launch
                 }
                 launch {
                     // Keys typed while a write is out go together in the next one, so typing waits one round trip, not one per key.
@@ -463,6 +483,8 @@ class TerminalController(
                     call("resize_terminal") { stretch().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
                 }
             }
+            job = launched
+            if (gate.isClosed) launched.cancel()
         }
 
         // The writer thread hands over UTF-8 in 4 KiB pieces, which can split a character. The
@@ -503,7 +525,9 @@ class TerminalController(
         }
 
         private fun closeRemote() {
-            scope.launch { closeTerminal(id, ::stretch) }
+            closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) { closeTerminal(id, ::stretch) }
+            }
         }
 
         fun output(text: String) {

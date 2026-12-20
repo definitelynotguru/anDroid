@@ -13,7 +13,15 @@ import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiField
+import com.intellij.psi.PsiModifier
+import com.intellij.psi.PsiModifierListOwner
+import com.intellij.psi.PsiType
+import com.intellij.psi.PsiWildcardType
 import java.util.EnumSet
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtNullableType
+import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.uast.UArrayAccessExpression
 import org.jetbrains.uast.UBinaryExpression
 import org.jetbrains.uast.UBlockExpression
 import org.jetbrains.uast.UCallExpression
@@ -31,6 +39,7 @@ import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReferenceExpression
 import org.jetbrains.uast.UReturnExpression
 import org.jetbrains.uast.USimpleNameReferenceExpression
+import org.jetbrains.uast.UThisExpression
 import org.jetbrains.uast.UVariable
 import org.jetbrains.uast.UastBinaryOperator
 import org.jetbrains.uast.getParentOfType
@@ -39,6 +48,14 @@ import org.jetbrains.uast.toUElement
 import org.jetbrains.uast.visitor.AbstractUastVisitor
 
 class LifecycleScopeDetector : Detector(), SourceCodeScanner {
+
+    private sealed interface JobElement {
+        /** Guaranteed bound to a non-null parent Job (e.g. `parent.coroutineContext`, `SupervisorJob(nonNullParent)`). */
+        data object ParentBound : JobElement
+
+        /** Detached/root Job or context variable whose cancellation requires cancelling one of [cancellableTargets] or the scope itself. */
+        data class Unbound(val cancellableTargets: Set<PsiElement>) : JobElement
+    }
 
     override fun getApplicableUastTypes(): List<Class<out UElement>> = listOf(
         UCallExpression::class.java,
@@ -86,9 +103,10 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
         } else {
             null
         }
-        if (contextArg != null && isParentBoundContext(context, contextArg)) return
+        val effectiveJob = contextArg?.let { effectiveJobElement(context, it, HashSet()) }
+        if (effectiveJob is JobElement.ParentBound) return
 
-        val jobVarsInContext = contextArg?.let { referencedVariables(it) }.orEmpty()
+        val jobVarsInContext = (effectiveJob as? JobElement.Unbound)?.cancellableTargets.orEmpty()
         if (hasPairedCancelInOwner(context, node, jobVarsInContext)) return
 
         context.report(
@@ -100,14 +118,17 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
         )
     }
 
-    private fun isParentBoundContext(context: JavaContext, expr: UExpression): Boolean {
-        val parts = flattenPlus(expr)
-        var bound: Boolean? = null
-        for (part in parts) {
-            val partBound = classifyJobBinding(context, part, HashSet())
-            if (partBound != null) bound = partBound
+    private fun effectiveJobElement(
+        context: JavaContext,
+        expr: UExpression,
+        visited: MutableSet<PsiElement>,
+    ): JobElement? {
+        var effective: JobElement? = null
+        for (part in flattenPlus(expr)) {
+            val partJob = classifyJobElement(context, part, visited)
+            if (partJob != null) effective = partJob
         }
-        return bound == true
+        return effective
     }
 
     private fun flattenPlus(expr: UExpression): List<UExpression> {
@@ -121,57 +142,185 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
         return listOf(unwrapped)
     }
 
-    private fun classifyJobBinding(
+    private fun classifyJobElement(
         context: JavaContext,
         expr: UExpression,
         visited: MutableSet<PsiElement>,
-    ): Boolean? {
+    ): JobElement? {
         val unwrapped = expr.skipParenthesizedExprDown()
         if (unwrapped is UCallExpression) {
             val resolved = unwrapped.resolve() ?: return null
             val pkg = context.evaluator.getPackage(resolved)?.qualifiedName.orEmpty()
             if (pkg == COROUTINES_PKG && (resolved.name == "SupervisorJob" || resolved.name == "Job")) {
                 val arg = unwrapped.valueArguments.firstOrNull()?.let(::unwrapArg)
-                val isNullLiteral = (arg as? ULiteralExpression)?.isNull == true
-                return arg != null && !isNullLiteral
+                return if (arg != null && isGuaranteedNonNullParentJob(context, arg, HashSet())) {
+                    JobElement.ParentBound
+                } else {
+                    JobElement.Unbound(emptySet())
+                }
+            }
+            if (isJobType(context, resolved.returnType)) {
+                return JobElement.Unbound(emptySet())
             }
             return null
         }
         if (unwrapped is UQualifiedReferenceExpression) {
             val selector = unwrapped.selector.skipParenthesizedExprDown()
             if (selector is USimpleNameReferenceExpression && selector.identifier == "coroutineContext") {
-                return true
+                return JobElement.ParentBound
             }
-            return classifyJobBinding(context, selector, visited)
+            return classifyJobElement(context, selector, visited)
         }
         if (unwrapped is UReferenceExpression) {
             if (unwrapped is USimpleNameReferenceExpression && unwrapped.identifier == "coroutineContext") {
-                return true
+                return JobElement.ParentBound
             }
             val target = unwrapped.resolve() ?: return null
-            if (!visited.add(target)) return null
-            val uTarget = target.toUElement()
-            if (uTarget is UVariable) {
-                val init = uTarget.uastInitializer
-                if (init != null) return classifyJobBinding(context, init, visited)
+            val canon = canonicalTarget(target)
+            if (!visited.add(canon)) return null
+            try {
+                val uTarget = target.toUElement()
+                if (uTarget is UVariable) {
+                    val init = uTarget.uastInitializer
+                    if (init != null) {
+                        return when (val inner = effectiveJobElement(context, init, visited)) {
+                            is JobElement.ParentBound -> JobElement.ParentBound
+                            is JobElement.Unbound -> JobElement.Unbound(inner.cancellableTargets + canon)
+                            null -> if (isJobOrGenericContextType(context, uTarget.type)) JobElement.Unbound(setOf(canon)) else null
+                        }
+                    }
+                    if (isJobOrGenericContextType(context, uTarget.type)) {
+                        return JobElement.Unbound(setOf(canon))
+                    }
+                }
+                return null
+            } finally {
+                visited.remove(canon)
             }
-            return null
         }
         return null
     }
 
-    private fun referencedVariables(expr: UExpression): Set<PsiElement> {
-        val result = HashSet<PsiElement>()
-        expr.accept(object : AbstractUastVisitor() {
-            override fun visitSimpleNameReferenceExpression(node: USimpleNameReferenceExpression): Boolean {
-                val target = node.resolve()
-                if (target != null && target.toUElement() is UVariable) {
-                    result += canonicalTarget(target)
-                }
-                return false
+    private fun isGuaranteedNonNullParentJob(
+        context: JavaContext,
+        arg: UExpression,
+        visited: MutableSet<PsiElement>,
+    ): Boolean {
+        val unwrapped = arg.skipParenthesizedExprDown()
+        if ((unwrapped as? ULiteralExpression)?.isNull == true) return false
+        if (isCoroutineContextJobLookup(unwrapped)) return true
+        return !isNullableExpression(context, unwrapped, visited)
+    }
+
+    private fun isCoroutineContextJobLookup(expr: UExpression): Boolean {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        return when (unwrapped) {
+            is UArrayAccessExpression ->
+                isCoroutineContextExpr(unwrapped.receiver) &&
+                    unwrapped.indices.singleOrNull()?.let(::isJobKeyExpr) == true
+            is UCallExpression ->
+                unwrapped.methodName == "get" &&
+                    unwrapped.receiver?.let(::isCoroutineContextExpr) == true &&
+                    unwrapped.valueArguments.singleOrNull()?.let(::unwrapArg)?.let(::isJobKeyExpr) == true
+            is UQualifiedReferenceExpression -> {
+                val sel = unwrapped.selector.skipParenthesizedExprDown() as? UCallExpression
+                sel != null &&
+                    sel.methodName == "get" &&
+                    isCoroutineContextExpr(unwrapped.receiver) &&
+                    sel.valueArguments.singleOrNull()?.let(::unwrapArg)?.let(::isJobKeyExpr) == true
             }
-        })
-        return result
+            else -> false
+        }
+    }
+
+    private fun isCoroutineContextExpr(expr: UExpression): Boolean {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        return when (unwrapped) {
+            is USimpleNameReferenceExpression -> unwrapped.identifier == "coroutineContext"
+            is UQualifiedReferenceExpression ->
+                (unwrapped.selector.skipParenthesizedExprDown() as? USimpleNameReferenceExpression)?.identifier == "coroutineContext"
+            else -> false
+        }
+    }
+
+    private fun isJobKeyExpr(expr: UExpression): Boolean {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        val resolved = when (unwrapped) {
+            is UReferenceExpression -> unwrapped.resolve()
+            is UQualifiedReferenceExpression -> (unwrapped.selector.skipParenthesizedExprDown() as? UReferenceExpression)?.resolve()
+            else -> null
+        }
+        val fqn = when (resolved) {
+            is PsiClass -> resolved.qualifiedName
+            is PsiField -> resolved.containingClass?.qualifiedName
+            else -> null
+        }
+        return fqn == JOB_FQN || fqn == "$JOB_FQN.Key"
+    }
+
+    private fun isNullableExpression(
+        context: JavaContext,
+        expr: UExpression,
+        visited: MutableSet<PsiElement>,
+    ): Boolean {
+        val unwrapped = expr.skipParenthesizedExprDown()
+        if ((unwrapped as? ULiteralExpression)?.isNull == true) return true
+        if (unwrapped.sourcePsi is KtSafeQualifiedExpression) return true
+        if (unwrapped.getExpressionType()?.annotations?.any { it.qualifiedName?.endsWith(".Nullable") == true } == true) {
+            return true
+        }
+        if (unwrapped is UQualifiedReferenceExpression) {
+            return isNullableExpression(context, unwrapped.selector, visited)
+        }
+        if (unwrapped is UReferenceExpression) {
+            val target = unwrapped.resolve() ?: return false
+            if (hasNullableAnnotation(context, target as? PsiModifierListOwner)) return true
+            val nav = target.navigationElement ?: target
+            if (nav is KtCallableDeclaration && nav.typeReference?.typeElement is KtNullableType) return true
+            val uTarget = target.toUElement()
+            if (uTarget is UVariable) {
+                if (hasNullableAnnotation(context, uTarget.javaPsi as? PsiModifierListOwner)) return true
+                if ((uTarget.sourcePsi as? KtCallableDeclaration)?.typeReference?.typeElement is KtNullableType) return true
+                val init = uTarget.uastInitializer
+                if (init != null) {
+                    val canon = canonicalTarget(target)
+                    if (visited.add(canon)) {
+                        try {
+                            if (isNullableExpression(context, init, visited)) return true
+                        } finally {
+                            visited.remove(canon)
+                        }
+                    }
+                }
+            }
+            return false
+        }
+        if (unwrapped is UCallExpression) {
+            val resolved = unwrapped.resolve() ?: return false
+            if (hasNullableAnnotation(context, resolved)) return true
+            if ((resolved.navigationElement as? KtCallableDeclaration)?.typeReference?.typeElement is KtNullableType) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasNullableAnnotation(context: JavaContext, owner: PsiModifierListOwner?): Boolean {
+        if (owner == null) return false
+        if (owner.annotations.any { it.qualifiedName?.endsWith(".Nullable") == true }) return true
+        return context.evaluator.getAnnotations(owner, inHierarchy = false)
+            .any { it.qualifiedName?.endsWith(".Nullable") == true }
+    }
+
+    private fun isJobType(context: JavaContext, type: PsiType?): Boolean {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return false
+        return context.evaluator.inheritsFrom(psiClass, JOB_FQN, false)
+    }
+
+    private fun isJobOrGenericContextType(context: JavaContext, type: PsiType?): Boolean {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return false
+        if (psiClass.qualifiedName == COROUTINE_CONTEXT_FQN) return true
+        return context.evaluator.inheritsFrom(psiClass, JOB_FQN, false)
     }
 
     private fun hasPairedCancelInOwner(
@@ -339,17 +488,16 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
             return
         }
 
-        if (node.methodName != "close") return
-        val receiver = node.receiver?.skipParenthesizedExprDown() ?: return
+        if (node.methodName != "close" && node.methodName != "use") return
+        val receiver = (
+            node.receiver?.skipParenthesizedExprDown()
+                ?: if (node.methodName == "use") node.valueArguments.firstOrNull()?.let(::unwrapArg) else null
+            ) ?: return
         val receiverType = (receiver.getExpressionType() as? PsiClassType)?.resolve()?.qualifiedName
         if (receiverType != HOLD_FQN) return
 
-        val receiverTarget = (receiver as? UReferenceExpression)?.resolve()?.let(::canonicalTarget)
-            ?: ((receiver as? UQualifiedReferenceExpression)?.selector?.skipParenthesizedExprDown() as? UReferenceExpression)?.resolve()?.let(::canonicalTarget)
-            ?: return
-
         val enclosingLaunchLambda = findEnclosingRawLaunchLambda(context, node) ?: return
-        if (isDeclaredInside(receiverTarget, enclosingLaunchLambda)) return
+        if (!isExternallyAcquiredHold(receiver, enclosingLaunchLambda)) return
 
         context.report(
             UNSTRUCTURED_HOLD_ISSUE,
@@ -358,6 +506,36 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
             "Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. " +
                 "Pass the Hold to scope.launchHeld(hold) { ... } instead.",
         )
+    }
+
+    private fun isExternallyAcquiredHold(
+        receiver: UExpression,
+        enclosingLaunchLambda: ULambdaExpression,
+    ): Boolean {
+        val unwrapped = receiver.skipParenthesizedExprDown()
+        if (unwrapped is UQualifiedReferenceExpression) {
+            var root: UExpression = unwrapped.receiver.skipParenthesizedExprDown()
+            while (root is UQualifiedReferenceExpression) {
+                root = root.receiver.skipParenthesizedExprDown()
+            }
+            if (root is UCallExpression) return false
+            if (root is UReferenceExpression) {
+                val rootTarget = root.resolve()?.let(::canonicalTarget)
+                if (rootTarget != null && isDeclaredInside(rootTarget, enclosingLaunchLambda)) return false
+                if (root is USimpleNameReferenceExpression && isLocalNameDeclaredInside(root.identifier, enclosingLaunchLambda)) {
+                    return false
+                }
+            }
+            val selectorTarget = (unwrapped.selector.skipParenthesizedExprDown() as? UReferenceExpression)
+                ?.resolve()?.let(::canonicalTarget)
+                ?: return false
+            return root is UThisExpression || !isDeclaredInside(selectorTarget, enclosingLaunchLambda)
+        }
+        if (unwrapped is UReferenceExpression) {
+            val target = unwrapped.resolve()?.let(::canonicalTarget) ?: return false
+            return !isDeclaredInside(target, enclosingLaunchLambda)
+        }
+        return false
     }
 
     private fun isDiscardedResult(call: UCallExpression): Boolean {
@@ -370,6 +548,20 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
             expr = parent
             parent = parent.uastParent
         }
+        if (parent is UReturnExpression) {
+            val jumpTarget = parent.jumpTarget
+            if (jumpTarget is ULambdaExpression) {
+                return isUnitReturningLambda(jumpTarget)
+            }
+            val returnParent = parent.uastParent
+            if (returnParent is UBlockExpression && returnParent.uastParent is ULambdaExpression) {
+                return isUnitReturningLambda(returnParent.uastParent as ULambdaExpression)
+            }
+            return false
+        }
+        if (parent is ULambdaExpression) {
+            return isUnitReturningLambda(parent)
+        }
         val block = parent as? UBlockExpression ?: return false
         val isLastInBlock = block.expressions.lastOrNull()?.let { sameUast(it, expr) } == true
         if (!isLastInBlock) return true
@@ -377,9 +569,37 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
         val blockParent = block.uastParent
         return when (blockParent) {
             is UMethod -> blockParent.returnType?.canonicalText in UNIT_RETURN_TYPES
-            is ULambdaExpression -> false
+            is ULambdaExpression -> isUnitReturningLambda(blockParent)
             else -> true
         }
+    }
+
+    private fun isUnitReturningLambda(lambda: ULambdaExpression): Boolean {
+        val type = (lambda.functionalInterfaceType ?: lambda.getExpressionType()) as? PsiClassType ?: return false
+        val resolved = type.resolve() ?: return false
+        val fqn = resolved.qualifiedName.orEmpty()
+        if (fqn.startsWith("kotlin.jvm.functions.Function") || fqn.startsWith("kotlin.coroutines.SuspendFunction")) {
+            val params = type.parameters
+            val last = params.lastOrNull() ?: return false
+            if (isUnitType(last)) return true
+            // Suspend lambdas lower to FunctionN<..., ? super Continuation<? super R>, Object>.
+            if (params.size >= 2) {
+                val contRaw = params[params.size - 2]
+                val continuation = ((contRaw as? PsiWildcardType)?.bound ?: contRaw) as? PsiClassType
+                if (continuation?.resolve()?.qualifiedName == "kotlin.coroutines.Continuation") {
+                    val contArg = continuation.parameters.singleOrNull()
+                    if (contArg != null && isUnitType(contArg)) return true
+                }
+            }
+            return false
+        }
+        val sam = resolved.methods.singleOrNull { it.hasModifierProperty(PsiModifier.ABSTRACT) }
+        return sam?.returnType?.let(::isUnitType) == true
+    }
+
+    private fun isUnitType(type: PsiType): Boolean {
+        val unwrapped = (type as? PsiWildcardType)?.bound ?: type
+        return unwrapped.canonicalText in UNIT_RETURN_TYPES
     }
 
     private fun findEnclosingRawLaunchLambda(context: JavaContext, node: UElement): ULambdaExpression? {
@@ -411,14 +631,36 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
     }
 
     private fun isDeclaredInside(target: PsiElement, container: UElement): Boolean {
+        var curU: UElement? = target.toUElement()
+        while (curU != null) {
+            if (sameUast(curU, container)) return true
+            curU = curU.uastParent
+        }
         val containerPsi = container.sourcePsi ?: return false
-        val targetPsi = target.navigationElement ?: target
-        var cur: PsiElement? = targetPsi
-        while (cur != null) {
-            if (cur == containerPsi) return true
-            cur = cur.parent
+        for (start in listOfNotNull(target.toUElement()?.sourcePsi, target.navigationElement, target)) {
+            var cur: PsiElement? = start
+            while (cur != null) {
+                if (cur == containerPsi) return true
+                cur = cur.parent
+            }
         }
         return false
+    }
+
+    private fun isLocalNameDeclaredInside(name: String, container: UElement): Boolean {
+        var found = false
+        container.accept(object : AbstractUastVisitor() {
+            override fun visitVariable(node: UVariable): Boolean {
+                if (node.name == name) {
+                    found = true
+                    return true
+                }
+                return found
+            }
+
+
+        })
+        return found
     }
 
     private fun canonicalTarget(element: PsiElement): PsiElement = element.navigationElement ?: element
@@ -441,7 +683,9 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
 
     companion object {
         private const val COROUTINES_PKG = "kotlinx.coroutines"
+        private const val COROUTINE_CONTEXT_FQN = "kotlin.coroutines.CoroutineContext"
         private const val GLOBAL_SCOPE_FQN = "kotlinx.coroutines.GlobalScope"
+        private const val JOB_FQN = "kotlinx.coroutines.Job"
         private const val HOLD_FQN = "dev.parthd.android.Hold"
         private val SCOPE_PASSTHROUGH_FUNCTIONS = setOf("also", "apply")
         private val UNIT_RETURN_TYPES = setOf("void", "kotlin.Unit", "Unit")

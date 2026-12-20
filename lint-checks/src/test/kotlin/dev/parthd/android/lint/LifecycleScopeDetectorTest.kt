@@ -109,7 +109,7 @@ class LifecycleScopeDetectorTest {
     }
 
     @Test
-    fun rejectsParentlessSupervisorJobOverridingParentContext() {
+    fun rejectsParentlessSupervisorJobOverridingParentContextEvenWhenParentCancels() {
         check(
             kotlin(
                 """
@@ -117,20 +117,86 @@ class LifecycleScopeDetectorTest {
 
                 import kotlinx.coroutines.CoroutineScope
                 import kotlinx.coroutines.SupervisorJob
+                import kotlinx.coroutines.cancel
 
-                class Child(parent: CoroutineScope) {
+                class Child(private val parent: CoroutineScope) {
                     private val detached = CoroutineScope(parent.coroutineContext + SupervisorJob())
+
+                    fun close() {
+                        parent.cancel()
+                    }
                 }
                 """,
             ).indented(),
         ).expect(
             """
-            src/dev/parthd/android/Child.kt:7: Error: Detached CoroutineScope has no parent Job and no paired .cancel() in its owner, so coroutines launched on it can outlive the owner and leak resources. Bind it to a parent Job with SupervisorJob(parentScope.coroutineContext[Job]), call .cancel() when the owner closes, or pass an existing owner scope. [DetachedCoroutineScope]
+            src/dev/parthd/android/Child.kt:8: Error: Detached CoroutineScope has no parent Job and no paired .cancel() in its owner, so coroutines launched on it can outlive the owner and leak resources. Bind it to a parent Job with SupervisorJob(parentScope.coroutineContext[Job]), call .cancel() when the owner closes, or pass an existing owner scope. [DetachedCoroutineScope]
                 private val detached = CoroutineScope(parent.coroutineContext + SupervisorJob())
                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             1 errors, 0 warnings
             """.trimIndent(),
         )
+    }
+
+    @Test
+    fun rejectsNullableParentJobPassedToSupervisorJob() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.Dispatchers
+                import kotlinx.coroutines.Job
+                import kotlinx.coroutines.SupervisorJob
+
+                class NullableParent(private val parentJob: Job?) {
+                    private val fromParam = CoroutineScope(SupervisorJob(parentJob) + Dispatchers.IO)
+
+                    fun makeLocal() {
+                        val maybe: Job? = parentJob
+                        val fromLocal = CoroutineScope(SupervisorJob(maybe))
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/NullableParent.kt:9: Error: Detached CoroutineScope has no parent Job and no paired .cancel() in its owner, so coroutines launched on it can outlive the owner and leak resources. Bind it to a parent Job with SupervisorJob(parentScope.coroutineContext[Job]), call .cancel() when the owner closes, or pass an existing owner scope. [DetachedCoroutineScope]
+                private val fromParam = CoroutineScope(SupervisorJob(parentJob) + Dispatchers.IO)
+                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/NullableParent.kt:13: Error: Detached CoroutineScope has no parent Job and no paired .cancel() in its owner, so coroutines launched on it can outlive the owner and leak resources. Bind it to a parent Job with SupervisorJob(parentScope.coroutineContext[Job]), call .cancel() when the owner closes, or pass an existing owner scope. [DetachedCoroutineScope]
+                    val fromLocal = CoroutineScope(SupervisorJob(maybe))
+                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun allowsParentBoundContextAliasedThroughValWithPlus() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.Dispatchers
+                import kotlinx.coroutines.Job
+                import kotlinx.coroutines.SupervisorJob
+
+                class AliasedContext(parent: CoroutineScope, nonNullParentJob: Job) {
+                    private val ctxDispatcher = parent.coroutineContext + Dispatchers.IO
+                    private val childDispatcher = CoroutineScope(ctxDispatcher)
+
+                    private val ctxSupervisor = parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job])
+                    private val childSupervisor = CoroutineScope(ctxSupervisor)
+
+                    private val childNonNullJob = CoroutineScope(SupervisorJob(nonNullParentJob) + Dispatchers.Default)
+                }
+                """,
+            ).indented(),
+        ).expectClean()
     }
 
     @Test
@@ -241,27 +307,70 @@ class LifecycleScopeDetectorTest {
     }
 
     @Test
-    fun rejectsDiscardedHoldReturnValue() {
+    fun rejectsHoldUseInsideRawLaunchOnExternalHold() {
         check(
             kotlin(
                 """
                 package dev.parthd.android.machines
 
                 import dev.parthd.android.Hold
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.launch
 
-                class Leaker {
-                    fun acquire() {
-                        Hold.once {}
+                class Machines(private val scope: CoroutineScope) {
+                    fun wake(clear: () -> Unit) {
+                        val hold = Hold.once(clear)
+                        scope.launch {
+                            hold.use {
+                                // wake
+                            }
+                        }
                     }
                 }
                 """,
             ).indented(),
         ).expect(
             """
-            src/dev/parthd/android/machines/Leaker.kt:7: Error: Hold acquired but discarded without closing or handing to scope.launchHeld(hold) or hold.use { ... }. Bind the Hold to launchHeld or AutoCloseable.use so it cannot leak. [UnstructuredHoldRelease]
+            src/dev/parthd/android/machines/Machines.kt:11: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        hold.use {
+                        ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsDiscardedHoldReturnValueInBlockAndUnitLambdas() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.machines
+
+                import dev.parthd.android.Hold
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.launch
+
+                class Leaker(private val scope: CoroutineScope) {
+                    fun acquire(keys: List<String>) {
+                        Hold.once {}
+                        keys.forEach { Hold.once {} }
+                        scope.launch { Hold.once {} }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/machines/Leaker.kt:9: Error: Hold acquired but discarded without closing or handing to scope.launchHeld(hold) or hold.use { ... }. Bind the Hold to launchHeld or AutoCloseable.use so it cannot leak. [UnstructuredHoldRelease]
                     Hold.once {}
                     ~~~~~~~~~~~~
-            1 errors, 0 warnings
+            src/dev/parthd/android/machines/Leaker.kt:10: Error: Hold acquired but discarded without closing or handing to scope.launchHeld(hold) or hold.use { ... }. Bind the Hold to launchHeld or AutoCloseable.use so it cannot leak. [UnstructuredHoldRelease]
+                    keys.forEach { Hold.once {} }
+                                   ~~~~~~~~~~~~
+            src/dev/parthd/android/machines/Leaker.kt:11: Error: Hold acquired but discarded without closing or handing to scope.launchHeld(hold) or hold.use { ... }. Bind the Hold to launchHeld or AutoCloseable.use so it cannot leak. [UnstructuredHoldRelease]
+                    scope.launch { Hold.once {} }
+                                   ~~~~~~~~~~~~
+            3 errors, 0 warnings
             """.trimIndent(),
         )
     }
@@ -276,6 +385,7 @@ class LifecycleScopeDetectorTest {
                 import dev.parthd.android.Hold
                 import dev.parthd.android.launchHeld
                 import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.launch
 
                 class GoodHolder(private val scope: CoroutineScope) {
                     fun wake(clear: () -> Unit) {
@@ -292,6 +402,20 @@ class LifecycleScopeDetectorTest {
                     }
 
                     fun show(hide: () -> Unit): () -> Unit = Hold.once(hide)::close
+
+                    fun makeAll(keys: List<String>): List<Hold> = keys.map { Hold.once {} }
+
+                    fun consumeInsideLaunch(items: List<Pick>) {
+                        scope.launch {
+                            for (pick in items) {
+                                pick.hold.use {
+                                    // work
+                                }
+                            }
+                        }
+                    }
+
+                    class Pick(val hold: Hold)
                 }
                 """,
             ).indented(),
