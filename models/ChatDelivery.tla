@@ -57,7 +57,8 @@ VARIABLES
     ftResume,
     ftError,
     ftNextSid,
-    ftRetries,
+    ftRefusedRetries,
+    ftUnknownRetries,
     ftRpc,
     pollState,
     pollCancelling,
@@ -74,8 +75,8 @@ vars == <<
     ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
     ordRpc, ordRestoredDraft, ordLookupId,
     ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
-    ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue, restoredQueue,
-    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc,
+    ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
+    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries, ftRpc,
     pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
     transientErrors
 >>
@@ -218,7 +219,8 @@ Init ==
     /\ ftResume = FALSE
     /\ ftError = FALSE
     /\ ftNextSid = IF StartFromPersistedRefused THEN 2 ELSE 1
-    /\ ftRetries = 0
+    /\ ftRefusedRetries = 0
+    /\ ftUnknownRetries = 0
     /\ ftRpc = NoFtRpc
     /\ pollState = "Idle"
     /\ pollCancelling = FALSE
@@ -262,7 +264,7 @@ SocketDrop ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    pollState, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -276,7 +278,7 @@ SocketReconnect ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -291,7 +293,7 @@ ChatObserveDisconnect(s) ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -310,7 +312,7 @@ ChatAttachLoaded(s) ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
                    restoredQueue, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 ChatAttachPublish(s) ==
@@ -344,7 +346,7 @@ ChatAttachPublish(s) ==
                    ordRpc, ordLookupId,
                    ordBStarted, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
                    ordBSub1Stored, ordRpcB, ordBLookupId,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -396,7 +398,7 @@ OrdinaryPost(s) ==
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSub1Stored,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -442,7 +444,7 @@ OrdinaryResendRestoredDraft(s) ==
                    ordLogical1Id, ordLogical2Id, ordSub1Stored,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -493,7 +495,7 @@ OrdinaryPostB ==
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordEndedWhileInFlight, ordSub1Stored,
                    ordRpc, ordRestoredDraft, ordLookupId, ordBSub1Stored,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -537,7 +539,7 @@ OrdinaryResendRestoredDraftB ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBLogical, ordBLogical1Id, ordBLogical2Id, ordBSub1Stored,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -559,7 +561,7 @@ DaemonHandleOrdinarySend ==
                    ordSupersededByOrdinary, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -581,7 +583,7 @@ DaemonHandleOrdinaryB ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -603,7 +605,7 @@ OrdinaryRpcTimeout ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -656,7 +658,7 @@ OrdinaryPostFinish ==
                    ordSub1Stored, ordBStarted, ordBState, ordBAttempts, ordBLogical,
                    ordBLogical1Id, ordBLogical2Id, ordBSub1Stored, ordRpcB,
                    ordBLookupId, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 OrdinaryPostBFinish ==
@@ -708,7 +710,7 @@ OrdinaryPostBFinish ==
                    ordSub1Stored, ordRpc, ordLookupId,
                    ordBStarted, ordBLogical, ordBLogical1Id, ordBLogical2Id,
                    ordBSub1Stored, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 \* Per-attempt replacement lookup completion for A (independent of B).
@@ -746,7 +748,7 @@ OrdinaryLookupFinishA ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBLookupId,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -786,7 +788,7 @@ OrdinaryLookupFinishB ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordLookupId,
                    ordBStarted, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
                    ordBSub1Stored, ordRpcB,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -808,7 +810,7 @@ FirstTurnCreate ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollState, pollCancelling, pollStretch,
                    pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnStartSend ==
@@ -826,7 +828,7 @@ FirstTurnStartSend ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -846,7 +848,7 @@ DaemonHandleInit ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -863,7 +865,7 @@ FirstTurnRpcTimeout ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, pollState, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnStartFinish ==
@@ -895,7 +897,7 @@ FirstTurnStartFinish ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
+                   ftSessionId, ftNextSid, ftRefusedRetries, ftUnknownRetries, pollState, pollCancelling,
                    pollStretch, pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnDeliverStart ==
@@ -932,7 +934,7 @@ FirstTurnDeliverStart ==
                    ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState,
+                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries, pollState,
                    pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -954,7 +956,7 @@ DaemonHandleFirstAdd ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -981,7 +983,7 @@ FirstTurnDeliverFinish ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
+                   ftSessionId, ftNextSid, ftRefusedRetries, ftUnknownRetries, pollState, pollCancelling,
                    pollStretch, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
 
@@ -992,8 +994,8 @@ FirstTurnRetryRefused ==
     /\ chatStretch[ftSessionId] = readyStretch
     /\ (AllowOverlappingDurableSend \/ ~(ordSession = ftSessionId /\ ordState = "InFlight"))
     /\ ftRpc.op = None
-    /\ ftRetries < 1
-    /\ ftRetries' = ftRetries + 1
+    /\ ftRefusedRetries < 1
+    /\ ftRefusedRetries' = ftRefusedRetries + 1
     /\ ftPhase' = "Delivering"
     /\ ftRpc' = [
          op |-> "add",
@@ -1017,7 +1019,7 @@ FirstTurnRetryRefused ==
                    ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, pollState, pollCancelling,
+                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftUnknownRetries, pollState, pollCancelling,
                    pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
 
@@ -1025,8 +1027,8 @@ FirstTurnRetryUnknown ==
     /\ ftPhase = "Unknown"
     /\ ftError = TRUE
     /\ pollState = "Idle"
-    /\ ftRetries < 1
-    /\ ftRetries' = ftRetries + 1
+    /\ ftUnknownRetries < 1
+    /\ ftUnknownRetries' = ftUnknownRetries + 1
     /\ ftError' = FALSE
     /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
@@ -1035,7 +1037,7 @@ FirstTurnRetryUnknown ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRpc,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRefusedRetries, ftRpc,
                    pollState, pollCancelling, pollStretch, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -1060,7 +1062,7 @@ PollEnterStretch ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, pollBudget, transientErrors>>
 
 PollWorkerExit ==
@@ -1075,7 +1077,7 @@ PollWorkerExit ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
 PollRefreshHeadersArrived ==
@@ -1091,7 +1093,7 @@ PollRefreshHeadersArrived ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 PollRefreshBodyDone ==
@@ -1118,7 +1120,7 @@ PollRefreshBodyDone ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, transientErrors>>
 
 PollCheckSuccess ==
@@ -1157,7 +1159,7 @@ PollCheckSuccess ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftSessionId, ftError, ftNextSid, ftRetries, ftRpc, pollBudget,
+                   ftSessionId, ftError, ftNextSid, ftRefusedRetries, ftUnknownRetries, ftRpc, pollBudget,
                    transientErrors>>
 
 PollCheckTransientError ==
@@ -1175,7 +1177,7 @@ PollCheckTransientError ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks>>
 
 PollBackoffDone ==
@@ -1193,7 +1195,7 @@ PollBackoffDone ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
+                   ftRefusedRetries, ftUnknownRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
 PollDebit ==
@@ -1205,7 +1207,7 @@ PollDebit ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, transientErrors>>
 
 ClockTick ==
@@ -1236,7 +1238,7 @@ ClockTick ==
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRefusedRetries, ftUnknownRetries,
                    ftRpc, transientErrors>>
 
 Next ==
@@ -1351,7 +1353,8 @@ TypeOK ==
     /\ ftResume \in BOOLEAN
     /\ ftError \in BOOLEAN
     /\ ftNextSid \in 1..3
-    /\ ftRetries \in 0..1
+    /\ ftRefusedRetries \in 0..1
+    /\ ftUnknownRetries \in 0..1
     /\ pollState \in {"Idle", "RefreshingHeaders", "RefreshingBody", "Checking", "Backoff", "AwaitingDebit"}
     /\ pollCancelling \in BOOLEAN
     /\ pollStretch \in 0..(MaxFaults + 1)

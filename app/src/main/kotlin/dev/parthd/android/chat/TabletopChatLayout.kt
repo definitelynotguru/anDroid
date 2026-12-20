@@ -398,19 +398,22 @@ private fun TabletopDeckLayout(
             Constraints.Infinity
         }
 
-        val bannerPlaceable: Placeable
-        val composerPlaceable: Placeable
-        if (hasPendingPrompt) {
-            val minPromptPx = TabletopMinPromptHeight.roundToPx()
-            val remainingForBanners = if (boundedViewport) belowQuick - minPromptPx - gapPx else -1
-            val boundedBanners = boundedViewport && remainingForBanners >= minBannerPx
-            val bannerMaxH = if (boundedBanners) remainingForBanners else Constraints.Infinity
-            val bannerMaxDp = if (boundedBanners) remainingForBanners.toDp() else null
-            bannerPlaceable = subcompose("banners") {
+        fun measureBanners(remainingPx: Int): Placeable {
+            val boundedBanners = boundedViewport && remainingPx >= minBannerPx
+            val bannerMaxH = if (boundedBanners) remainingPx else Constraints.Infinity
+            val bannerMaxDp = if (boundedBanners) remainingPx.toDp() else null
+            return subcompose("banners") {
                 Box(Modifier.fillMaxWidth()) { banners(bannerMaxDp) }
             }.single().measure(
                 Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerMaxH),
             )
+        }
+
+        val bannerPlaceable: Placeable
+        val composerPlaceable: Placeable
+        if (hasPendingPrompt) {
+            val minPromptPx = TabletopMinPromptHeight.roundToPx()
+            bannerPlaceable = measureBanners(if (boundedViewport) belowQuick - minPromptPx - gapPx else -1)
             val bannerH = bannerPlaceable.height
             val bannerGap = if (bannerH > 0) gapPx else 0
             val composerBudget = if (boundedViewport) {
@@ -433,15 +436,7 @@ private fun TabletopDeckLayout(
             }.single().measure(
                 Constraints(minWidth = contentWidth, maxWidth = contentWidth, minHeight = 0, maxHeight = Constraints.Infinity),
             )
-            val remainingForBanners = if (boundedViewport) belowQuick - composerPlaceable.height - gapPx else -1
-            val boundedBanners = boundedViewport && remainingForBanners >= minBannerPx
-            val bannerMaxH = if (boundedBanners) remainingForBanners else Constraints.Infinity
-            val bannerMaxDp = if (boundedBanners) remainingForBanners.toDp() else null
-            bannerPlaceable = subcompose("banners") {
-                Box(Modifier.fillMaxWidth()) { banners(bannerMaxDp) }
-            }.single().measure(
-                Constraints(minWidth = 0, maxWidth = contentWidth, minHeight = 0, maxHeight = bannerMaxH),
-            )
+            bannerPlaceable = measureBanners(if (boundedViewport) belowQuick - composerPlaceable.height - gapPx else -1)
         }
 
         val showBanners = bannerPlaceable.height > 0

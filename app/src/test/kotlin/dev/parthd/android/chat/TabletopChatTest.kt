@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -1072,14 +1073,14 @@ class TabletopChatTest {
     @Test
     fun tabletopWorkingDurationPreservesStartTimeAcrossApprovalPause() {
         val (_, chat) = openChat(workingState = "executing_tool")
-        var nowMs = 10_000L
+        val nowMs = AtomicLong(10_000L)
 
         compose.setContent {
             val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
             FactoryTheme(dark = true) {
                 CompositionLocalProvider(
                     LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx),
-                    LocalTabletopClock provides { nowMs },
+                    LocalTabletopClock provides { nowMs.get() },
                 ) {
                     Box(Modifier.size(841.dp, 673.dp)) {
                         ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
@@ -1090,7 +1091,7 @@ class TabletopChatTest {
         compose.waitForIdle()
 
         // Pause for a permission prompt at 15s, approve at 25s: elapsed continues from 10_000L (25s), not reset to 0s.
-        nowMs = 25_000L
+        nowMs.set(25_000L)
         val request = PermissionRequest(
             SESSION,
             "perm-duration-pause",
@@ -1112,9 +1113,10 @@ class TabletopChatTest {
             compose.waitForIdle()
             compose.onNodeWithText("Waiting for you").assertIsDisplayed()
 
-            nowMs = 35_000L
+            nowMs.set(35_000L)
             compose.onNodeWithText("Yes, allow").performScrollTo().performClick()
             t.join(5_000)
+            runBlocking { chat.state.await { it.pendingPermissions.isEmpty() } }
             compose.waitForIdle()
             compose.onNodeWithText("Working · 25s").assertIsDisplayed()
         } finally {

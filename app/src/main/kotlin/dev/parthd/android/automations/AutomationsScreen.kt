@@ -206,9 +206,14 @@ internal fun AutomationsScreen(
                         }
                         ColumnHeaderRow()
                         val listState = rememberLazyListState()
-                        LaunchedEffect(activeTab, query, triggerFilter, statusFilter) {
-                            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                                listState.scrollToItem(0)
+                        val filterKey = listOf(activeTab, query, triggerFilter, statusFilter)
+                        var lastFilterKey by remember { mutableStateOf(filterKey) }
+                        LaunchedEffect(filterKey) {
+                            if (filterKey != lastFilterKey) {
+                                lastFilterKey = filterKey
+                                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                                    listState.scrollToItem(0)
+                                }
                             }
                         }
                         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {

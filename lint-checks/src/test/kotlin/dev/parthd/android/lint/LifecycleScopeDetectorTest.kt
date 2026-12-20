@@ -468,6 +468,45 @@ class LifecycleScopeDetectorTest {
     }
 
     @Test
+    fun rejectsMutableLocalHoldReassignedFromExternalInsideRawLaunch() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.machines
+
+                import dev.parthd.android.Hold
+                import kotlinx.coroutines.CoroutineScope
+                import kotlinx.coroutines.launch
+
+                class MutableLeak(private val scope: CoroutineScope) {
+                    fun bad(external: Hold) {
+                        scope.launch {
+                            var alias = Hold.NoOp
+                            alias = external
+                            alias.close()
+
+                            var other = Hold.once {}
+                            other = external
+                            other.use {}
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/machines/MutableLeak.kt:12: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        alias.close()
+                        ~~~~~~~~~~~~~
+            src/dev/parthd/android/machines/MutableLeak.kt:16: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                        other.use {}
+                        ~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun allowsLaunchHeldAndUse() {
         check(
             kotlin(

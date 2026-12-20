@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import dev.parthd.android.Hold
 import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import kotlinx.coroutines.job
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,7 +27,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -184,7 +187,14 @@ class SpecHandoffTest {
 
         daemon.notify(created("s-new", handoffId))
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
-        delay(300)
+        @Suppress("UNCHECKED_CAST")
+        val openMap = ChatSessions::class.java.getDeclaredField("open").apply { isAccessible = true }.get(chats) as Map<SessionKey, ChatController>
+        @Suppress("UNCHECKED_CAST")
+        val holdsMap = ChatSessions::class.java.getDeclaredField("holds").apply { isAccessible = true }.get(chats) as Map<SessionKey, Int>
+        val handoffKey = SessionKey(MachineId("box"), "s-new")
+        withTimeout(5_000) { while (synchronized(openMap) { handoffKey in holdsMap }) delay(10) }
+        val keptOpen = synchronized(openMap) { openMap[handoffKey] }
+        assertNotNull("refused handoff chat must stay open after its hold releases", keptOpen)
 
         val loadsBeforeOpen = daemon.calls.count {
             it.first == "daemon.load_session" && it.second["sessionId"]?.jsonPrimitive?.content == "s-new"
@@ -192,6 +202,7 @@ class SpecHandoffTest {
         assertEquals(1, loadsBeforeOpen)
 
         val opened = chats.open("box", "s-new")
+        assertSame(keptOpen, opened)
         assertEquals(ChatStatus.Ready, opened.status.value)
         assertEquals("Implement the approved spec", withTimeout(5_000) { opened.restoredDrafts.first { it.isNotEmpty() }.first().text })
         delay(300)

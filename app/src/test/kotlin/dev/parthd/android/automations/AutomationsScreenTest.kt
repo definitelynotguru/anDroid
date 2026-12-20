@@ -3,6 +3,7 @@ package dev.parthd.android.automations
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -574,7 +575,53 @@ class AutomationsScreenTest {
     }
 
     @Test
-    fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, _, _, repo ->
+    fun returningToAutomationsPreservesSavedScrollPositionUntilFiltersChange() {
+        val many = AutomationLists(
+            automations = (0 until 30).map { i ->
+                Automation(
+                    id = "p$i",
+                    name = "Private automation $i",
+                    prompt = "Run task $i",
+                    triggerType = "schedule",
+                    schedule = NonBlankString("0 2 * * *"),
+                    status = "active",
+                    privacyLevel = "private",
+                )
+            },
+            ciWorkflows = emptyList(),
+            ciJobs = emptyList(),
+            githubConnected = true,
+        )
+        var shown by mutableStateOf(true)
+        compose.setContent {
+            val holder = rememberSaveableStateHolder()
+            FactoryTheme {
+                if (shown) {
+                    holder.SaveableStateProvider("automations") {
+                        AutomationsScreen(state = CloudState.Loaded(many), onRefresh = {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag(AUTOMATIONS_LIST_TAG).performScrollToIndex(25)
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 25").assertIsDisplayed()
+
+        shown = false
+        compose.waitForIdle()
+        shown = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 25").assertIsDisplayed()
+
+        compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_TAB_PRIVATE_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Private automation 0").assertIsDisplayed()
+    }
+
+    @Test
+    fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, _, _, _, repo ->
         compose.setContent {
             FactoryTheme {
                 val state = repo.collectShown()
@@ -593,7 +640,7 @@ class AutomationsScreenTest {
     }
 
     @Test
-    fun leavingScreenHidesFeedAndStopsPeriodicPolling() = withLiveAutomationsRepo(200.milliseconds) { server, client, inFlight, repo ->
+    fun leavingScreenHidesFeedAndStopsPeriodicPolling() = withLiveAutomationsRepo(200.milliseconds) { server, client, inFlight, admitted, repo ->
         var shown by mutableStateOf(true)
         compose.setContent {
             FactoryTheme {
@@ -606,7 +653,7 @@ class AutomationsScreenTest {
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithTextSafe("Live scheduled check") }
         // Observe at least one periodic poll (initial 3 + periodic 3) before hiding.
-        compose.waitUntil(5_000) { server.requestCount >= 6 }
+        compose.waitUntil(5_000) { server.requestCount >= 6 && admitted.get() >= 6 }
 
         shown = false
         compose.waitForIdle()
@@ -617,15 +664,18 @@ class AutomationsScreenTest {
                 inFlight.get() == 0
         }
         val afterHide = server.requestCount
+        val admittedAfterHide = admitted.get()
         Thread.sleep(600)
+        assertEquals(admittedAfterHide, admitted.get())
         assertEquals(afterHide, server.requestCount)
     }
 
     private fun withLiveAutomationsRepo(
         interval: Duration,
-        block: (MockWebServer, OkHttpClient, AtomicInteger, AutomationsRepository) -> Unit,
+        block: (MockWebServer, OkHttpClient, AtomicInteger, AtomicInteger, AutomationsRepository) -> Unit,
     ) {
         val inFlight = AtomicInteger(0)
+        val admitted = AtomicInteger(0)
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -645,7 +695,12 @@ class AutomationsScreenTest {
             }
         }
         server.start()
-        val client = OkHttpClient()
+        val client = OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                admitted.incrementAndGet()
+                chain.proceed(chain.request())
+            }
+            .build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val repo = AutomationsRepository(
             scope = scope,
@@ -655,7 +710,7 @@ class AutomationsScreenTest {
             interval = interval,
         )
         try {
-            block(server, client, inFlight, repo)
+            block(server, client, inFlight, admitted, repo)
         } finally {
             repo.close()
             scope.cancel()

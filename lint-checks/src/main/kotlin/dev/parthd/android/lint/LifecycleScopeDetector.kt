@@ -21,6 +21,7 @@ import com.intellij.psi.PsiWildcardType
 import java.util.EnumSet
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtNullableType
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.uast.UArrayAccessExpression
 import org.jetbrains.uast.UBinaryExpression
@@ -529,6 +530,9 @@ class LifecycleScopeDetector : Detector(), SourceCodeScanner {
             if (!visited.add(canon)) return false
             try {
                 val local = (target.toUElement() ?: canon.toUElement()) as? ULocalVariable ?: return false
+                val ktProp = local.sourcePsi as? KtProperty
+                val immutable = if (ktProp != null) !ktProp.isVar else local.isFinal
+                if (!immutable) return false
                 val init = local.uastInitializer ?: return false
                 return isLocallyConstructedHold(init, enclosingLaunchLambda, visited)
             } finally {
