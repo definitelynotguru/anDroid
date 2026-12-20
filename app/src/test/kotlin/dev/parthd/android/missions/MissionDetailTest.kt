@@ -318,6 +318,16 @@ class MissionDetailTest {
     }
 
     @Test
+    fun aCancelledStopClearsTheStoppingFlag() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val cancelledScope = CoroutineScope(SupervisorJob() + Dispatchers.IO).apply { cancel() }
+        val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), cancelledScope, readRetry = TEST_READ_RETRY)
+
+        controls.stopWorker("w1")
+        assertEquals(emptySet<SessionKey>(), controls.stopping.value)
+    }
+
+    @Test
     fun settingsShowTheDefaultsUntilTheSessionsEchoArrives() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         val echoed = CompletableDeferred<Unit>()

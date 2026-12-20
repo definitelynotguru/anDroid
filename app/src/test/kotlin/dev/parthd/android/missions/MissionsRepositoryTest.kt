@@ -589,4 +589,29 @@ class MissionsRepositoryTest {
             immediateScope.cancel()
         }
     }
+
+    @Test
+    fun hidingAShowHandleTwiceDoesNotBlockALaterShow() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+
+        val hide = repo.show()
+        hide()
+        hide()
+
+        val hideAgain = repo.show()
+        try {
+            val loaded = withTimeout(1_000) { repo.state.first { it is MissionsState.Loaded } } as MissionsState.Loaded
+            assertEquals(3, loaded.missions.size)
+        } finally {
+            hideAgain()
+        }
+    }
 }
