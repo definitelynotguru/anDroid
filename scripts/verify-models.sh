@@ -339,7 +339,7 @@ ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHas
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
 OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
 CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId NoBExcludedFromReuse NoBStaleReuseAfterDelivery"
-BUDGET_ONLY_PROPS="OfflineTimeDoesNotSpendBudget"
+POST_ADD_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoInfinitePostAddBackoffLoop NoInfiniteResumeBackoffLoop"
 
 run_preflight_self_tests
 
@@ -392,9 +392,9 @@ launch_small() {
 launch_small "01" expect_pass "ChatDeliveryOrdinary.cfg" 100 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: standalone existing-session ordinary sends" 1 "fast"
 launch_small "02" expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: live-start timeout under persistent errors" 1 "fast"
 launch_small "03" expect_pass "ChatDeliveryIssue181.cfg" 1000 "${ALL_INVS}" "${ALL_PROPS}" "fixed #181: refresh body block and cancel lag never debit offline time" 1 "fast"
-launch_small "04" expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "${BUDGET_ONLY_PROPS}" "companion pass on post-add reconcile config: all invariants and budget property" 1 "fast"
+launch_small "04" expect_pass "ChatDeliveryPostAddReconcileLoop.cfg" 1000 "${ALL_INVS}" "${POST_ADD_PROPS}" "fixed post-add reconcile: bounded connected timeout and Retry path under persistent errors" 1 "fast"
 
-launch_small "05" expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
+launch_small "05" expect_fail "Past_PostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "past mistake (pre-D2): unbounded post-add reconciliation loop"
 launch_small "06" expect_fail "Past_Issue181_OfflineDebit.cfg" 13 "Action property PollDebitWithinConnectedStretch is violated." "" "PollDebitWithinConnectedStretch" "past mistake #181: wall-clock debit charges offline time after stretch end"
 launch_small "07" expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
 launch_small "08" expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"

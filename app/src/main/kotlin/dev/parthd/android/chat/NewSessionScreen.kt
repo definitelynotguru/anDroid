@@ -403,10 +403,10 @@ fun NewSessionScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             BasicText(
-                                if (checkError == null) {
-                                    stringResource(R.string.first_turn_checking)
-                                } else {
-                                    stringResource(R.string.first_turn_check_failed, checkError)
+                                when {
+                                    checkError == null -> stringResource(R.string.first_turn_checking)
+                                    unknown.created -> stringResource(R.string.first_turn_check_session_failed, checkError)
+                                    else -> stringResource(R.string.first_turn_check_failed, checkError)
                                 },
                                 style = FactoryTheme.type.caption.copy(color = if (checkError == null) colors.textSecondary else colors.errorText),
                             )
@@ -422,13 +422,13 @@ fun NewSessionScreen(
                                 if (checkError != null) {
                                     FactoryButton(
                                         stringResource(R.string.retry),
-                                        { if (!onRetryUnknown(pending.attempt)) saveFailed = true },
+                                        { if (onRetryUnknown(pending.attempt)) saveFailed = false },
                                         style = ButtonStyle.Text,
                                     )
                                 }
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),
-                                    { if (!onDiscardTurn(pending.attempt)) saveFailed = true },
+                                    { saveFailed = !onDiscardTurn(pending.attempt) },
                                     style = ButtonStyle.Text,
                                 )
                             }
