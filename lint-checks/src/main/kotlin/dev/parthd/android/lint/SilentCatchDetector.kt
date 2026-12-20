@@ -11,6 +11,7 @@ import com.android.tools.lint.detector.api.Severity
 import com.android.tools.lint.detector.api.SourceCodeScanner
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiLocalVariable
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiParameter
@@ -19,6 +20,7 @@ import com.intellij.psi.PsiWildcardType
 import java.util.EnumSet
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.uast.UBinaryExpression
 import org.jetbrains.uast.UBinaryExpressionWithType
 import org.jetbrains.uast.UBlockExpression
@@ -461,7 +463,11 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return true
     }
 
-    private fun matchesCatchParam(expr: UExpression, catchParam: UParameter?): Boolean {
+    private fun matchesCatchParam(
+        expr: UExpression,
+        catchParam: UParameter?,
+        visited: MutableSet<PsiElement> = HashSet(),
+    ): Boolean {
         if (catchParam == null) return false
         val ref = expr.skipParenthesizedExprDown() as? USimpleNameReferenceExpression ?: return false
         val resolved = ref.resolve() ?: return ref.identifier == catchParam.name
@@ -469,6 +475,20 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         val paramPsi = catchParam.sourcePsi
         if (resolved == catchParam.javaPsi || (paramPsi != null && (targetPsi == paramPsi || resolved == paramPsi))) {
             return true
+        }
+        val local = resolved.toUElement() as? ULocalVariable
+        if (local != null) {
+            val ktProp = local.sourcePsi as? KtProperty
+            val immutable = if (ktProp != null) !ktProp.isVar else local.isFinal
+            val init = local.uastInitializer
+            val key = local.sourcePsi ?: resolved
+            if (immutable && init != null && visited.add(key)) {
+                return try {
+                    matchesCatchParam(init, catchParam, visited)
+                } finally {
+                    visited.remove(key)
+                }
+            }
         }
         return ref.identifier == catchParam.name && (resolved is PsiParameter || resolved is PsiLocalVariable)
     }

@@ -677,6 +677,13 @@ class SilentCatchDetectorTest {
                     } catch (e: Exception) {
                         LoadResult.Failed(e.message ?: "err")
                     }
+
+                    suspend fun loadNonLocalReturnLambda(stop: Boolean): LoadResult? = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        run { if (stop) return null }
+                        throw e
+                    }
                 }
                 """,
             ).indented(),
@@ -688,7 +695,100 @@ class SilentCatchDetectorTest {
             src/dev/parthd/android/chat/LoadResult.kt:26: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
                 } catch (e: Exception) {
                   ^
-            2 errors, 0 warnings
+            src/dev/parthd/android/chat/LoadResult.kt:32: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun allowsDisjointClassGuardWithElseThrow() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import java.io.IOException
+                import kotlinx.coroutines.CancellationException
+
+                class Logger {
+                    fun record(msg: String) {}
+                }
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class DisjointGuard(private val debug: Logger) {
+                    suspend fun loadIf(): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (e is IOException) {
+                            debug.record("io")
+                        } else {
+                            throw e
+                        }
+                        null
+                    }
+
+                    suspend fun loadWhen(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        when (e) {
+                            is IOException -> LoadResult.Failed("io")
+                            is CancellationException -> throw e
+                            else -> LoadResult.Failed(e.message ?: "err")
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun allowsImmutableCatchParamAliasAndRejectsMutableAlias() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class CatchAlias {
+                    suspend fun immutableAlias(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        val cause = e
+                        if (cause is CancellationException) throw cause
+                        LoadResult.Failed(cause.message ?: "err")
+                    }
+
+                    suspend fun mutableAlias(other: Exception): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        var cause: Exception = e
+                        cause = other
+                        if (cause is CancellationException) throw cause
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LoadResult.kt:21: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            1 errors, 0 warnings
             """.trimIndent(),
         )
     }
