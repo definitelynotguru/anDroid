@@ -241,7 +241,12 @@ private fun SessionState.projection(): TranscriptProjection = TranscriptProjecti
 private fun SessionState.withProjection(
     projection: TranscriptProjection,
     queued: List<QueuedMessage> = this.queued,
-): SessionState = copy(items = projection.items, toolOutcomes = projection.toolOutcomes, queued = queued)
+): SessionState =
+    if (projection.items == items && projection.toolOutcomes == toolOutcomes && queued == this.queued) {
+        this
+    } else {
+        copy(items = projection.items, toolOutcomes = projection.toolOutcomes, queued = queued)
+    }
 
 private fun SessionState.dequeued(requestIds: List<String>): SessionState = copy(queued = queued.filterNot { it.requestId in requestIds })
 

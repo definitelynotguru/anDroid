@@ -227,6 +227,82 @@ class SessionEquivalenceTest {
     }
 
     @Test
+    fun duplicateInterruptCreateMessageLeavesLaterTurnRunningAndKeysUnique() {
+        val interrupt = json("""{"id":"s1","role":"system","content":[{"type":"text","text":"Request interrupted by user"}]}""")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", json("""{"command":"make"}"""))),
+            SessionEvent.ToolExecutionPhaseChanged("s", "t1", "Execute", "executing"),
+            SessionEvent.CreateMessage("s", interrupt),
+            SessionEvent.CreateMessage("s", json("""{"id":"u2","role":"user","content":[{"type":"text","text":"Next"}]}""")),
+            SessionEvent.ToolCall("s", ToolUse("t2", "Execute", json("""{"command":"make test"}"""))),
+            SessionEvent.ToolExecutionPhaseChanged("s", "t2", "Execute", "executing"),
+        )
+        val running = events.fold(SessionState(workingState = "executing_tool", settings = settings), ::reduce)
+        val redelivered = reduce(running, SessionEvent.CreateMessage("s", interrupt))
+
+        assertEquals(running, redelivered)
+        assertEquals(ToolStatus.Cancelled, (redelivered.items.single { it.key == "t1" } as TranscriptItem.ToolRun).status)
+        assertEquals(ToolStatus.Running, (redelivered.items.single { it.key == "t2" } as TranscriptItem.ToolRun).status)
+        assertEquals(redelivered.items.map { it.key }.distinct(), redelivered.items.map { it.key })
+    }
+
+    @Test
+    fun unmatchedAndHiddenDroppedToolResultsKeepNoOrphanOutcomes() {
+        val initial = SessionState(workingState = "executing_tool", settings = settings)
+        val afterUnmatched = reduce(initial, SessionEvent.ToolResult("s", "r0", "unknown-tool", JsonPrimitive("output")))
+        assertEquals(initial, afterUnmatched)
+        assertEquals(emptyMap<String, ToolOutcome>(), afterUnmatched.toolOutcomes)
+
+        val afterHiddenDrop = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", json("""{"command":"make"}"""))),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("secret")),
+            SessionEvent.CreateMessage(
+                "s",
+                json("""{"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""),
+            ),
+        ).fold(initial, ::reduce)
+        assertEquals(emptyList<TranscriptItem>(), afterHiddenDrop.items)
+        assertEquals(emptyMap<String, ToolOutcome>(), afterHiddenDrop.toolOutcomes)
+    }
+
+    @Test
+    fun outOfOrderToolResultMessagesMatchReloadAcrossAllVisibilityPermutations() {
+        val call = json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""")
+        for (firstHidden in listOf(false, true)) {
+            for (secondHidden in listOf(false, true)) {
+                val r1 = buildJsonObject {
+                    put("id", "r1")
+                    put("role", "tool")
+                    if (firstHidden) put("hiddenFromUserViews", true)
+                    put("content", buildJsonArray {
+                        add(buildJsonObject { put("type", "tool_result"); put("toolUseId", "t1"); put("isError", false); put("content", "TEXT1") })
+                    })
+                }
+                val r2 = buildJsonObject {
+                    put("id", "r2")
+                    put("role", "tool")
+                    if (secondHidden) put("hiddenFromUserViews", true)
+                    put("content", buildJsonArray {
+                        add(buildJsonObject { put("type", "tool_result"); put("toolUseId", "t1"); put("isError", false); put("content", "TEXT2") })
+                    })
+                }
+                val reloaded = loadState(listOf(call, r1, r2))
+                val live = listOf(
+                    SessionEvent.CreateMessage("s", call),
+                    SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("TEXT1")),
+                    SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("TEXT2")),
+                    SessionEvent.CreateMessage("s", r2),
+                    SessionEvent.CreateMessage("s", r1),
+                ).fold(SessionState(settings = settings), ::reduce)
+
+                assertEquivalent("out-of-order r1(hidden=$firstHidden), r2(hidden=$secondHidden)", reloaded, live)
+                assertEquals("settled live toolOutcomes should be pruned", emptyMap<String, ToolOutcome>(), live.toolOutcomes)
+                assertEquals("reloaded toolOutcomes should be pruned", emptyMap<String, ToolOutcome>(), reloaded.toolOutcomes)
+            }
+        }
+    }
+
+    @Test
     fun randomizedTranscriptHistoriesConvergeBetweenLiveAndReload() {
         val rng = Random(20261203L)
         for (caseIndex in 0 until 60) {

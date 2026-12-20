@@ -340,27 +340,40 @@ data class ToolOutcome(
     val shownText: String? = null,
     val anySuccess: Boolean = false,
     val pending: List<Pair<String, String?>> = emptyList(),
+    val staleMessageIds: Set<String> = emptySet(),
 ) {
     internal fun recordStreamed(messageId: String, text: String?, isError: Boolean): ToolOutcome = ToolOutcome(
         latestText = text,
         shownText = shownText,
         anySuccess = anySuccess || !isError,
         pending = pending.filterNot { it.first == messageId } + (messageId to text),
+        staleMessageIds = staleMessageIds - messageId,
     )
 
     internal fun recordMessage(messageId: String, text: String?, isError: Boolean, hidden: Boolean): ToolOutcome {
+        if (messageId in staleMessageIds) {
+            return copy(anySuccess = anySuccess || !isError, staleMessageIds = staleMessageIds - messageId)
+        }
         val index = pending.indexOfFirst { it.first == messageId }
-        return ToolOutcome(
-            latestText = if (index in 0 until pending.lastIndex) latestText else text,
-            shownText = if (hidden) shownText else text,
-            anySuccess = anySuccess || !isError,
-            pending = when {
-                index >= 0 && hidden -> pending.filterIndexed { i, _ -> i != index }
-                index >= 0 -> pending.drop(index + 1)
-                hidden -> pending
-                else -> emptyList()
-            },
-        )
+        return if (index >= 0) {
+            val superseded = if (hidden || index == 0) emptySet() else pending.subList(0, index).mapTo(HashSet()) { it.first }
+            ToolOutcome(
+                latestText = latestText,
+                shownText = if (hidden) shownText else text,
+                anySuccess = anySuccess || !isError,
+                pending = if (hidden) pending.filterIndexed { i, _ -> i != index } else pending.drop(index + 1),
+                staleMessageIds = staleMessageIds + superseded,
+            )
+        } else {
+            val superseded = if (hidden || pending.isEmpty()) emptySet() else pending.mapTo(HashSet()) { it.first }
+            ToolOutcome(
+                latestText = text,
+                shownText = if (hidden) shownText else text,
+                anySuccess = anySuccess || !isError,
+                pending = if (hidden) pending else emptyList(),
+                staleMessageIds = staleMessageIds + superseded,
+            )
+        }
     }
 
     internal fun applyTo(run: TranscriptItem.ToolRun): TranscriptItem.ToolRun = run.copy(
@@ -411,7 +424,11 @@ internal data class TranscriptProjection(
             .apply { applyToolResult(messageId, toolUseId, content, isError) }
             .snapshot()
 
-    fun settle(): TranscriptProjection = copy(items = items.map(::settleItem))
+    fun settle(): TranscriptProjection = copy(
+        items = items.map(::settleItem),
+        toolOutcomes = toolOutcomes.mapValues { (_, outcome) -> outcome.copy(staleMessageIds = emptySet()) }
+            .filterValues { it.pending.isNotEmpty() },
+    )
 }
 
 private class TranscriptAccumulator(
@@ -427,7 +444,18 @@ private class TranscriptAccumulator(
         rebuildIndices()
     }
 
-    fun snapshot(): TranscriptProjection = TranscriptProjection(items.toList(), toolOutcomes.toMap())
+    fun snapshot(): TranscriptProjection {
+        if (toolOutcomes.isEmpty()) return TranscriptProjection(items.toList(), emptyMap())
+        val runsById = HashMap<String, TranscriptItem.ToolRun>()
+        for (item in items) {
+            if (item is TranscriptItem.ToolRun) runsById[item.key] = item
+        }
+        val retained = toolOutcomes.filter { (id, outcome) ->
+            val run = runsById[id] ?: return@filter false
+            outcome.pending.isNotEmpty() || outcome.staleMessageIds.isNotEmpty() || run.messageId == null
+        }
+        return TranscriptProjection(items.toList(), retained)
+    }
 
     fun applyToolCall(id: String, name: String, input: JsonObject) {
         val run = toolRun(id, name, input, ToolStatus.Pending)
@@ -465,7 +493,8 @@ private class TranscriptAccumulator(
             toolOutcomes[toolUseId] = next
             applyOutcomeToRun(toolUseId, next)
         }
-        if (message.isInterrupt()) {
+        val existingInterrupt = if (message.isInterrupt()) keyToIndex["interrupted/$id"] else null
+        if (message.isInterrupt() && existingInterrupt == null) {
             for (i in items.indices) items[i] = settleItem(items[i])
         }
         val incoming = messageItems(message, id, streaming)
@@ -502,6 +531,7 @@ private class TranscriptAccumulator(
         } else {
             for (item in incoming) {
                 if (item is TranscriptItem.Interrupted) {
+                    if (item.key in keyToIndex) continue
                     while (items.lastOrNull() is TranscriptItem.Interrupted) {
                         val removed = items.removeAt(items.lastIndex)
                         keyToIndex.remove(removed.key)
