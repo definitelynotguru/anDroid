@@ -46,6 +46,7 @@ sealed interface Refusal {
 internal data class DefaultsCore(
     val entries: Map<MachineId, MachineDefaults> = emptyMap(),
     val reading: Map<MachineId, Source> = emptyMap(),
+    val failedRefresh: Map<MachineId, ReadyStretch> = emptyMap(),
     val closed: Boolean = false,
 )
 
@@ -122,41 +123,66 @@ class SessionDefaultsEditor(
     }
 
     fun load(machineId: MachineId) {
+        startLoad(machineId, refreshLive = true)
+    }
+
+    private fun startLoad(machineId: MachineId, refreshLive: Boolean) {
         val current = holder.value
         if (current.closed) return
-        val stretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive) ?: return
+        val initialStretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
         val shown = current.entries[machineId]
         // A write that is out answers with the defaults itself.
         if (shown is MachineDefaults.Loaded && shown.saving != null) return
         if (current.reading[machineId]?.let { holds(it, closed = false) } == true) return
-        val existing = (shown as? MachineDefaults.Loaded)?.source?.takeIf { holds(it, closed = false) }
+        if (!refreshLive && (initialStretch == null || !needsAutoReload(current, machineId, initialStretch))) return
+        val existing = if (refreshLive && initialStretch != null) (shown as? MachineDefaults.Loaded)?.source?.takeIf { holds(it, closed = false) } else null
         val source: Source = if (existing != null && existing.ticket != null) {
             var admitted = false
             existing.ticket.commit { core ->
                 val curShown = core.entries[machineId]
-                if (core.closed || (curShown is MachineDefaults.Loaded && curShown.saving != null) || core.reading[machineId]?.let { holds(it, false) } == true) {
+                if (core.closed || !holds(existing, false) || (curShown is MachineDefaults.Loaded && curShown.saving != null) || core.reading[machineId]?.let { holds(it, false) } == true) {
                     core
                 } else {
                     admitted = true
-                    core.copy(reading = core.reading + (machineId to existing))
+                    core.copy(reading = core.reading + (machineId to existing), failedRefresh = core.failedRefresh - machineId)
                 }
             }
             if (!admitted) return
             existing
         } else {
             var created: Source? = null
+            var chosen: ReadyStretch? = null
             holder.beginKeyIfWithTicket(
                 key = machineId,
                 predicate = { core ->
+                    val active = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
                     val curShown = core.entries[machineId]
-                    !core.closed && (curShown !is MachineDefaults.Loaded || curShown.saving == null) && core.reading[machineId]?.let { holds(it, false) } != true
+                    val admit = !core.closed &&
+                        (curShown !is MachineDefaults.Loaded || curShown.saving == null) &&
+                        core.reading[machineId]?.let { holds(it, false) } != true &&
+                        if (active != null) {
+                            refreshLive || needsAutoReload(core, machineId, active)
+                        } else {
+                            refreshLive && curShown == null
+                        }
+                    if (admit) chosen = active
+                    admit
                 },
             ) { core, ticket ->
+                val active = chosen
                 val curShown = core.entries[machineId]
-                val next = Source(machineId, stretch, ticket)
-                created = next
                 val entries = if (curShown !is MachineDefaults.Loaded) core.entries + (machineId to MachineDefaults.Loading) else core.entries
-                core.copy(entries = entries, reading = core.reading + (machineId to next))
+                if (active == null) {
+                    core.copy(entries = entries, failedRefresh = core.failedRefresh - machineId)
+                } else {
+                    val next = Source(machineId, active, ticket)
+                    created = next
+                    core.copy(
+                        entries = entries,
+                        reading = core.reading + (machineId to next),
+                        failedRefresh = core.failedRefresh - machineId,
+                    )
+                }
             }
             created ?: return
         }
@@ -173,7 +199,7 @@ class SessionDefaultsEditor(
                 } catch (e: Exception) {
                     MachineDefaults.Failed(failure("get_default_settings", e), source)
                 }
-                finish(source, completed = read != null, finishedRead = true) { shown ->
+                finish(source, completed = read != null, finishedRead = true, recordFailedRefresh = read is MachineDefaults.Failed) { shown ->
                     when {
                         read is MachineDefaults.Loaded && shown is MachineDefaults.Loaded -> read.copy(saving = shown.saving, refused = shown.refused)
                         read is MachineDefaults.Failed && shown is MachineDefaults.Loaded -> shown.copy(refreshFailed = read.message)
@@ -264,6 +290,7 @@ class SessionDefaultsEditor(
         source: Source,
         completed: Boolean = true,
         finishedRead: Boolean = false,
+        recordFailedRefresh: Boolean = false,
         gone: (MachineDefaults) -> MachineDefaults = { it },
         held: (MachineDefaults) -> MachineDefaults,
     ) {
@@ -275,12 +302,19 @@ class SessionDefaultsEditor(
             val shown = core.entries[source.machineId] ?: return@commit core.copy(reading = nextReading)
             val live = completed && holds(source, core.closed)
             replaced = !live && source.machineId in connections.value
+            val nextFailedRefresh = when {
+                live && recordFailedRefresh && shown is MachineDefaults.Loaded && source.stretch != null ->
+                    core.failedRefresh + (source.machineId to source.stretch)
+                live -> core.failedRefresh - source.machineId
+                else -> core.failedRefresh
+            }
             core.copy(
                 entries = core.entries + (source.machineId to if (live) held(shown) else gone(shown)),
                 reading = nextReading,
+                failedRefresh = nextFailedRefresh,
             )
         }
-        if (replaced) load(source.machineId)
+        if (replaced) startLoad(source.machineId, refreshLive = false)
     }
 
     /** Marks each computer's values live or not, and reads again through a connection that replaced the one that read them. */
@@ -295,16 +329,27 @@ class SessionDefaultsEditor(
                         entries = entries + (machineId to shown.copy(live = live))
                     }
                 }
-                val needsReload = machineId in connections.value && when (shown) {
-                    MachineDefaults.Loading -> core.reading[machineId]?.let { holds(it, core.closed) } != true
-                    is MachineDefaults.Failed -> shown.source?.let { holds(it, core.closed) } != true
-                    is MachineDefaults.Loaded -> !holds(shown.source, core.closed)
+                val stretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
+                if (stretch != null && needsAutoReload(core, machineId, stretch)) {
+                    replaced += machineId
                 }
-                if (needsReload) replaced += machineId
             }
             if (entries === core.entries) core else core.copy(entries = entries)
         }
-        replaced.forEach(::load)
+        replaced.forEach { startLoad(it, refreshLive = false) }
+    }
+
+    private fun needsAutoReload(core: DefaultsCore, machineId: MachineId, stretch: ReadyStretch): Boolean {
+        val shown = core.entries[machineId] ?: return false
+        if (core.reading[machineId]?.let { holds(it, core.closed) } == true) return false
+        return when (shown) {
+            MachineDefaults.Loading -> true
+            is MachineDefaults.Failed -> shown.source?.let { holds(it, core.closed) } != true
+            is MachineDefaults.Loaded ->
+                shown.saving == null &&
+                    !holds(shown.source, core.closed) &&
+                    core.failedRefresh[machineId] !== stretch
+        }
     }
 
     private fun holds(source: Source, closed: Boolean): Boolean =
