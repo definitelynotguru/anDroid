@@ -116,7 +116,7 @@ class TwoPaneTest {
     private val cleanups = mutableListOf<() -> Unit>()
     private val sidebar = SidebarState()
     private var fontScale by mutableStateOf(1f)
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
     private val search = SessionSearch(scope, connections)
     private var router = NavRouter(closeChat = chats::close, clearSearch = search::clear)
@@ -876,7 +876,7 @@ class TwoPaneTest {
         val messages = (0 until 40).joinToString(",", "[", "]") { """{"id":"m$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
         val daemon = ScriptedDaemon(messages, gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}""")
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return chat

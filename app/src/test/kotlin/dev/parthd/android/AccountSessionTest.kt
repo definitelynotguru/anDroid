@@ -19,7 +19,6 @@ import dev.parthd.android.machines.FolderChecks
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachinePrefsStorage
 import dev.parthd.android.notify.Notifier
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
@@ -71,11 +70,11 @@ private class SessionTestVault(var saved: Credential? = null) : CredentialVault 
 }
 
 private class SessionTestPrefs : MachinePrefsStorage {
-    private val saved = linkedMapOf<String, MachinePrefs>()
+    private val saved = linkedMapOf<MachineId, MachinePrefs>()
 
-    override fun load(): Map<String, MachinePrefs> = saved.toMap()
+    override fun load(): Map<MachineId, MachinePrefs> = saved.toMap()
 
-    override fun save(machineId: String, prefs: MachinePrefs) {
+    override fun save(machineId: MachineId, prefs: MachinePrefs) {
         saved[machineId] = prefs
     }
 }
@@ -160,7 +159,7 @@ class AccountSessionTest {
     @Test
     fun signedOutLaunchClearsUnreadStoreSynchronouslyBeforeReturning() {
         val unread = UnreadStore(context)
-        unread.save(setOf(SessionKey("box", "s1")))
+        unread.save(setOf(SessionKey(MachineId("box"), "s1")))
         val storage = AccountStorage(firstTurns = FirstTurnStore(context), unread = unread)
         val (_, sessions) = harness(SessionTestVault(null), storage)
 
@@ -171,7 +170,7 @@ class AccountSessionTest {
     @Test
     fun signOutClosesSessionSealsCredentialsAndIsolatesNextAccount() = runBlocking {
         val storage = AccountStorage.memory()
-        storage.unread.save(setOf(SessionKey("box", "s1")))
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")))
         storage.firstTurns.save(listOf(FirstTurn("a1", "Secret prompt", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
         val (auth, sessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")), storage)
 
@@ -185,9 +184,9 @@ class AccountSessionTest {
         val daemons = DaemonHarness(ApprovalsBroker())
         try {
             val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.validate_working_directory" to """{"isValid":true}"""))
-            val folders = FolderChecks(sessionA.scope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))))
-            folders.check("box", listOf("/secret/repo"))
-            withTimeout(5_000) { folders.known.first { ("box" to "/secret/repo") in it } }
+            val folders = FolderChecks(sessionA.scope, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))))
+            folders.check(MachineId("box"), listOf("/secret/repo"))
+            withTimeout(5_000) { folders.known.first { FolderKey(MachineId("box"), "/secret/repo") in it } }
 
             auth.signOut()
             assertNull("session must be null synchronously on signOut return", sessions.current.value)
@@ -196,7 +195,7 @@ class AccountSessionTest {
             assertEquals(emptyList<FirstTurn>(), sessionA.chats.turns.value)
             assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
             assertEquals(emptySet<SessionKey>(), storage.unread.load())
-            assertEquals(emptyMap<Pair<String, String>, Boolean>(), sessionA.folders.known.value)
+            assertEquals(emptyMap<FolderKey, Boolean>(), sessionA.folders.known.value)
 
             auth.signInWithApiKey("key-beta")
             val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
@@ -223,7 +222,7 @@ class AccountSessionTest {
         val prefsContext = RealisticPrefsContext(context, allowCommit)
         val firstTurnStore = FirstTurnStore(prefsContext)
         firstTurnStore.save(listOf(FirstTurn("a1", "Keep me", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
-        val storage = AccountStorage(firstTurns = firstTurnStore, unread = UnreadStorage.Memory(setOf(SessionKey("box", "s1"))))
+        val storage = AccountStorage(firstTurns = firstTurnStore, unread = UnreadStorage.Memory(setOf(SessionKey(MachineId("box"), "s1"))))
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
         val (auth, sessions) = harness(vault, storage)
         val sessionA = checkNotNull(sessions.current.value)
@@ -258,7 +257,7 @@ class AccountSessionTest {
         val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
         val betaJwt = jwt("""{"sub":"user-beta","exp":1790009999}""")
         val storage = AccountStorage.memory()
-        storage.unread.save(setOf(SessionKey("box", "s1")))
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")))
         storage.firstTurns.save(listOf(FirstTurn("a1", "Alpha draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
         val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
         val (auth, sessions) = harness(vault, storage)
@@ -324,7 +323,7 @@ class AccountSessionTest {
         val allowCommit = AtomicBoolean(true)
         val prefsContext = RealisticPrefsContext(context, allowCommit)
         val unreadStore = UnreadStore(prefsContext)
-        unreadStore.save(setOf(SessionKey("box", "s1")))
+        unreadStore.save(setOf(SessionKey(MachineId("box"), "s1")))
         prefsContext.flushApplies()
         val storage = AccountStorage(firstTurns = FirstTurnStorage.Memory(), unread = unreadStore)
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
@@ -406,7 +405,7 @@ class AccountSessionTest {
                 return true
             }
         }
-        val storage = AccountStorage(firstTurns = throwingFirstTurns, unread = UnreadStorage.Memory(setOf(SessionKey("box", "s1"))))
+        val storage = AccountStorage(firstTurns = throwingFirstTurns, unread = UnreadStorage.Memory(setOf(SessionKey(MachineId("box"), "s1"))))
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
         val (auth, sessions) = harness(vault, storage)
         val sessionA = checkNotNull(sessions.current.value)
@@ -439,7 +438,7 @@ class AccountSessionTest {
             listOf(FirstTurn("a1", "Fix the login race", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))),
         )
         val unreadStore = UnreadStore(prefsContext)
-        unreadStore.save(setOf(SessionKey("box", "s1")))
+        unreadStore.save(setOf(SessionKey(MachineId("box"), "s1")))
         prefsContext.flushApplies()
         val storage = AccountStorage(firstTurns = firstTurns, unread = unreadStore)
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
@@ -476,7 +475,7 @@ class AccountSessionTest {
         storage.firstTurns.save(
             listOf(FirstTurn("a1", "Fix the login race", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
         )
-        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = alphaId)
         prefsContext.flushApplies()
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
         val (auth, sessions) = harness(vault, storage)
@@ -509,7 +508,7 @@ class AccountSessionTest {
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
         val (auth, sessions) = harness(vault, storage)
         val sessionA = checkNotNull(sessions.current.value)
-        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = sessionA.accountId)
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = sessionA.accountId)
         prefsContext.flushApplies()
 
         allowCommit.set(false)
@@ -605,7 +604,7 @@ class AccountSessionTest {
 
         assertEquals(
             "upgrade from base unread file must keep existing unread marks for the restored account",
-            setOf(SessionKey("box", "s1")),
+            setOf(SessionKey(MachineId("box"), "s1")),
             storage.unread.load(session.accountId),
         )
         auth.signOut()
@@ -666,7 +665,7 @@ class AccountSessionTest {
         storage.firstTurns.save(
             listOf(FirstTurn("a1", "Fix the login race", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
         )
-        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = alphaId)
         prefsContext.flushApplies()
         val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
         val (auth, sessions) = harness(vault, storage)
@@ -683,7 +682,7 @@ class AccountSessionTest {
         allowCommit.set(true)
         auth.signInWithApiKey("key-beta")
         val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
-        assertTrue(storage.unread.save(setOf(SessionKey("box", "s2")), accountId = sessionB.accountId))
+        assertTrue(storage.unread.save(setOf(SessionKey(MachineId("box"), "s2")), accountId = sessionB.accountId))
         prefsContext.flushApplies()
 
         // Process restart reads strictly from persisted disk snapshots.
@@ -691,7 +690,7 @@ class AccountSessionTest {
         val (_, restarted) = harness(SessionTestVault(checkNotNull(vault.load())), restartedStorage)
         val restoredB = checkNotNull(restarted.current.value)
         assertEquals(emptyList<FirstTurn>(), restoredB.chats.turns.value)
-        assertEquals(setOf(SessionKey("box", "s2")), restartedStorage.unread.load(restoredB.accountId))
+        assertEquals(setOf(SessionKey(MachineId("box"), "s2")), restartedStorage.unread.load(restoredB.accountId))
         restoredB.close(purgeStorage = false)
         sessionB.close(purgeStorage = false)
     }
@@ -778,7 +777,7 @@ class AccountSessionTest {
             storage.firstTurns.save(
                 listOf(FirstTurn("a1", "Alpha secret draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
             )
-            storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+            storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = alphaId)
             prefsContext.flushApplies()
 
             val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
@@ -833,7 +832,7 @@ class AccountSessionTest {
                 FirstTurn("b1", "Beta foreign draft", "box", "/repo", phase = FirstTurnPhase.Refused("s2", "busy"), accountId = betaId),
             ),
         )
-        seedStorage.unread.save(setOf(SessionKey("box", "s2")), accountId = betaId)
+        seedStorage.unread.save(setOf(SessionKey(MachineId("box"), "s2")), accountId = betaId)
         seedContext.flushApplies()
 
         // Process 1: vault holds A, commit fails -> restore stays signed out, vault keeps A.
@@ -881,7 +880,7 @@ class AccountSessionTest {
         storage.firstTurns.save(
             listOf(FirstTurn("a1", "Alice expired draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
         )
-        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        storage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = alphaId)
         unreadContext.flushApplies()
 
         val (auth, sessions) = harness(vault, storage)
@@ -988,7 +987,7 @@ class AccountSessionTest {
         val alphaId = checkNotNull(Credential.ApiKey("key-alpha").accountId())
         val seedContext = RealisticPrefsContext(context, AtomicBoolean(true))
         val seedStorage = AccountStorage.android(seedContext)
-        seedStorage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        seedStorage.unread.save(setOf(SessionKey(MachineId("box"), "s1")), accountId = alphaId)
         seedStorage.firstTurns.save(
             listOf(FirstTurn("a1", "Alice saved draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
         )
@@ -1024,12 +1023,12 @@ class AccountSessionTest {
         assertTrue(sessions.onSignedIn(Credential.ApiKey("key-alpha"), CredentialSource { Credential.ApiKey("key-alpha") }, restored = false))
         val sessionA = checkNotNull(sessions.current.value)
         try {
-            assertEquals("Alice's unread mark must survive in memory after Bob's failed prepare", setOf(SessionKey("box", "s1")), storage.unread.load(alphaId))
+            assertEquals("Alice's unread mark must survive in memory after Bob's failed prepare", setOf(SessionKey(MachineId("box"), "s1")), storage.unread.load(alphaId))
             assertEquals("Alice's draft must survive in memory after Bob's failed prepare", listOf("Alice saved draft"), sessionA.chats.turns.value.map { it.text })
 
             // Simulate process death without closing the session (close() always purges unread marks on expiry/sign-out).
             val restartedStorage = AccountStorage.android(launchedContext.restart(AtomicBoolean(true)))
-            assertEquals("Alice's unread mark must survive on disk after Bob's failed prepare", setOf(SessionKey("box", "s1")), restartedStorage.unread.load(alphaId))
+            assertEquals("Alice's unread mark must survive on disk after Bob's failed prepare", setOf(SessionKey(MachineId("box"), "s1")), restartedStorage.unread.load(alphaId))
             assertEquals("Alice's draft must survive on disk after Bob's failed prepare", listOf("Alice saved draft"), restartedStorage.firstTurns.load().map { it.text })
         } finally {
             sessionA.close(purgeStorage = false)

@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.machines.ConnectionMode
@@ -94,7 +96,7 @@ class AllSessionsLiveTest {
         val live = live()
         val token = token()
         val id = mention(live, token)
-        val sessions = SessionsRepository(CoroutineScope(scope.coroutineContext + Dispatchers.IO.limitedParallelism(1)), live.connections, flowOf(mapOf(LIVE_MACHINE to MACHINE_NAME)))
+        val sessions = SessionsRepository(CoroutineScope(scope.coroutineContext + Dispatchers.IO.limitedParallelism(1)), live.connections, flowOf(mapOf(LIVE_MACHINE_ID to MACHINE_NAME)))
         val search = SessionSearch(scope, live.connections)
         val counts = mutableListOf<Int>()
         live.screenshot(compose, "all-sessions-filters", prepare = {
@@ -124,7 +126,7 @@ class AllSessionsLiveTest {
         val live = live()
         val token = token()
         val id = mention(live, token)
-        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val ready = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val search = SessionSearch(scope, ready)
         var before: SearchState? = null
         var nothingAsked = 0
@@ -155,12 +157,12 @@ class AllSessionsLiveTest {
             awaitMatch(search, id)
             waitUntil(LOAD_MS) { count(title(token)) > 0 }
             runBlocking { live.connection.call(DaemonMethods.RenameSession, RenameSessionParams(id, renamed)) }
-            search.renamed(LIVE_MACHINE, id, renamed)
+            search.renamed(SessionKey(LIVE_MACHINE_ID, id), renamed)
             waitUntil(LOAD_MS) { count(renamed) > 0 }
         }) { screen(search, MutableStateFlow(SessionsState.Loading)) }
 
         val archivedAt = archiveOnceIdle(live, id)
-        search.archived(LIVE_MACHINE, id, archivedAt)
+        search.archived(SessionKey(LIVE_MACHINE_ID, id), archivedAt)
         compose.waitUntil(LOAD_MS) { count(renamed) == 0 }
         val daemonStillFinds = runBlocking { live.connection.call(DaemonMethods.SearchSessions, SearchSessionsParams(token)) }.sessions.any { it.sessionId == id }
         search.retry()
@@ -169,7 +171,7 @@ class AllSessionsLiveTest {
         val after = search.state.value as SearchState.Results
         println("LIVE lane 4 token=$token archivedAt=$archivedAt daemonStillFinds=$daemonStillFinds after=$after")
         assertEquals(emptyList<String>(), after.matches.map { it.sessionId })
-        assertEquals(emptySet<String>(), after.failed)
+        assertEquals(emptySet<MachineId>(), after.failed)
         assertEquals(0, count(renamed))
     }
 

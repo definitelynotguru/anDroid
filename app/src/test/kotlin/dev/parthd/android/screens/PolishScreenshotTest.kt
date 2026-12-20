@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +95,7 @@ class PolishScreenshotTest {
 
     private fun chat(daemon: ScriptedDaemon): ChatController {
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, ApprovalsBroker(), scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, ApprovalsBroker(), scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         runBlocking { chat.state.await { it.settings != null } }

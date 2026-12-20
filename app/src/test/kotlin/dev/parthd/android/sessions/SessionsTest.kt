@@ -1,5 +1,7 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ListAvailableSessionsResult
 import dev.parthd.protocol.ListOpenedSessionsResult
@@ -66,20 +68,20 @@ class SessionsTest {
                 SessionSummary("s-blank", BOX, "Blank dir", SessionStatus.Idle, "  ", 1700000200),
                 SessionSummary("s-new", BOX, "Just started", SessionStatus.Working, "/srv/gamma", 1700001100),
             ),
-            mergeSessions(BOX, availablePage, openedList),
+            mergeSessions(MachineId(BOX), availablePage, openedList),
         )
     }
 
     @Test
     fun aBlankTitleBecomesUntitled() {
-        val merged = mergeSessions(BOX, availablePage, emptyList())
+        val merged = mergeSessions(MachineId(BOX), availablePage, emptyList())
         assertEquals("Untitled", merged.single { it.id == "s-beta-1" }.title)
         assertEquals(SessionStatus.Idle, merged.single { it.id == "s-beta-1" }.status)
     }
 
     @Test
     fun oneMachineGroupsByFolderNewestFirstWithoutMachineNames() {
-        val groups = groupProjects(mergeSessions(BOX, availablePage, openedList), mapOf(BOX to "box"))
+        val groups = groupProjects(mergeSessions(MachineId(BOX), availablePage, openedList), mapOf(MachineId(BOX) to "box"))
 
         assertEquals(
             listOf(
@@ -104,7 +106,7 @@ class SessionsTest {
             SessionSummary("l2", LAPTOP, "Laptop older", SessionStatus.Idle, "/work/app", 1700000400),
         )
 
-        val groups = groupProjects(box + laptop, mapOf(BOX to "box", LAPTOP to "laptop"))
+        val groups = groupProjects(box + laptop, mapOf(MachineId(BOX) to "box", MachineId(LAPTOP) to "laptop"))
 
         assertEquals(
             listOf(
@@ -166,7 +168,7 @@ class SessionsTest {
             ListOpenedSessionsResult.serializer(),
             """{"sessions":[{"sessionId":"a","updatedAt":500,"workingState":"idle"},{"sessionId":"b","updatedAt":700,"workingState":"idle"}]}""",
         ).sessions
-        val merged = mergeSessions(BOX, stored, live).associateBy { it.id }
+        val merged = mergeSessions(MachineId(BOX), stored, live).associateBy { it.id }
         assertEquals(900L, merged.getValue("a").activityAt)
         assertEquals(700L, merged.getValue("b").activityAt)
     }

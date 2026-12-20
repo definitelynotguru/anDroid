@@ -1,5 +1,7 @@
 package dev.parthd.android.inbox
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -370,9 +372,11 @@ class InboxScreenTest {
     @Config(qualifiers = TALL)
     fun anAnswerGoesToTheMachineThatAskedAndAWithdrawnRequestLeaves() {
         val broker = ApprovalsBroker()
-        val onCachyos = scope.async { runCatching { broker.handlersFor("cachyos").onPermission(permission.request) } }
+        val first = MachineId("machine-1")
+        val second = MachineId("machine-2")
+        val onFirst = scope.async { runCatching { broker.handlersFor(first).onPermission(permission.request) } }
         compose.waitUntil(WAIT_MS) { broker.pending.value.size == 1 }
-        val onAevum = scope.async { runCatching { broker.handlersFor("aevum").onPermission(permission.request) } }
+        val onSecond = scope.async { runCatching { broker.handlersFor(second).onPermission(permission.request) } }
         compose.waitUntil(WAIT_MS) { broker.pending.value.size == 2 }
         compose.setContent {
             FactoryTheme {
@@ -384,18 +388,18 @@ class InboxScreenTest {
                     online = { true },
                     onBack = {},
                     onOpen = {},
-                    onAnswerPermission = { request, answer -> broker.answer(request.machineId, request.requestId, answer) },
-                    onAnswerQuestion = { request, answer -> broker.answer(request.machineId, request.requestId, answer) },
+                    onAnswerPermission = { request, answer -> broker.answer(request.key, answer) },
+                    onAnswerQuestion = { request, answer -> broker.answer(request.key, answer) },
                 )
             }
         }
         compose.onAllNodesWithText("Yes, allow")[1].performClick()
-        assertEquals(PermissionAnswer("proceed_once"), runBlocking { withTimeout(WAIT_MS) { onAevum.await() } }.getOrThrow())
+        assertEquals(PermissionAnswer("proceed_once"), runBlocking { withTimeout(WAIT_MS) { onSecond.await() } }.getOrThrow())
         compose.waitUntil(WAIT_MS) { compose.onAllNodesWithText("Yes, allow").fetchSemanticsNodes().size == 1 }
-        assertEquals(listOf(PendingRequest.Permission("cachyos", permission.request)), broker.pending.value)
+        assertEquals(listOf(PendingRequest.Permission(first.value, permission.request)), broker.pending.value)
 
-        broker.withdrawResolved("cachyos", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
-        assertTrue(runBlocking { withTimeout(WAIT_MS) { onCachyos.await() } }.isFailure)
+        broker.withdrawResolved(first, SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
+        assertTrue(runBlocking { withTimeout(WAIT_MS) { onFirst.await() } }.isFailure)
         compose.onNodeWithText("Nothing needs you").assertIsDisplayed()
     }
 

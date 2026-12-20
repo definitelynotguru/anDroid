@@ -1,9 +1,12 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.SessionKey
+
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.ROLE_WORKER
-import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.groupProjects
 import dev.parthd.android.sessions.mergeSessions
@@ -62,7 +65,7 @@ class RewindTest {
     )
 
     private fun ready(daemon: ScriptedDaemon, onArchived: (String) -> Unit = {}): ChatController = runBlocking {
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = onArchived)
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.items.isNotEmpty() }
@@ -178,7 +181,7 @@ class RewindTest {
     @Test
     fun theRewoundSessionOpensWithTheMessageInItsComposerAndTheSourceCloses() = runBlocking {
         val daemon = daemon()
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
         val source = chats.open("box", SESSION)
 
@@ -276,7 +279,7 @@ class RewindTest {
             val firstSocket = checkNotNull(daemon.socket)
             val archivedOnFirstSocket = AtomicBoolean(false)
             // As in MachinesRepository, the connection leaves the map while its socket is down and comes back.
-            val connections = MutableStateFlow(mapOf("box" to connection))
+            val connections = MutableStateFlow(mapOf(MachineId("box") to connection))
             daemon.beforeAnswer = { method -> if (method == REWIND && !dropped.get()) chatThread.execute { reconnected.await() } }
             daemon.afterAnswer = { method ->
                 if (method == REWIND && dropped.compareAndSet(false, true)) {
@@ -305,7 +308,7 @@ class RewindTest {
             reconnected.countDown()
             chat.status.await { it == ChatStatus.Connecting }
             val nextStretch = connection.connection.readyStretch.await { it != null && it !== connection }!!
-            connections.value = mapOf("box" to nextStretch)
+            connections.value = mapOf(MachineId("box") to nextStretch)
 
             assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
             chat.state.await { it.working }
@@ -349,23 +352,23 @@ class RewindTest {
     @Test
     fun aSubagentsSessionOffersNoRewind() {
         val keys = subagentKeys(
-            "box",
+            MachineId("box"),
             listOf(
                 AvailableSession(sessionId = "child", updatedAt = 1, callingSessionId = "parent"),
                 AvailableSession(sessionId = "plain", updatedAt = 1),
             ),
             listOf(OpenedSession(sessionId = "live child", updatedAt = 2, workingState = "executing_tool", callingSessionId = "parent")),
         )
-        assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
+        assertEquals(setOf(SessionKey(MachineId("box"), "child"), SessionKey(MachineId("box"), "live child")), keys)
         assertFalse(rewindOffered(listed = null, subagent = true))
         assertTrue(rewindOffered(listed = null, subagent = false))
     }
 
     @Test
     fun rewindWaitsForTheListsToShowAPlainSession() {
-        val key = SessionKey("box", SESSION)
+        val key = SessionKey(MachineId("box"), SESSION)
         fun loaded(available: List<AvailableSession>, opened: List<OpenedSession> = emptyList()) =
-            SessionsState.Loaded(groupProjects(mergeSessions("box", available, opened), emptyMap()), subagentKeys("box", available, opened))
+            SessionsState.Loaded(groupProjects(mergeSessions(MachineId("box"), available, opened), emptyMap()), subagentKeys(MachineId("box"), available, opened))
         val plain = loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)))
 
         assertEquals(RewindGate.Unknown, rewindGate(SessionsState.NoMachine, key))
@@ -382,8 +385,8 @@ class RewindTest {
 
     @Test
     fun aSessionTheListsLeaveOutRewindsOnceItsLoadShowsAPlainSession() {
-        val key = SessionKey("box", SESSION)
-        val others = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = "other", updatedAt = 1)), emptyList()), emptyMap()))
+        val key = SessionKey(MachineId("box"), SESSION)
+        val others = SessionsState.Loaded(groupProjects(mergeSessions(MachineId("box"), listOf(AvailableSession(sessionId = "other", updatedAt = 1)), emptyList()), emptyMap()))
         assertEquals(RewindGate.On, rewindGate(others, key))
         assertTrue(rewindable(ready(daemon()).state.value))
     }
@@ -397,24 +400,24 @@ class RewindTest {
 
     @Test
     fun aPlainSessionOpenedOverAMissionStillRewinds() {
-        val key = SessionKey("box", SESSION)
-        val plain = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
+        val key = SessionKey(MachineId("box"), SESSION)
+        val plain = SessionsState.Loaded(groupProjects(mergeSessions(MachineId("box"), listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
         assertEquals(RewindGate.On, rewindGate(plain, key))
         assertEquals(RewindGate.Unknown, rewindGate(SessionsState.Loading, key))
     }
 
     @Test
     fun aSubagentStaysKnownWhileAnotherSessionIsUnread() {
-        val loaded = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", "child")))
-        val shown = loaded.withUnread(setOf(SessionKey("box", "other")), viewing = null) as SessionsState.Loaded
-        assertEquals(setOf(SessionKey("box", "child")), shown.subagents)
+        val loaded = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey(MachineId("box"), "child")))
+        val shown = loaded.withUnread(setOf(SessionKey(MachineId("box"), "other")), viewing = null) as SessionsState.Loaded
+        assertEquals(setOf(SessionKey(MachineId("box"), "child")), shown.subagents)
     }
 
     @Test
     fun aSessionTheListMarksAsAMissionsOffersNoRewind() {
         fun tag(role: String) = SessionTag(MISSION_TAG, mapOf("role" to role, "missionId" to "m"))
         val listed = mergeSessions(
-            "box",
+            MachineId("box"),
             listOf(
                 AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
                 AvailableSession(sessionId = "orchestrator", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR))),

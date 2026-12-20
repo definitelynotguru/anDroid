@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import android.Manifest
 import android.app.Application
 import android.app.Notification
@@ -173,7 +175,7 @@ class NotificationsLiveTest {
         init {
             shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             val main = scope(Dispatchers.Main.immediate)
-            sessions = SessionsRepository(scope(Dispatchers.IO.limitedParallelism(1)), live.connections, flowOf(mapOf(LIVE_MACHINE to "live")), openedInterval = 1.seconds)
+            sessions = SessionsRepository(scope(Dispatchers.IO.limitedParallelism(1)), live.connections, flowOf(mapOf(MachineId(LIVE_MACHINE) to "live")), openedInterval = 1.seconds)
             val chats = ChatSessions(scope(Dispatchers.Default), live.connections, live.credentials, live.broker)
             notifier = Notifier(
                 context = context,

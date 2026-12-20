@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -97,7 +99,7 @@ class ComposerSettingsTest {
 
     private fun show(daemon: ScriptedDaemon, skillsLoad: Boolean = true, fontScale: Float = 1f): ChatController {
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.models.await { it.isNotEmpty() }
@@ -169,12 +171,12 @@ class ComposerSettingsTest {
     fun theLoadingChipsKeepTheRowAt320dpAndTheSettingsChipsNormalSize() = assertLoadingRow(320.dp)
 
     private fun assertLoadingRow(screen: Dp) {
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope).also { opened += it }
         setChat(chat)
         val (model, settings) = compose.onAllNodes(hasContentDescription(LOADING)).fetchSemanticsNodes().map { it.boundsInRoot.toDp() }
         assertOneRow(screen, listOf(ATTACH to bounds(ATTACH), LOADING to model, LOADING to settings, VOICE to bounds(VOICE), SEND to bounds(SEND)))
-        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon(mode = "auto")) })
+        connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon(mode = "auto")) })
         runBlocking { chat.state.await { it.settings != null } }
         compose.waitForIdle()
         val chip = bounds("Session settings: Autonomy High, Normal Mode")

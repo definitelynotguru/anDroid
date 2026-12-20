@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -80,7 +81,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
+import dev.parthd.android.SessionKey
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
@@ -93,6 +96,7 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.ageBucket
+import dev.parthd.android.sessions.key
 import dev.parthd.android.sessions.relativeAge
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -188,9 +192,9 @@ internal fun filterMatches(
     sortBy: SessionSortBy = SessionSortBy.Recent,
     machine: String? = null,
 ): List<SearchMatch> {
-    val listed = known.associateBy { it.machineId to it.id }
+    val listed = known.associateBy { it.key }
     val filtered = matches
-        .map { match -> Triple(match, listed[match.machineId to match.sessionId], matchTime(match, listed[match.machineId to match.sessionId])) }
+        .map { match -> Triple(match, listed[match.key], matchTime(match, listed[match.key])) }
         .filter { (match, session, at) ->
             (machine == null || match.machineId == machine) &&
                 (status == null || session?.status == status) &&
@@ -208,18 +212,18 @@ internal fun filterMatches(
  * The local machines [search] could reach only through the hosted index, which holds a local
  * machine's sessions only when it syncs them to the cloud. A Droid Computer's are always there.
  */
-private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): Set<String> = machines
-    .filter { it.machine.id in search.onCloud && it.machine.id !in search.searching && it.machine.id !in search.failed && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
-    .mapTo(mutableSetOf()) { it.machine.id }
+private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): Set<MachineId> = machines
+    .filter { MachineId(it.machine.id).let { id -> id in search.onCloud && id !in search.searching && id !in search.failed } && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
+    .mapTo(mutableSetOf()) { MachineId(it.machine.id) }
 
 /**
  * Kept sessions whose title holds the query, as matches without a snippet, on [titlesOnly]: the machines whose
  * full text could not be searched, because the hosted index lacks them or their search did not answer.
  */
-private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, titlesOnly: Set<String>): List<SearchMatch> {
-    val matched = search.matches.mapTo(mutableSetOf()) { it.machineId to it.sessionId }
+private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, titlesOnly: Set<MachineId>): List<SearchMatch> {
+    val matched = search.matches.mapTo(mutableSetOf()) { it.key }
     return known
-        .filter { it.machineId in titlesOnly && (it.machineId to it.id) !in matched && it.title.contains(search.query, ignoreCase = true) }
+        .filter { MachineId(it.machineId) in titlesOnly && it.key !in matched && it.title.contains(search.query, ignoreCase = true) }
         .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
 }
 
@@ -227,6 +231,11 @@ private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSum
 private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt?.times(1000), match.updatedAt).maxOrNull()
 
 internal const val SEARCH_FILTERS_BUTTON_TAG = "search-filters-button"
+
+private val MachineFilterSaver = Saver<MachineId?, String>(
+    save = { it?.value },
+    restore = { it.takeIf(String::isNotEmpty)?.let(::MachineId) },
+)
 
 /**
  * Desktop's Search (J) & Session Filters sheet (O): top rounded search field, scope tabs
@@ -238,7 +247,7 @@ fun AllSessionsScreen(
     sessions: SessionsState,
     machines: List<MachineUi>,
     search: SearchState,
-    onSearch: (query: String, machineIds: Set<String>?) -> Unit,
+    onSearch: (query: String, machineIds: Set<MachineId>?) -> Unit,
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpen: (machineId: String, sessionId: String, title: String) -> Unit,
@@ -253,7 +262,7 @@ fun AllSessionsScreen(
     val colors = FactoryTheme.colors
     val query = rememberTextFieldState(initialQuery)
     var scope by rememberSaveable { mutableStateOf(SearchScope.All) }
-    var machineFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var machineFilter by rememberSaveable(stateSaver = MachineFilterSaver) { mutableStateOf<MachineId?>(null) }
     var projectFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf<SessionStatus?>(null) }
     var activityFilter by rememberSaveable { mutableStateOf(emptySet<AgeBucket>()) }
@@ -266,7 +275,7 @@ fun AllSessionsScreen(
 
     val pickMachine = { picked: String? ->
         filterNow = clock()
-        machineFilter = picked
+        machineFilter = picked?.takeIf(String::isNotEmpty)?.let(::MachineId)
     }
     val pickProject = { picked: String? ->
         filterNow = clock()
@@ -318,7 +327,7 @@ fun AllSessionsScreen(
     }
     val names = remember(machines) { machines.associate { it.machine.id to it.machine.name } }
     val projects = remember(known) { known.mapNotNull { it.cwd?.let(::lastSegment) }.distinct().sortedBy { it.lowercase() } }
-    val listedByKey = remember(known) { known.associateBy { it.machineId to it.id } }
+    val listedByKey = remember(known) { known.associateBy { it.key } }
 
     val queryText = query.text.toString().trim()
     val localItems = localSearchItems(
@@ -340,7 +349,7 @@ fun AllSessionsScreen(
     val matchedActions = remember(localItems, queryText) { matchLocal(localItems, SearchScope.Actions, queryText) }
 
     val idleSessions = remember(known, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, filterNow, sortBy) {
-        filterSessions(known, machineFilter, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy)
+        filterSessions(known, machineFilter?.value, statusFilter, activityFilter, filterNow, lookBack, projectFilter, sortBy)
     }
     val searchResults = search as? SearchState.Results
     val cloudOnlySet = remember(searchResults, machines) {
@@ -359,7 +368,7 @@ fun AllSessionsScreen(
                 lookBack,
                 projectFilter,
                 sortBy,
-                machineFilter,
+                machineFilter?.value,
             )
         }
     }
@@ -491,7 +500,7 @@ fun AllSessionsScreen(
                                     item(key = "failed") {
                                         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                             BasicText(
-                                                pluralStringResource(R.plurals.all_sessions_search_failed, search.failed.size, search.failed.sorted().joinToString { names[it] ?: it }),
+                                                pluralStringResource(R.plurals.all_sessions_search_failed, search.failed.size, search.failed.sorted().joinToString { names[it.value] ?: it.value }),
                                                 Modifier.weight(1f).padding(vertical = 8.dp),
                                                 style = FactoryTheme.type.caption.copy(color = colors.warningText),
                                             )
@@ -502,7 +511,7 @@ fun AllSessionsScreen(
                                 if (search.capped.isNotEmpty()) {
                                     item(key = "capped") {
                                         BasicText(
-                                            pluralStringResource(R.plurals.all_sessions_capped, SessionSearch.LIMIT_SESSIONS, SessionSearch.LIMIT_SESSIONS, search.capped.sorted().joinToString { names[it] ?: it }),
+                                            pluralStringResource(R.plurals.all_sessions_capped, SessionSearch.LIMIT_SESSIONS, SessionSearch.LIMIT_SESSIONS, search.capped.sorted().joinToString { names[it.value] ?: it.value }),
                                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                             style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                                         )
@@ -511,7 +520,7 @@ fun AllSessionsScreen(
                                 if (search.cloudCapped.isNotEmpty()) {
                                     item(key = "cloud capped") {
                                         BasicText(
-                                            pluralStringResource(R.plurals.all_sessions_cloud_capped, SessionSearch.HOSTED_LIMIT, SessionSearch.HOSTED_LIMIT, search.cloudCapped.sorted().joinToString { names[it] ?: it }),
+                                            pluralStringResource(R.plurals.all_sessions_cloud_capped, SessionSearch.HOSTED_LIMIT, SessionSearch.HOSTED_LIMIT, search.cloudCapped.sorted().joinToString { names[it.value] ?: it.value }),
                                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                             style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                                         )
@@ -520,7 +529,7 @@ fun AllSessionsScreen(
                                 if (cloudOnlySet.isNotEmpty()) {
                                     item(key = "cloud only") {
                                         BasicText(
-                                            pluralStringResource(R.plurals.all_sessions_cloud_only, cloudOnlySet.size, cloudOnlySet.sorted().joinToString { names[it] ?: it }),
+                                            pluralStringResource(R.plurals.all_sessions_cloud_only, cloudOnlySet.size, cloudOnlySet.sorted().joinToString { names[it.value] ?: it.value }),
                                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                             style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                                         )
@@ -528,7 +537,7 @@ fun AllSessionsScreen(
                                 }
                                 when {
                                     search.searching.isNotEmpty() -> item(key = "searching") {
-                                        Progress(stringResource(R.string.all_sessions_searching, search.searching.sorted().joinToString { names[it] ?: it }))
+                                        Progress(stringResource(R.string.all_sessions_searching, search.searching.sorted().joinToString { names[it.value] ?: it.value }))
                                     }
                                     search.asked.isEmpty() -> item(key = "nothing asked") { Empty(stringResource(R.string.all_sessions_search_no_machine)) }
                                     shownMatches.isEmpty() && filtered -> item(key = "no matches") { Empty(stringResource(R.string.all_sessions_no_filtered_matches), clearFilters) }
@@ -536,12 +545,12 @@ fun AllSessionsScreen(
                                         Empty(stringResource(if (cloudOnlySet.isEmpty()) R.string.all_sessions_no_matches else R.string.all_sessions_no_matches_partial, search.query))
                                     }
                                 }
-                                val topMatchKey = shownMatches.firstOrNull()?.let { it.machineId to it.sessionId }
+                                val topMatchKey = shownMatches.firstOrNull()?.key
                                 when (groupBy) {
                                     SessionGroupBy.None -> {
                                         itemsIndexed(shownMatches, key = { _, it -> "${it.machineId} ${it.sessionId}" }) { index, match ->
                                             val title = match.title ?: stringResource(R.string.all_sessions_untitled)
-                                            val listedSession = listedByKey[match.machineId to match.sessionId]
+                                            val listedSession = listedByKey[match.key]
                                             SearchMatchRow(
                                                 match = match,
                                                 query = search.query,
@@ -556,14 +565,14 @@ fun AllSessionsScreen(
                                         }
                                     }
                                     SessionGroupBy.Project -> {
-                                        val grouped = shownMatches.groupBy { listedByKey[it.machineId to it.sessionId]?.cwd?.let(::lastSegment) ?: "" }
+                                        val grouped = shownMatches.groupBy { listedByKey[it.key]?.cwd?.let(::lastSegment) ?: "" }
                                         grouped.forEach { (projectName, groupMatches) ->
                                             item(key = "match-group-project-$projectName") {
                                                 GroupSubheader(projectName.ifEmpty { stringResource(R.string.home_no_folder) })
                                             }
                                             items(groupMatches, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                                                 val title = match.title ?: stringResource(R.string.all_sessions_untitled)
-                                                val listedSession = listedByKey[match.machineId to match.sessionId]
+                                                val listedSession = listedByKey[match.key]
                                                 SearchMatchRow(
                                                     match = match,
                                                     query = search.query,
@@ -572,7 +581,7 @@ fun AllSessionsScreen(
                                                     machineName = names[match.machineId] ?: match.machineId,
                                                     atMillis = matchTime(match, listedSession),
                                                     nowSeconds = now,
-                                                    highlighted = (match.machineId to match.sessionId) == topMatchKey,
+                                                    highlighted = match.key == topMatchKey,
                                                     onClick = { onOpen(match.machineId, match.sessionId, title) },
                                                 )
                                             }
@@ -587,7 +596,7 @@ fun AllSessionsScreen(
                                             }
                                             items(groupMatches, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                                                 val title = match.title ?: stringResource(R.string.all_sessions_untitled)
-                                                val listedSession = listedByKey[match.machineId to match.sessionId]
+                                                val listedSession = listedByKey[match.key]
                                                 SearchMatchRow(
                                                     match = match,
                                                     query = search.query,
@@ -596,7 +605,7 @@ fun AllSessionsScreen(
                                                     machineName = null,
                                                     atMillis = matchTime(match, listedSession),
                                                     nowSeconds = now,
-                                                    highlighted = (match.machineId to match.sessionId) == topMatchKey,
+                                                    highlighted = match.key == topMatchKey,
                                                     onClick = { onOpen(match.machineId, match.sessionId, title) },
                                                 )
                                             }
@@ -668,7 +677,7 @@ fun AllSessionsScreen(
             visible = filtersOpen,
             machines = machines,
             projects = projects,
-            machineFilter = machineFilter,
+            machineFilter = machineFilter?.value,
             projectFilter = projectFilter,
             statusFilter = statusFilter,
             activityFilter = activityFilter,

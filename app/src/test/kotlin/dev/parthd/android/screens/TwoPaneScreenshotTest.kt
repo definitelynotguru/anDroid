@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -119,7 +121,7 @@ class TwoPaneScreenshotTest {
             {"id":"m2","role":"assistant","content":[{"type":"text","text":"Done. The tab lists each changed file with its added and removed lines, and a tap opens the diff."}]}
         ]"""
         val connection = runBlocking { daemons.connect(ScriptedDaemon(messages)) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, ApprovalsBroker(), scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, ApprovalsBroker(), scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return chat

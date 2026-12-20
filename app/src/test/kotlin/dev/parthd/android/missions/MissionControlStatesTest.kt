@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.collectAsState
@@ -56,7 +58,7 @@ class MissionControlStatesTest {
     )
 
     private fun repository(daemon: ScriptedDaemon) =
-        MissionsRepository(scope, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), flowOf(emptyMap()), interval = 60.seconds)
+        MissionsRepository(scope, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), flowOf(emptyMap()), interval = 60.seconds)
 
     private fun awaitText(text: String) = compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 

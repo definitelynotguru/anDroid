@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
@@ -143,7 +145,7 @@ class ModelSheetPolishTest {
         val models = """{"models":[$rows,{"id":"m1","displayName":"Model One","modelProvider":"elsewhere","tokenMultiplier":1}]}"""
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.list_models" to models))
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         runBlocking { chat.models.await { it.size == 31 } }

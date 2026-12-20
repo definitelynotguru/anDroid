@@ -1,6 +1,7 @@
 package dev.parthd.android.settings
 
 import dev.parthd.android.Fenced
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -43,20 +44,20 @@ sealed interface Refusal {
  * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
  */
 internal data class DefaultsCore(
-    val entries: Map<String, MachineDefaults> = emptyMap(),
-    val reading: Map<String, Source> = emptyMap(),
+    val entries: Map<MachineId, MachineDefaults> = emptyMap(),
+    val reading: Map<MachineId, Source> = emptyMap(),
     val closed: Boolean = false,
 )
 
 class Source internal constructor(
-    internal val machineId: String,
+    internal val machineId: MachineId,
     internal val stretch: ReadyStretch?,
     internal val ticket: Fenced.Ticket<DefaultsCore>? = null,
 ) {
     val id: String = UUID.randomUUID().toString()
 
     internal companion object {
-        fun preview(machineId: String) = Source(machineId, null, null)
+        fun preview(machineId: MachineId) = Source(machineId, null, null)
     }
 }
 
@@ -101,11 +102,11 @@ sealed interface MachineDefaults {
  */
 class SessionDefaultsEditor(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val holder: Fenced<DefaultsCore> = Fenced(DefaultsCore())
-    val state: StateFlow<Map<String, MachineDefaults>> = holder.live { it.entries }
+    val state: StateFlow<Map<MachineId, MachineDefaults>> = holder.live { it.entries }
 
     /** Held until the answer is on screen, so a read sent before a write cannot show its old values after the write's. */
     private val calls = Mutex()
@@ -120,7 +121,7 @@ class SessionDefaultsEditor(
         holder.invalidate { DefaultsCore(closed = true) }
     }
 
-    fun load(machineId: String) {
+    fun load(machineId: MachineId) {
         val current = holder.value
         if (current.closed) return
         val stretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive) ?: return
@@ -284,7 +285,7 @@ class SessionDefaultsEditor(
 
     /** Marks each computer's values live or not, and reads again through a connection that replaced the one that read them. */
     private fun reconnected() {
-        val replaced = mutableListOf<String>()
+        val replaced = mutableListOf<MachineId>()
         holder.updateIf({ !it.closed }) { core ->
             var entries = core.entries
             for ((machineId, shown) in core.entries) {

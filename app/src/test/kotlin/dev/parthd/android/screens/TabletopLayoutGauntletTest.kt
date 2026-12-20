@@ -1,5 +1,8 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+import dev.parthd.android.RequestKey
+
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.hasAnyAncestor
@@ -102,7 +105,7 @@ class TabletopLayoutGauntletTest {
             ),
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.state.await { it.settings != null && it.plan != null }
@@ -182,7 +185,7 @@ class TabletopLayoutGauntletTest {
                 PermissionOption("No, cancel", "cancel"),
             ),
         )
-        val t = Thread { runBlocking { broker.handlersFor("box").onPermission(request) } }.apply { start() }
+        val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }
         runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
 
         try {
@@ -200,7 +203,7 @@ class TabletopLayoutGauntletTest {
                 control("Cancel option", compose.onNodeWithText("No, cancel"), minWidth = 40.dp, minHeight = 20.dp, scrollTo = true)
             }
         } finally {
-            broker.answer("box", "perm-gauntlet-tabletop", PermissionAnswer("cancel"))
+            broker.answer(RequestKey(MachineId("box"), "perm-gauntlet-tabletop"), PermissionAnswer("cancel"))
             t.join(2_000)
         }
     }

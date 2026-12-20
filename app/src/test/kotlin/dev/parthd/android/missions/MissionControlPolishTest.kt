@@ -27,6 +27,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelDraftSpills
@@ -164,9 +165,9 @@ class MissionControlPolishTest {
 
     @Test
     fun aListedPlaceholderDoesNotHideTheSessionsTitle() {
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(ScriptedDaemon("[]")) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(ScriptedDaemon("[]")) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         runBlocking { chat.state.await { it.title != null } }
         val listed = row(1, title = "Mission").copy(sessionId = SESSION, untitled = true)
         compose.setContent {
@@ -180,10 +181,10 @@ class MissionControlPolishTest {
 
     private fun showMission(listed: MissionRow, load: String? = null, fallbackTitle: String? = null) {
         val daemon = if (load == null) ScriptedDaemon("[]") else ScriptedDaemon("[]", answers = mapOf("daemon.load_session" to load))
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         chats += chat
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         runBlocking { chat.state.await { it.settings != null } }
         compose.setContent {
             FactoryTheme {
@@ -229,10 +230,10 @@ class MissionControlPolishTest {
             loadExtra = ""","workingState":"streaming","mission":{"state":"running","title":"Active Run"}""",
             answers = mapOf("daemon.get_context_breakdown" to breakdown),
         )
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         chats += chat
-        val controls = MissionControls("box", SESSION, connections, scope)
+        val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         assertTrue("mission must start in working=true state", chat.state.value.working)
 
@@ -264,8 +265,8 @@ class MissionControlPolishTest {
                     "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
                 ),
             )
-            val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
-            val controls = MissionControls("box", SESSION, connections, scope)
+            val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) }))
+            val controls = MissionControls(MachineId("box"), SESSION, connections, scope)
             val chat1 = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
             chats += chat1
             runBlocking { chat1.status.await { it == ChatStatus.Ready } }

@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.text.input.TextFieldState
@@ -69,7 +71,7 @@ class SessionMenuTest {
     }
 
     private fun ready(daemon: ScriptedDaemon): ChatController = runBlocking {
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         chat
     }
@@ -192,7 +194,7 @@ class SessionMenuTest {
                 else -> """{"sessions":[{"sessionId":"other","updatedAt":1700000200,"title":"Other","cwd":"/repo"}],"hasMore":true,"nextCursor":1700000200}"""
             }
         }
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1_000.seconds, availableInterval = 1_000.seconds)
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker, onArchived = repository::markArchived)
         withTimeout(5_000) { repository.state.first { shownIds(it) == listOf("other", SESSION) } }

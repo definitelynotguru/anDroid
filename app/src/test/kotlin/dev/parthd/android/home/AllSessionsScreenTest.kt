@@ -1,8 +1,13 @@
 package dev.parthd.android.home
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,6 +30,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import dev.parthd.android.MachineId
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
@@ -84,6 +90,8 @@ class AllSessionsScreenTest {
     )
     private val loaded = SessionsState.Loaded(groupProjects(sessions, emptyMap()))
     private val machines = listOf("cachyos", "aevum").map { MachineUi(Machine(it, it, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online) }
+    private val localId = MachineId(machines[0].machine.id)
+    private val remoteId = MachineId(machines[1].machine.id)
 
     private var back: OnBackPressedDispatcher? = null
 
@@ -91,7 +99,7 @@ class AllSessionsScreenTest {
         search: SearchState = SearchState.Idle,
         sessions: SessionsState = loaded,
         machines: List<MachineUi> = this.machines,
-        onSearch: (String, Set<String>?) -> Unit = { _, _ -> },
+        onSearch: (String, Set<MachineId>?) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
         onOpen: (String, String, String) -> Unit = { _, _, _ -> },
         clock: () -> Long = System::currentTimeMillis,
@@ -166,7 +174,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun anOfflineLocalMachineSearchedOnlyInTheCloudShowsItsKeptTitlesAndSaysWhatWasSearched() {
-        show(SearchState.Results("stopwatch", asked = setOf("cachyos", "aevum"), onCloud = setOf("cachyos", "aevum")), keptOffline, offlineLocal)
+        show(SearchState.Results("stopwatch", asked = setOf(localId, remoteId), onCloud = setOf(localId, remoteId)), keptOffline, offlineLocal)
         compose.onNodeWithText("Stopwatch test").assertIsDisplayed()
         compose.onNodeWithText("cachyos is offline. Only its session titles and its sessions synced to the cloud were searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"stopwatch\".").fetchSemanticsNodes().size)
@@ -187,7 +195,7 @@ class AllSessionsScreenTest {
             ),
         )
         val unreachable = offlineLocal.map { it.copy(status = MachineStatus.Offline) }
-        val both = setOf("cachyos", "aevum")
+        val both = setOf(localId, remoteId)
         show(SearchState.Results("Stopwatch", asked = both, failed = both, onCloud = both), kept, unreachable)
         compose.saveShot("120-offline-search")
 
@@ -200,14 +208,14 @@ class AllSessionsScreenTest {
 
     @Test
     fun aFailedHostedSearchIsNotCalledCloudCoverage() {
-        show(SearchState.Results("stopwatch", asked = setOf("cachyos"), failed = setOf("cachyos"), onCloud = setOf("cachyos")), keptOffline, offlineLocal)
+        show(SearchState.Results("stopwatch", asked = setOf(localId), failed = setOf(localId), onCloud = setOf(localId)), keptOffline, offlineLocal)
         compose.onNodeWithText("Search did not answer on cachyos. Only its session titles on this phone were searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("cachyos is offline", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
     fun aSearchThatCouldNotReachAMachineDoesNotClaimNothingMatches() {
-        show(SearchState.Results("Mission", asked = setOf("cachyos", "aevum"), onCloud = setOf("cachyos", "aevum")), keptOffline, offlineLocal)
+        show(SearchState.Results("Mission", asked = setOf(localId, remoteId), onCloud = setOf(localId, remoteId)), keptOffline, offlineLocal)
         compose.onNodeWithText("Nothing found for \"Mission\" in what could be searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"Mission\".").fetchSemanticsNodes().size)
     }
@@ -215,7 +223,7 @@ class AllSessionsScreenTest {
     @Test
     fun matchesShowWhileAMachineIsStillSearchingAndTheSpinnerNamesIt() {
         val hosted = SearchMatch("aevum", "s9", "List files in qa-scratch", 5, snippetOf("count the Stopwatch lines"))
-        show(SearchState.Results("Stopwatch", listOf(hosted), asked = setOf("cachyos", "aevum"), searching = setOf("cachyos")))
+        show(SearchState.Results("Stopwatch", listOf(hosted), asked = setOf(localId, remoteId), searching = setOf(localId)))
         compose.onNodeWithText("List files in qa-scratch").assertIsDisplayed()
         compose.onNodeWithText("Searching cachyos").assertIsDisplayed()
     }
@@ -223,7 +231,7 @@ class AllSessionsScreenTest {
     @Test
     fun aSearchWhoseMatchesAKeptFilterHidesSaysSoAndClearFiltersShowsThem() {
         val match = SearchMatch("aevum", "s2", "Deploy", 1_000, snippetOf("the Stopwatch class"))
-        show(SearchState.Results("Stopwatch", listOf(match), asked = setOf("cachyos", "aevum")))
+        show(SearchState.Results("Stopwatch", listOf(match), asked = setOf(localId, remoteId)))
         pickStatusFilter("Unread")
         compose.onNodeWithText("No matches with these filters.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"Stopwatch\".").fetchSemanticsNodes().size)
@@ -235,7 +243,7 @@ class AllSessionsScreenTest {
     @Test
     fun aMatchWhoseMarkEndsInASpaceShowsItsRow() {
         val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("the build is <mark>flaky </mark>"))
-        show(SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")))
+        show(SearchState.Results("flaky", listOf(match), asked = setOf(localId)))
         compose.onNodeWithText("the build is flaky").assertIsDisplayed()
     }
 
@@ -326,7 +334,7 @@ class AllSessionsScreenTest {
             SessionSummary("e1", "cachyos", "Status edge", SessionStatus.Idle, null, (now - day) / 1000),
             SessionSummary("e2", "cachyos", "Machine edge", SessionStatus.Idle, null, (now - day + 60_000) / 1000),
         )
-        val asked = mutableListOf<Pair<String, Set<String>?>>()
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
         show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now }, onSearch = { query, scope -> asked += query to scope })
         toggleActivityBucket("Last 24 hours")
         compose.onNodeWithText("Status edge").assertIsDisplayed()
@@ -369,7 +377,7 @@ class AllSessionsScreenTest {
         toggleActivityBucket("1–3 days ago")
         compose.onNodeWithText("Listed").assertIsDisplayed()
 
-        search = SearchState.Results("flaky", matches, asked = setOf("cachyos"))
+        search = SearchState.Results("flaky", matches, asked = setOf(localId))
         compose.onNodeWithText("a flaky build").assertIsDisplayed()
         toggleActivityBucket("1–3 days ago")
         toggleActivityBucket("Last 24 hours")
@@ -378,7 +386,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun typingSearchesAfterAPauseAndAMatchOpensItsSessionOnItsMachine() {
-        val asked = mutableListOf<Pair<String, Set<String>?>>()
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
         val opened = mutableListOf<Pair<String, String>>()
         var state by mutableStateOf<SearchState>(SearchState.Idle)
         compose.setContent {
@@ -394,20 +402,20 @@ class AllSessionsScreenTest {
         assertEquals("flaky" to null, asked.last())
 
         compose.mainClock.autoAdvance = true
-        state = SearchState.Results("flaky", listOf(SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))), asked = setOf("cachyos"))
+        state = SearchState.Results("flaky", listOf(SearchMatch(localId.value, "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))), asked = setOf(localId))
         compose.onNodeWithText("why is it flaky").performClick()
         assertEquals("cachyos" to "s1", opened.last())
     }
 
     @Test
     fun aMachineChipScopesTheSearchAndAStatusChipAsksNothing() {
-        val asked = mutableListOf<Pair<String, Set<String>?>>()
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
         show(onSearch = { query, scope -> asked += query to scope })
         compose.onNode(hasSetTextAction()).performTextInput("flaky")
         compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
 
         pickMachineFilter("aevum")
-        compose.waitUntil(3_000) { asked.last() == ("flaky" to setOf("aevum")) }
+        compose.waitUntil(3_000) { asked.last() == ("flaky" to setOf(remoteId)) }
         val before = asked.size
         pickStatusFilter("Working")
         toggleActivityBucket("Last 24 hours")
@@ -438,7 +446,7 @@ class AllSessionsScreenTest {
         val now = System.currentTimeMillis() / 1000
         val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, now - 120))
         val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, snippetOf("why is it flaky"))
-        show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
+        show(search = SearchState.Results("flaky", listOf(match), asked = setOf(localId)), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
         compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
     }
@@ -483,7 +491,7 @@ class AllSessionsScreenTest {
     @Test
     fun aFailedMachineIsNamedWithRetryAndNoEmptyMessage() {
         var retried = 0
-        show(search = SearchState.Results("flaky", asked = setOf("aevum"), failed = setOf("aevum")), onRetry = { retried++ })
+        show(search = SearchState.Results("flaky", asked = setOf(remoteId), failed = setOf(remoteId)), onRetry = { retried++ })
         compose.onNodeWithText("Search did not answer on aevum. Only its session titles on this phone were searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"flaky\".").fetchSemanticsNodes().size)
         compose.onNodeWithText("Retry").performClick()
@@ -493,7 +501,7 @@ class AllSessionsScreenTest {
     @Test
     fun matchesShowWhileAnotherMachineIsStillSearchingAndACappedMachineIsNamed() {
         val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))
-        show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos", "aevum"), searching = setOf("aevum"), capped = setOf("cachyos")))
+        show(search = SearchState.Results("flaky", listOf(match), asked = setOf(localId, remoteId), searching = setOf(remoteId), capped = setOf(localId)))
         compose.onNodeWithText("why is it flaky").assertIsDisplayed()
         compose.onNodeWithText("Searching aevum").assertIsDisplayed()
         compose.onNodeWithText("Showing the first 50 matches on cachyos.").assertIsDisplayed()
@@ -502,7 +510,7 @@ class AllSessionsScreenTest {
     @Test
     fun aMachineTheHostedSearchMayHaveCutShortIsNamed() {
         val match = SearchMatch("aevum", "c1", "Deploy notes", 1_000, snippetOf("a flaky deploy"))
-        show(search = SearchState.Results("flaky", listOf(match), asked = setOf("aevum"), cloudCapped = setOf("aevum")))
+        show(search = SearchState.Results("flaky", listOf(match), asked = setOf(remoteId), cloudCapped = setOf(remoteId)))
         compose.onNodeWithText("Hosted search stops at the newest 100 matches, so aevum may have more.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Showing the first 50 matches on aevum.").fetchSemanticsNodes().size)
     }
@@ -527,7 +535,7 @@ class AllSessionsScreenTest {
                     "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
                 ),
             )
-            val connections = MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) }))
+            val connections = MutableStateFlow(mapOf(localId to runBlocking { daemons.connect(daemon) }))
             val search = SessionSearch(scope, connections)
             val chats = ChatSessions(scope, connections, syntheticCredentials, ApprovalsBroker(), onRenamed = search::renamed, onArchived = search::archived)
             compose.setContent {
@@ -562,7 +570,7 @@ class AllSessionsScreenTest {
                     "daemon.search_sessions" to """{"query":"fl","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["why is it flaky"]}]}]}""",
                 ),
             )
-            val connections = MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) }))
+            val connections = MutableStateFlow(mapOf(localId to runBlocking { daemons.connect(daemon) }))
             val search = SessionSearch(scope, connections)
             var listed by mutableStateOf(machines)
             compose.setContent {
@@ -595,7 +603,7 @@ class AllSessionsScreenTest {
                     "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["$raw"]}]}]}""",
                 ),
             )
-            val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
+            val search = SessionSearch(scope, MutableStateFlow(mapOf(localId to runBlocking { daemons.connect(daemon) })))
             compose.setContent {
                 val state by search.state.collectAsState()
                 FactoryTheme { AllSessionsScreen(loaded, machines, state, search::search, search::retry, {}, { _, _, _ -> }) }
@@ -634,7 +642,7 @@ class AllSessionsScreenTest {
                         |{"sessionId":"s8","title":"Read the bundle","updatedAt":2000,"hits":[$toolOutput,$toolCall]}]}""".trimMargin().replace("\n", ""),
                 ),
             )
-            val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
+            val search = SessionSearch(scope, MutableStateFlow(mapOf(localId to runBlocking { daemons.connect(daemon) })))
             compose.setContent {
                 val state by search.state.collectAsState()
                 FactoryTheme { AllSessionsScreen(loaded, machines, state, search::search, search::retry, {}, { _, _, _ -> }) }
@@ -664,7 +672,7 @@ class AllSessionsScreenTest {
                     "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["why is it flaky"]}]}]}""",
                 ),
             )
-            val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
+            val search = SessionSearch(scope, MutableStateFlow(mapOf(localId to runBlocking { daemons.connect(daemon) })))
             val restoration = StateRestorationTester(compose)
             restoration.setContent {
                 val state by search.state.collectAsState()
@@ -821,7 +829,7 @@ class AllSessionsScreenTest {
                 SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
                 SearchMatch("aevum", "s2", "Deploy", 200_000, snippet = null),
             ),
-            asked = setOf("cachyos", "aevum"),
+            asked = setOf(localId, remoteId),
         )
         show(search = results)
         compose.onNodeWithText("cachyos", substring = true).assertIsDisplayed()
@@ -836,7 +844,7 @@ class AllSessionsScreenTest {
                 SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
                 SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("another <mark>token</mark>")),
             ),
-            asked = setOf("cachyos", "aevum"),
+            asked = setOf(localId, remoteId),
         )
         show(search = results)
         openFilters()
@@ -966,7 +974,7 @@ class AllSessionsScreenTest {
         compose.onNodeWithText("First box task").assertIsDisplayed()
         compose.onNodeWithText("Second box task").assertIsDisplayed()
 
-        searchState = SearchState.Results("token", dupMatches, asked = setOf("m1", "m2"))
+        searchState = SearchState.Results("token", dupMatches, asked = setOf(MachineId("m1"), MachineId("m2")))
         compose.waitForIdle()
         compose.onNodeWithText("WORKSTATION (M1)").assertIsDisplayed()
         compose.onNodeWithText("WORKSTATION (M2)").assertIsDisplayed()
@@ -981,7 +989,7 @@ class AllSessionsScreenTest {
                     SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = 3),
                     SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
                 ),
-                asked = setOf("cachyos", "aevum"),
+                asked = setOf(localId, remoteId),
             ),
         )
         compose.setContent {
@@ -1003,5 +1011,86 @@ class AllSessionsScreenTest {
         assertEquals(0, compose.onAllNodesWithText("MATCHES IN", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("3 matches").fetchSemanticsNodes().size)
         compose.onNodeWithText("2 matches").assertIsDisplayed()
+    }
+
+    @Test
+    fun emptyRestoredMachineFilterDoesNotCrashAndSearchesAcrossAllMachines() {
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
+        var shown by mutableStateOf(true)
+        var snapshot: Map<String, List<Any?>>? = null
+        var registry: SaveableStateRegistry? = null
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            if (shown) {
+                val restored = remember { SaveableStateRegistry(snapshot) { true } }.also { registry = it }
+                CompositionLocalProvider(LocalSaveableStateRegistry provides restored) {
+                    FactoryTheme {
+                        AllSessionsScreen(
+                            sessions = loaded,
+                            machines = machines,
+                            search = SearchState.Idle,
+                            onSearch = { query, scope -> asked += query to scope },
+                            onRetry = {},
+                            onBack = {},
+                            onOpen = { _, _, _ -> },
+                        )
+                    }
+                }
+            }
+        }
+
+        pickMachineFilter("aevum")
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Fix CI").fetchSemanticsNodes().size)
+
+        var replaced = 0
+        snapshot = checkNotNull(registry).performSave().mapValues { (_, values) ->
+            values.map { item ->
+                if (item is MutableState<*> && item.value == "aevum") {
+                    replaced++
+                    mutableStateOf<String?>("")
+                } else {
+                    item
+                }
+            }
+        }
+        assertEquals(1, replaced)
+
+        shown = false
+        compose.waitForIdle()
+        asked.clear()
+        shown = true
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        openFilters()
+        assertEquals(0, compose.onAllNodesWithText("Clear filters").fetchSemanticsNodes().size)
+        closeFilters()
+
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
+        assertEquals("flaky" to null, asked.last())
+    }
+
+    @Test
+    fun pickingAMachineWithAnEmptyIdDoesNotCrashAndSearchesAcrossAllMachines() {
+        val asked = mutableListOf<Pair<String, Set<MachineId>?>>()
+        val withEmpty = machines + MachineUi(
+            Machine("", "Broken box", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY),
+            MachineStatus.Online,
+        )
+        show(machines = withEmpty, onSearch = { query, scope -> asked += query to scope })
+
+        pickMachineFilter("Broken box")
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Deploy").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
+        assertEquals("flaky" to null, asked.last())
     }
 }

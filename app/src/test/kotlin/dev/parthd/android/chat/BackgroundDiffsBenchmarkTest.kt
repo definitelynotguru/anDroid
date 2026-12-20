@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -46,7 +48,7 @@ class BackgroundDiffsBenchmarkTest {
         val runs = System.getenv("DIFFS_BENCH_RUNS")?.toIntOrNull() ?: RUNS
         val daemon = ScriptedDaemon("[]", gitDiff = DIFF)
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         awaitDiffs(daemon, 1)
         compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }

@@ -1,5 +1,7 @@
 package dev.parthd.android.notify
 
+import dev.parthd.android.MachineId
+
 import android.Manifest
 import android.app.Application
 import android.app.Notification
@@ -130,7 +132,7 @@ class NotifierTest {
         val daemon = ScriptedDaemon("[]")
         val connection = runBlocking { daemons.connect(daemon).connection }
         // MachinesRepository does this for every connection it opens.
-        broker.follow(scope, "box", connection)
+        broker.follow(scope, MachineId("box"), connection)
         sessions.value = loaded(SessionStatus.WaitingForYou)
         daemon.request("req-1", "daemon.request_permission", EXEC)
         val first = awaitNotification(Notifier.INPUT_ID)
@@ -140,7 +142,7 @@ class NotifierTest {
         daemon.notify("""{"type":"permission_resolved","requestId":"req-1","selectedOption":"proceed_once"}""")
         daemon.request("req-2", "daemon.request_permission", EXEC)
         val deadline = System.nanoTime() + 5_000_000_000
-        while (active(Notifier.INPUT_ID).map { it.tag } != listOf("box/req-2")) {
+        while (active(Notifier.INPUT_ID).map { it.tag } != listOf("3:box/req-2")) {
             check(System.nanoTime() < deadline) { "notifications were ${active(Notifier.INPUT_ID).map { it.tag }}" }
             idle()
             Thread.sleep(10)
@@ -148,7 +150,7 @@ class NotifierTest {
 
         notifier.handle(oldDeny)
         assertNull(daemon.responses.poll(300, TimeUnit.MILLISECONDS))
-        assertEquals(listOf("box/req-2"), active(Notifier.INPUT_ID).map { it.tag })
+        assertEquals(listOf("3:box/req-2"), active(Notifier.INPUT_ID).map { it.tag })
     }
 
     @Test
@@ -498,6 +500,71 @@ class NotifierTest {
             scopeB.cancel()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun sessionFromIntentRejectsBlankMachineOrSessionId() {
+        val emptyMachine = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+        val blankMachine = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "   ")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+        val emptySession = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "box")
+            .putExtra(Notifier.EXTRA_SESSION, "")
+        val valid = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "box")
+            .putExtra(Notifier.EXTRA_SESSION, SESSION)
+
+        assertNull(dev.parthd.android.sessionFromIntent(emptyMachine))
+        assertNull(dev.parthd.android.sessionFromIntent(blankMachine))
+        assertNull(dev.parthd.android.sessionFromIntent(emptySession))
+        assertEquals(dev.parthd.android.OpenSession("box", SESSION, ""), dev.parthd.android.sessionFromIntent(valid))
+    }
+
+    @Test
+    fun handleIgnoresAnIntentWithAnEmptyMachineId() {
+        val intent = android.content.Intent()
+            .putExtra(Notifier.EXTRA_MACHINE, "")
+            .putExtra(Notifier.EXTRA_REQUEST, "r1")
+            .putExtra(Notifier.EXTRA_OPTION, "proceed_once")
+
+        notifier.handle(intent)
+        assertTrue(manager.activeNotifications.filter { it.id == Notifier.INPUT_ID }.isEmpty())
+    }
+
+    @Test
+    fun cancellingOneRequestDoesNotCancelAnotherWhoseMachineAndRequestShareSlashes() {
+        val daemonA = ScriptedDaemon("[]")
+        val daemonAB = ScriptedDaemon("[]")
+        val connA = runBlocking { daemons.connect(daemonA, machineId = MachineId("a")).connection }
+        val connAB = runBlocking { daemons.connect(daemonAB, machineId = MachineId("a/b")).connection }
+        broker.follow(scope, MachineId("a"), connA)
+        broker.follow(scope, MachineId("a/b"), connAB)
+
+        daemonA.request("b/c", "daemon.request_permission", EXEC)
+        daemonAB.request("c", "daemon.request_permission", EXEC)
+        val bothDeadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.tag }.toSet() != setOf("1:a/b/c", "3:a/b/c")) {
+            check(System.nanoTime() < bothDeadline) { "notifications were ${active(Notifier.INPUT_ID).map { it.tag }}" }
+            idle()
+            Thread.sleep(10)
+        }
+
+        daemonA.notify("""{"type":"permission_resolved","requestId":"b/c","selectedOption":"proceed_once"}""")
+        val remainingDeadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.tag } != listOf("3:a/b/c")) {
+            check(System.nanoTime() < remainingDeadline) { "notifications were ${active(Notifier.INPUT_ID).map { it.tag }}" }
+            idle()
+            Thread.sleep(10)
+        }
+
+        val surviving = active(Notifier.INPUT_ID).single()
+        assertEquals("3:a/b/c", surviving.tag)
+        val approveSecond = shadowOf(surviving.notification.actions[1].actionIntent).savedIntent
+        assertEquals("a/b", approveSecond.getStringExtra(Notifier.EXTRA_MACHINE))
+        assertEquals("c", approveSecond.getStringExtra(Notifier.EXTRA_REQUEST))
     }
 
     private class RecordingService : Notifier.ServiceControl {

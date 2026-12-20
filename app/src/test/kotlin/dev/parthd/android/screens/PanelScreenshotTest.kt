@@ -1,5 +1,7 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.hasContentDescription
@@ -129,7 +131,7 @@ class PanelScreenshotTest {
             ),
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         chats += chat
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return chat

@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -51,7 +53,7 @@ class PlanStripScreenTest {
             loadExtra = ""","isAgentLoopInProgress":true,"workingState":"waiting_for_tool_confirmation"""",
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         runBlocking { chat.state.await { it.settings != null && it.plan != null } }
         compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
         compose.onNodeWithText("Step 1 of the plan").assertIsDisplayed()

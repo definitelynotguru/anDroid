@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
@@ -184,7 +186,7 @@ class ChatTabsTest {
     private fun openChat(diff: String = DIFF, capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
         val daemon = ScriptedDaemon("[]", gitDiff = diff)
         val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         awaitDiffs(daemon, 1)

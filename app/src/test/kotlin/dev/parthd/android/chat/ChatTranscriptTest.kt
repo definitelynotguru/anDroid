@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -151,7 +153,7 @@ class ChatTranscriptTest {
 
     @Test
     fun theSettingsChipsHoldTheirPlaceUntilTheSessionLoads() {
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
         compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(2)
@@ -163,7 +165,7 @@ class ChatTranscriptTest {
         val broker = ApprovalsBroker()
         DaemonHarness(broker).use { daemons ->
             val connection = runBlocking { daemons.connect(ScriptedDaemon("[]", failLoads = 1)) }
-            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
             runBlocking { controller.status.await { it is ChatStatus.Failed } }
             compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
             compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(0)
@@ -173,7 +175,7 @@ class ChatTranscriptTest {
 
     @Test
     fun aLongDraftSurvivesRecreation() {
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val restoration = StateRestorationTester(compose)
         restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
@@ -192,7 +194,7 @@ class ChatTranscriptTest {
         DaemonHarness(broker).use { daemons ->
             val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
             val connection = runBlocking { daemons.connect(daemon) }
-            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
             runBlocking { controller.status.await { it == ChatStatus.Ready } }
             val restoration = StateRestorationTester(compose)
             restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
@@ -264,7 +266,7 @@ class ChatTranscriptTest {
         DaemonHarness(broker).use { daemons ->
             val models = """{"models":[{"id":"m1","displayName":"GLM-5.3-Flash","supportedReasoningEfforts":["low","high"]$pdfField}]}"""
             val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.list_models" to models))
-            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), syntheticCredentials, broker, scope)
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })), syntheticCredentials, broker, scope)
             runBlocking { controller.status.await { it == ChatStatus.Ready } }
             runBlocking { controller.models.await { it.isNotEmpty() } }
             compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
@@ -287,7 +289,7 @@ class ChatTranscriptTest {
             val controller = ChatController(
                 "box",
                 SESSION,
-                MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })),
+                MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })),
                 syntheticCredentials,
                 broker,
                 scope,
@@ -314,7 +316,7 @@ class ChatTranscriptTest {
         val broker = ApprovalsBroker()
         val never = CountDownLatch(1)
         DaemonHarness(broker).use { daemons ->
-            val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+            val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
             val controller = ChatController(
                 "box",
                 SESSION,
@@ -344,7 +346,7 @@ class ChatTranscriptTest {
 
                 val daemon = ScriptedDaemon("[]")
                 daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
-                connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+                connections.value = mapOf(MachineId("box") to runBlocking { daemons.connect(daemon) })
                 compose.waitUntil(5_000) { compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Connection settings").performScrollTo().performClick()
                 assertEquals(1, openedSettings)

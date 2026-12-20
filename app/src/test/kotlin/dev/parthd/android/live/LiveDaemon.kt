@@ -2,6 +2,7 @@ package dev.parthd.android.live
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.ApprovalsBroker
@@ -61,6 +62,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 const val LIVE_MACHINE = "live"
+val LIVE_MACHINE_ID = MachineId(LIVE_MACHINE)
 const val LIVE_MODEL = "claude-haiku-5-5"
 
 val AUTH_RETRY_BACKOFF = listOf(5.seconds, 15.seconds)
@@ -147,7 +149,7 @@ class LiveDaemon(
     }
 
     private fun connect(): DaemonConnection {
-        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope, backoff = backoff, trace = trace)
+        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(MachineId(LIVE_MACHINE)), scope, backoff = backoff, trace = trace)
         connection.connect()
         // A closed port only backs off and retries, so its first failure ends the wait at once. A
         // refused key check also backs off, and the connection retries it until it is confirmed.
@@ -173,9 +175,9 @@ class LiveDaemon(
     /** Made only once the connection is ready, so a failed connect leaves nothing behind. */
     val folder: File = File(laneDir, "work-${UUID.randomUUID()}").apply { mkdirs() }
 
-    val connections: StateFlow<Map<String, ReadyStretch>> = connection.readyStretch
-        .map { stretch -> if (stretch == null) emptyMap() else mapOf(LIVE_MACHINE to stretch) }
-        .stateIn(scope, SharingStarted.Eagerly, mapOf(LIVE_MACHINE to checkNotNull(connection.readyStretch.value)))
+    val connections: StateFlow<Map<MachineId, ReadyStretch>> = connection.readyStretch
+        .map { stretch -> if (stretch == null) emptyMap() else mapOf(MachineId(LIVE_MACHINE) to stretch) }
+        .stateIn(scope, SharingStarted.Eagerly, mapOf(MachineId(LIVE_MACHINE) to checkNotNull(connection.readyStretch.value)))
 
     /** A new session in [folder] on [LIVE_MODEL] with reasoning and autonomy off, to keep real turns cheap. */
     fun newSession(title: String = "anDroid live harness"): InitializeSessionResult = runBlocking {

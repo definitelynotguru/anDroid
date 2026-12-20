@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.RequestState
 import dev.parthd.android.chat.changes.availabilityOf
@@ -40,7 +42,7 @@ class StackedPrCreationTest {
     fun aStackedPrMadeByTheDroidShowsAsTheOpenPrOfItsNewBranch() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = diff("feature", """{"state":"open","url":"https://github.com/owner/repo/pull/7"}""", """{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}""")
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
         val before = chat.changes.state.await { it.diff != null }.diff
         assertTrue(GitAction.CreateStackedPullRequest in availabilityOf(before).menu)

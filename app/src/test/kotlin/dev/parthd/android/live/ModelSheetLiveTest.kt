@@ -1,5 +1,7 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
+
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -290,15 +292,15 @@ class ModelSheetLiveTest {
             NewSessionScreen(
                 machines = listOf(machine),
                 folders = { it.machine.repoDirs },
-                defaults = { defaults[it] },
+                defaults = { defaults[MachineId(it)] },
                 onLoadDefaults = sessions::loadDefaults,
                 turn = null,
                 onStart = { _, _, _, _, _ -> error("the lane starts no session") },
-                legacyOverrides = { kept[it] },
+                legacyOverrides = { kept[MachineId(it)] },
                 onKeepLegacy = sessions::keepLegacy,
             )
         }
-        compose.waitUntil(LOAD_MS) { sessions.defaults.value[LIVE_MACHINE] != null }
+        compose.waitUntil(LOAD_MS) { sessions.defaults.value[MachineId(LIVE_MACHINE)] != null }
         compose.waitForIdle()
         compose.onNode(hasContentDescription("Model: ", substring = true)).performClick()
         compose.waitForIdle()

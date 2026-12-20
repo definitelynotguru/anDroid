@@ -1029,7 +1029,7 @@ class PanelHostTest {
         pill("Terminal").performClick()
         compose.waitForIdle()
         val reconnected = runBlocking { daemons.connect(fileDaemon) }
-        connections.value = mapOf("box" to reconnected)
+        connections.value = mapOf(MachineId("box") to reconnected)
         awaitUntil("terminals rediscovered after reconnect") { chat.terminals.state.value.tabs.size == 2 }
         assertEquals("selected shell restored on cold reconnect", "term-2", chat.terminals.state.value.selected)
     }
@@ -1128,8 +1128,8 @@ class PanelHostTest {
         )
         val connA = runBlocking { daemons.connect(fileDaemon) }
         val connB = runBlocking { daemons.connect(fileDaemon) }
-        val chatA = ChatController("machine-a", SESSION, MutableStateFlow(mapOf("machine-a" to connA)), syntheticCredentials, broker, scope)
-        val chatB = ChatController("machine-b", SESSION, MutableStateFlow(mapOf("machine-b" to connB)), syntheticCredentials, broker, scope)
+        val chatA = ChatController("machine-a", SESSION, MutableStateFlow(mapOf(MachineId("machine-a") to connA)), syntheticCredentials, broker, scope)
+        val chatB = ChatController("machine-b", SESSION, MutableStateFlow(mapOf(MachineId("machine-b") to connB)), syntheticCredentials, broker, scope)
         cleanups += { chatA.close(); chatB.close() }
         runBlocking {
             chatA.status.await { it == ChatStatus.Ready }
@@ -1460,7 +1460,7 @@ class PanelHostTest {
             ),
         )
         val conn = runBlocking { daemons.connect(fileDaemon) }
-        val connections = MutableStateFlow(mapOf("box" to conn))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to conn))
 
         fun saveTaskBundle(taskId: Int, draft: String): Bundle {
             val controller = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
@@ -2162,7 +2162,7 @@ class PanelHostTest {
     private fun showWith(customDaemon: ScriptedDaemon, waitForDiff: Boolean): @Composable () -> Unit {
         daemon = customDaemon
         val connection = runBlocking { daemons.connect(daemon) }
-        chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
@@ -2186,7 +2186,7 @@ class PanelHostTest {
                 if (savedInstanceState != null) {
                     chat.close()
                     val connection = runBlocking { daemons.connect(backing) }
-                    chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+                    chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
                     cleanups += { chat.close() }
                     runBlocking { chat.status.await { it == ChatStatus.Ready } }
                     (activity as ComponentActivity).setContent(content = content)
@@ -2207,8 +2207,8 @@ class PanelHostTest {
     }
 
     /** Process death where the recreated Activity mounts before the WebSocket reconnects. */
-    private fun simulateProcessDeathOffline(content: @Composable () -> Unit): MutableStateFlow<Map<String, ReadyStretch>> {
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private fun simulateProcessDeathOffline(content: @Composable () -> Unit): MutableStateFlow<Map<MachineId, ReadyStretch>> {
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val app = ApplicationProvider.getApplicationContext<Application>()
         val recreated = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -2311,7 +2311,7 @@ class PanelHostTest {
             ),
         )
         val connection = runBlocking { daemons.connect(daemon) }
-        chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        chat = ChatController("box", SESSION, MutableStateFlow(mapOf(MachineId("box") to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }

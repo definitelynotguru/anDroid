@@ -1,5 +1,7 @@
 package dev.parthd.android.home
 
+import dev.parthd.android.MachineId
+
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -146,16 +148,18 @@ class HomeScreenTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val request = PermissionRequest("s1", "r1", options = listOf(PermissionOption("Yes, allow", "proceed_once")))
-            scope.async { broker.handlersFor("cachyos").onPermission(request) }
-            val onAevum = scope.async { broker.handlersFor("aevum").onPermission(request) }
+            val firstMachine = MachineId("machine-1")
+            val secondMachine = MachineId("machine-2")
+            scope.async { broker.handlersFor(firstMachine).onPermission(request) }
+            val onSecond = scope.async { broker.handlersFor(secondMachine).onPermission(request) }
             showSidebar(inbox = broker.pending)
             compose.onNodeWithText("More").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithText("2 waiting").fetchSemanticsNodes().isNotEmpty() }
 
-            broker.withdrawResolved("cachyos", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
+            broker.withdrawResolved(firstMachine, SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
             compose.waitUntil(5_000) { compose.onAllNodesWithText("1 waiting").fetchSemanticsNodes().isNotEmpty() }
 
-            onAevum.cancel()
+            onSecond.cancel()
             compose.waitUntil(5_000) { compose.onAllNodesWithText("waiting", substring = true).fetchSemanticsNodes().isEmpty() }
         } finally {
             scope.cancel()

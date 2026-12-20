@@ -1,5 +1,9 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.MachineId
+
+import dev.parthd.android.FolderKey
+
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
@@ -23,7 +27,7 @@ import org.junit.Test
 class FolderChecksTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val daemons = DaemonHarness(ApprovalsBroker())
-    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+    private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val checks = FolderChecks(scope, connections)
 
     @After
@@ -45,16 +49,16 @@ class FolderChecksTest {
                 else """{"isValid":true}"""
             },
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        checks.check("box", listOf("/gone", "/here"))
-        assertEquals(mapOf(("box" to "/gone") to false, ("box" to "/here") to true), checks.known.await { it.size == 2 })
+        checks.check(MachineId("box"), listOf("/gone", "/here"))
+        assertEquals(mapOf(FolderKey(MachineId("box"), "/gone") to false, FolderKey(MachineId("box"), "/here") to true), checks.known.await { it.size == 2 })
 
         gone = false
-        checks.check("box", listOf("/here", "/gone", "/new"))
-        checks.known.await { it.size == 3 && it["box" to "/gone"] == true }
+        checks.check(MachineId("box"), listOf("/here", "/gone", "/new"))
+        checks.known.await { it.size == 3 && it[FolderKey(MachineId("box"), "/gone")] == true }
         assertEquals(listOf("/gone", "/here", "/here", "/gone", "/new"), daemon.checked())
-        assertEquals(true, checks.known.value["box" to "/new"])
+        assertEquals(true, checks.known.value[FolderKey(MachineId("box"), "/new")])
     }
 
     @Test
@@ -67,11 +71,11 @@ class FolderChecksTest {
             "/odd" to """{"isValid":true,"error":"Directory not found"}""",
         )
         val daemon = ScriptedDaemon("[]", answerFor = { method, params -> if (method == VALIDATE) answers[params.getValue("workingDirectory").jsonPrimitive.content] else null })
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        checks.check("box", answers.keys.toList())
+        checks.check(MachineId("box"), answers.keys.toList())
         assertEquals(
-            mapOf("/gone" to false, "/locked" to true, "/file" to true, "/silent" to true, "/odd" to true).mapKeys { "box" to it.key },
+            mapOf("/gone" to false, "/locked" to true, "/file" to true, "/silent" to true, "/odd" to true).mapKeys { FolderKey(MachineId("box"), it.key) },
             checks.known.await { it.size == answers.size },
         )
     }
@@ -85,15 +89,15 @@ class FolderChecksTest {
                 if (method == VALIDATE && params.getValue("workingDirectory").jsonPrimitive.content == "/here") """{"isValid":true}""" else null
             },
         )
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        checks.check("box", listOf("/here", "/gone", "/after"))
-        assertEquals(mapOf(("box" to "/here") to true), checks.known.await { it.isNotEmpty() })
+        checks.check(MachineId("box"), listOf("/here", "/gone", "/after"))
+        assertEquals(mapOf(FolderKey(MachineId("box"), "/here") to true), checks.known.await { it.isNotEmpty() })
         withTimeout(5_000) { while (daemon.checked().size < 2) delay(10) }
         delay(300)
         assertEquals(listOf("/here", "/gone"), daemon.checked())
 
-        checks.check("box", listOf("/here", "/gone", "/after"))
+        checks.check(MachineId("box"), listOf("/here", "/gone", "/after"))
         withTimeout(5_000) { while (daemon.checked().size < 4) delay(10) }
         delay(300)
         assertEquals(listOf("/here", "/gone", "/here", "/gone"), daemon.checked())
@@ -102,15 +106,15 @@ class FolderChecksTest {
     @Test
     fun anOpeningTheMomentAnAnswerLandsAsksAboutThatFolderAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]", answerFor = { method, _ -> if (method == VALIDATE) """{"isValid":true}""" else null })
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
         // Unconfined resumes this collector inside the update that publishes the answer, so the
         // second opening runs before the first check's coroutine takes another step.
         val reopened = launch(Dispatchers.Unconfined) {
             checks.known.first { it.isNotEmpty() }
-            checks.check("box", listOf("/here", "/next"))
+            checks.check(MachineId("box"), listOf("/here", "/next"))
         }
-        checks.check("box", listOf("/here", "/next"))
+        checks.check(MachineId("box"), listOf("/here", "/next"))
         reopened.join()
         withTimeout(5_000) { while (daemon.checked().size < 3) delay(10) }
         delay(300)
@@ -121,18 +125,18 @@ class FolderChecksTest {
     @Test
     fun aFailingCheckLeavesTheFoldersUnknownAndIsAskedAgainNextTime() = runBlocking {
         val daemon = ScriptedDaemon("[]", errors = mapOf(VALIDATE to """{"code":-32601,"message":"Method not found"}"""))
-        connections.value = mapOf("box" to daemons.connect(daemon))
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        checks.check("box", listOf("/a", "/b"))
+        checks.check(MachineId("box"), listOf("/a", "/b"))
         withTimeout(5_000) { while (daemon.checked().isEmpty()) delay(10) }
         delay(300)
-        assertEquals(emptyMap<Pair<String, String>, Boolean>(), checks.known.value)
+        assertEquals(emptyMap<FolderKey, Boolean>(), checks.known.value)
 
-        checks.check("box", listOf("/a", "/b"))
+        checks.check(MachineId("box"), listOf("/a", "/b"))
         withTimeout(5_000) { while (daemon.checked().size < 2) delay(10) }
         delay(300)
         assertEquals(listOf("/a", "/a"), daemon.checked())
-        assertEquals(emptyMap<Pair<String, String>, Boolean>(), checks.known.value)
+        assertEquals(emptyMap<FolderKey, Boolean>(), checks.known.value)
     }
 
     private companion object {

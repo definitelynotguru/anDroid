@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
@@ -553,7 +555,7 @@ class MissionScreensTest {
     fun orchestratorModelRowIsNonClickableWhileWorkerAndValidatorOpenMissionSettings() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
-            val controls = MissionControls("box", "o1", MutableStateFlow(emptyMap()), scope)
+            val controls = MissionControls(MachineId("box"), "o1", MutableStateFlow(emptyMap()), scope)
             val models = listOf(
                 ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
                 ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),

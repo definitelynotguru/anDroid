@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -48,7 +50,7 @@ class DraftRestoreTest {
 
     @Test
     fun aComposerDraftComesBackWhenANewProcessRestoresTheChat() {
-        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(ScriptedDaemon("[]")) }))
+        val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(ScriptedDaemon("[]")) }))
         var chat by mutableStateOf(ChatController("box", SESSION, connections, syntheticCredentials, broker, scope))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { FactoryTheme { ChatScreen(chat, "Draft", onBack = {}) } }
@@ -69,7 +71,7 @@ class DraftRestoreTest {
         val dropping = ScriptedDaemon("[]")
         dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
         val firstConn = daemons.connect(dropping)
-        val connections = MutableStateFlow<Map<String, ReadyStretch>>(mapOf("box" to firstConn))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to firstConn))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
@@ -91,7 +93,7 @@ class DraftRestoreTest {
         compose.waitForIdle()
 
         val after = ScriptedDaemon("[]")
-        connections.value = mapOf("box" to daemons.connect(after))
+        connections.value = mapOf(MachineId("box") to daemons.connect(after))
         chat.status.await { it == ChatStatus.Ready }
         compose.waitForIdle()
 

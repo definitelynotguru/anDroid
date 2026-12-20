@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.MachineId
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,8 +90,8 @@ class PlanHistoryTest {
         }
     }
 
-    private fun open(daemon: ScriptedDaemon): Pair<MutableStateFlow<Map<String, dev.parthd.protocol.ReadyStretch>>, ChatController> = runBlocking {
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+    private fun open(daemon: ScriptedDaemon): Pair<MutableStateFlow<Map<MachineId, dev.parthd.protocol.ReadyStretch>>, ChatController> = runBlocking {
+        val connections = MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon)))
         connections to ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
     }
 
@@ -152,7 +154,7 @@ class PlanHistoryTest {
         chat.state.await { it.plan != null }
 
         val second = historyDaemon(history, readable = false)
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.get_session_messages" }) delay(10) }
         delay(200)
         assertEquals(ChatStatus.Ready, chat.status.value)
@@ -201,7 +203,7 @@ class PlanHistoryTest {
         withTimeout(5_000) { while (first.calls.none { it.first == "daemon.get_session_messages" }) delay(10) }
 
         val second = historyDaemon(listOf(todoWrite("a0", "t0", *readFixTest), result("r0", "t0")) + filler(150))
-        connections.value = mapOf("box" to daemons.connect(second))
+        connections.value = mapOf(MachineId("box") to daemons.connect(second))
         assertEquals(listOf("Read", "Fix", "Test"), chat.state.await { it.plan != null }.plan?.map { it.content })
         release.countDown()
         delay(300)

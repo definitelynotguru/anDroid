@@ -2,6 +2,7 @@ package dev.parthd.android.missions
 
 import dev.parthd.android.Fenced
 import dev.parthd.android.FencedJob
+import dev.parthd.android.MachineId
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
@@ -70,7 +71,7 @@ private fun canReport(warning: MissionReadiness.ReadinessWarning) = warning.stat
  */
 class MissionCreator(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, ReadyStretch>>,
+    private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
     private val newId: () -> String = { UUID.randomUUID().toString() },
@@ -154,7 +155,7 @@ class MissionCreator(
     private fun launchWork(ticket: Fenced.Ticket<MissionCore>, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
-                block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
+                block(connections.value[MachineId(draft.machineId)] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
