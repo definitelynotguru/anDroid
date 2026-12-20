@@ -2531,7 +2531,7 @@ class ChatControllerTest {
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         // Observe ChatController.session synchronously with Dispatchers.Unconfined so the drop fires
@@ -2567,6 +2567,7 @@ class ChatControllerTest {
             }
         }
         try {
+            connections.value = mapOf(MachineId("box") to first)
             assertTrue(dropDone.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
             assertFalse(first.isActive)
@@ -2599,7 +2600,7 @@ class ChatControllerTest {
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
         val first = daemons.connect(daemon, sockets = 2)
-        val connections = MutableStateFlow(mapOf(MachineId("box") to first))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         @Suppress("UNCHECKED_CAST")
@@ -2632,6 +2633,7 @@ class ChatControllerTest {
                     onSending = { DeliverGate.Proceed },
                 )
             }
+            connections.value = mapOf(MachineId("box") to first)
             assertTrue(dropStarted.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
             assertFalse(first.isActive)
