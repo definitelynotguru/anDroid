@@ -26,6 +26,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SkillInfo
 import org.junit.Rule
 import org.junit.Test
@@ -35,14 +36,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 private val sampleModels = listOf(
-    ModelInfo("droid-auto", "Droid Auto", modelProvider = "factory", kind = "router"),
-    ModelInfo("claude-opus-5-5", "Claude Opus 5.5", "Opus 5.5", "anthropic", listOf("low", "medium", "high", "xhigh", "max"), "high"),
-    ModelInfo("glm-5.3", "GLM-5.3", modelProvider = "factory", supportedReasoningEfforts = listOf("none", "high")),
-    ModelInfo("claude-sonnet-5", "Claude Sonnet 5", "Sonnet 5", "anthropic", listOf("low", "medium", "high")),
-    ModelInfo("gpt-6-sol", "GPT-6 Sol", modelProvider = "openai", supportedReasoningEfforts = listOf("off", "low", "medium", "high")),
-    ModelInfo("gemini-4-pro", "Gemini 4 Pro", modelProvider = "google"),
-    ModelInfo("grok-5", "Grok 5", modelProvider = "xai"),
-    ModelInfo("my-llama", "My Llama 70B", modelProvider = "generic-chat-completion-api", isCustom = true),
+    ModelInfo("droid-auto", NonBlankString("Droid Auto"), modelProvider = "factory", kind = "router"),
+    ModelInfo("claude-opus-5-5", NonBlankString("Claude Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", listOf("low", "medium", "high", "xhigh", "max"), "high"),
+    ModelInfo("glm-5.3", NonBlankString("GLM-5.3"), modelProvider = "factory", supportedReasoningEfforts = listOf("none", "high")),
+    ModelInfo("claude-sonnet-5", NonBlankString("Claude Sonnet 5"), NonBlankString("Sonnet 5"), "anthropic", listOf("low", "medium", "high")),
+    ModelInfo("gpt-6-sol", NonBlankString("GPT-6 Sol"), modelProvider = "openai", supportedReasoningEfforts = listOf("off", "low", "medium", "high")),
+    ModelInfo("gemini-4-pro", NonBlankString("Gemini 4 Pro"), modelProvider = "google"),
+    ModelInfo("grok-5", NonBlankString("Grok 5"), modelProvider = "xai"),
+    ModelInfo("my-llama", NonBlankString("My Llama 70B"), modelProvider = "generic-chat-completion-api", isCustom = true),
 )
 
 private val normal = SessionSettings("claude-opus-5-5", "high", interactionMode = "auto", autonomyLevel = "low")

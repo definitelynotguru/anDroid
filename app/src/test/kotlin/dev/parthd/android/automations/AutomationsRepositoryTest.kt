@@ -71,7 +71,7 @@ class AutomationsRepositoryTest {
 
         assertEquals(listOf("Mine", "Older"), lists.unshared.map { it.name })
         assertEquals(listOf("Team"), lists.shared.map { it.name })
-        assertEquals(listOf("Droid Review" to "Example Author"), lists.ciWorkflows.map { it.workflowName to it.authoredBy?.name })
+        assertEquals(listOf("Droid Review" to "Example Author"), lists.ciWorkflows.map { it.workflowName to it.authoredBy?.name?.value })
         assertEquals(emptyList<Any>(), lists.ciJobs)
         assertEquals(true, lists.githubConnected)
         assertEquals(3, server.requestCount)

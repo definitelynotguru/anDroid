@@ -409,7 +409,7 @@ class HiddenTagsLiveTest {
 
     private fun sessionsIn(live: LiveDaemon) = runBlocking {
         live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
-    }.filter { it.cwd == live.folder.path }
+    }.filter { it.cwd?.value == live.folder.path }
 
     private fun archive(live: LiveDaemon, id: String) {
         runBlocking { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true)) }

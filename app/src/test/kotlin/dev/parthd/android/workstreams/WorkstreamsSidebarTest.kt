@@ -24,6 +24,7 @@ import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.Workstream
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkstreamSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -219,7 +220,7 @@ class WorkstreamsSidebarTest {
         val harbor = ProjectGroup("box", null, "/work/harbor", "harbor", listOf(SessionSummary("s1", "box", "Fix the login race", SessionStatus.Idle, "/work/harbor", 0)))
         compose.setContent {
             SidebarWith(
-                CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", name), emptyList(), WorkstreamSettings()) }),
+                CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", NonBlankString.of(name)), emptyList(), WorkstreamSettings()) }),
                 sessions = SessionsState.Loaded(listOf(harbor)),
             )
         }
@@ -232,8 +233,8 @@ class WorkstreamsSidebarTest {
     }
 
     private fun lighthouse() = Workstream(
-        SessionRef("o9", "Lighthouse", droidStatus = "idle"),
-        listOf(SessionRef("a8", "Lantern agent"), SessionRef("a9", "Beacon agent")),
+        SessionRef("o9", NonBlankString("Lighthouse"), droidStatus = "idle"),
+        listOf(SessionRef("a8", NonBlankString("Lantern agent")), SessionRef("a9", NonBlankString("Beacon agent"))),
         WorkstreamSettings(symbol = "terminal"),
     )
 }

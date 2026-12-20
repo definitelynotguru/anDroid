@@ -13,6 +13,7 @@ data class PermissionRequest(
     override val sessionId: String,
     val requestId: String,
     val toolUses: List<ToolConfirmation> = emptyList(),
+    @Serializable(with = ValidPermissionOptionsSerializer::class)
     val options: List<PermissionOption> = emptyList(),
 ) : SessionEvent
 
@@ -37,26 +38,26 @@ data class ToolUse(
 )
 
 @Serializable
-data class PermissionOption(val label: String = "", val value: String)
+data class PermissionOption(val label: NullableNonBlankString = null, val value: NonBlankString)
 
 /** The union of every confirmation detail shape. Which fields are set depends on [type]. */
 @Serializable
 data class ConfirmationDetails(
     // Defaulted so one malformed Script call does not fail the whole request.
     val type: String = "",
-    val fullCommand: String? = null,
-    val command: String? = null,
+    val fullCommand: NullableNonBlankString = null,
+    val command: NullableNonBlankString = null,
     val extractedCommands: List<String> = emptyList(),
     val impactLevel: String? = null,
-    val riskLevelReason: String? = null,
-    val filePath: String? = null,
-    val fileName: String? = null,
+    val riskLevelReason: NullableNonBlankString = null,
+    val filePath: NullableNonBlankString = null,
+    val fileName: NullableNonBlankString = null,
     val content: String? = null,
     val oldContent: String? = null,
     val newContent: String? = null,
     val patchContent: String? = null,
     /** The spec mode plan, for `exit_spec_mode`. */
-    val plan: String? = null,
+    val plan: NullableNonBlankString = null,
     /**
      * `exit_spec_mode` only: the daemon can create a fresh session for the approved spec and leave
      * starting it to the client.
@@ -64,13 +65,13 @@ data class ConfirmationDetails(
     val supportsClientStartedHandoff: Boolean? = null,
     /** `exit_spec_mode` only: how much context a fresh session saves, as a percentage. */
     val contextSavingsPercent: Double? = null,
-    val title: String? = null,
-    val toolName: String? = null,
-    val serverName: String? = null,
+    val title: NullableNonBlankString = null,
+    val toolName: NullableNonBlankString = null,
+    val serverName: NullableNonBlankString = null,
     /** Why to switch, for `recommend_mission`. */
-    val reason: String? = null,
+    val reason: NullableNonBlankString = null,
     /** The mission plan as markdown, for `propose_mission`. */
-    val proposal: String? = null,
+    val proposal: NullableNonBlankString = null,
     /** For `start_mission_run`: the missions already running. */
     val runningMissionCount: Int? = null,
     val runningMissionSessionIds: List<String> = emptyList(),
@@ -80,7 +81,7 @@ data class ConfirmationDetails(
 
 @Serializable
 data class ScriptCall(
-    val toolName: String? = null,
+    val toolName: NullableNonBlankString = null,
     val toolInput: JsonElement? = null,
     val confirmation: ConfirmationDetails? = null,
 )

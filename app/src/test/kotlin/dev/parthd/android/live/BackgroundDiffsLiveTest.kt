@@ -533,7 +533,7 @@ class BackgroundDiffsLiveTest {
                 pending.forEach { request ->
                     when (request) {
                         is PendingRequest.Permission -> {
-                            val values = request.request.options.map { it.value }
+                            val values = request.request.options.map { it.value.value }
                             val pick = values.firstOrNull { it == "proceed_once" } ?: values.firstOrNull { it.startsWith("proceed") } ?: values.first()
                             println("LIVE permission ${request.sessionId} ${request.request.toolUses.map { it.toolUse.name }} -> $pick")
                             live.broker.answer(RequestKey(LIVE_MACHINE_ID, request.requestId), PermissionAnswer(pick))
@@ -552,7 +552,7 @@ class BackgroundDiffsLiveTest {
     private fun archiveAll(live: LiveDaemon, id: String) {
         runBlocking { runCatching { live.connection.call(DaemonMethods.InterruptSession, SessionIdParams(id)) } }
         val listed = runBlocking { live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 100)) }
-            .sessions.filter { it.cwd == live.folder.path }.map { it.sessionId }
+            .sessions.filter { it.cwd?.value == live.folder.path }.map { it.sessionId }
         val failures = (listOf(id) + listed).distinct().mapNotNull { session ->
             runCatching { runBlocking { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(session, force = true)) } }
                 .exceptionOrNull()?.let { "archive $session: ${it.message}" }

@@ -12,6 +12,7 @@ import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.Workstream
 
 /** The sidebar as the app fills it, for the shell's screenshots. */
@@ -43,6 +44,6 @@ internal fun ShotSidebar(
 /** The New session screen on [machine], with its settings loaded. */
 @Composable
 internal fun ShotNewSession(machine: MachineUi) {
-    val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
+    val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
     NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _, _ -> true })
 }

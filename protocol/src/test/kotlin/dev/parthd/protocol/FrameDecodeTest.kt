@@ -90,9 +90,9 @@ class FrameDecodeTest {
         )
 
         assertTrue(decoded.toolUses.isNotEmpty())
-        assertEquals("Yes, allow", decoded.options.first().label)
-        assertEquals("proceed_once", decoded.options.first().value)
-        assertEquals("cancel", decoded.options.last().value)
+        assertEquals(NonBlankString("Yes, allow"), decoded.options.first().label)
+        assertEquals(NonBlankString("proceed_once"), decoded.options.first().value)
+        assertEquals(NonBlankString("cancel"), decoded.options.last().value)
     }
 
     @Test
@@ -101,7 +101,7 @@ class FrameDecodeTest {
             PermissionRequest.serializer(),
             """{"sessionId":"s1","requestId":"r1","options":[{"label":"Yes","value":"proceed_once"},{"value":"proceed_always"}],"toolUses":[]}""",
         )
-        assertEquals(listOf("Yes", ""), decoded.options.map { it.label })
+        assertEquals(listOf(NonBlankString("Yes"), null), decoded.options.map { it.label })
     }
 
     @Test
@@ -109,9 +109,9 @@ class FrameDecodeTest {
         val bare = FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"X"}""")
         assertEquals(null, bare.variantBadge)
         val badged = FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"X","variantBadge":"Flash"}""")
-        assertEquals("Flash", badged.variantBadge)
+        assertEquals(NonBlankString("Flash"), badged.variantBadge)
         assertEquals(null, FrameCodec.json.decodeFromString(SkillInfo.serializer(), """{"name":"review"}""").content)
-        assertEquals("# Review", FrameCodec.json.decodeFromString(SkillInfo.serializer(), """{"name":"review","content":"# Review"}""").content)
+        assertEquals(NonBlankString("# Review"), FrameCodec.json.decodeFromString(SkillInfo.serializer(), """{"name":"review","content":"# Review"}""").content)
     }
 
     @Test
@@ -123,7 +123,7 @@ class FrameDecodeTest {
         assertEquals(listOf("gemini-4-argon", "nemotron-3.5-super", "muse-spark-open", "muse-spark-1.2"), models.values.filter { it.isNew }.map { it.id })
         val argon = models.getValue("gemini-4-argon")
         assertEquals(0.8, argon.tokenMultiplier!!, 0.0)
-        assertEquals("50% off", argon.promoLabel)
+        assertEquals(NonBlankString("50% off"), argon.promoLabel)
         assertEquals(2.0, models.getValue("claude-opus-5").tokenMultiplier!!, 0.0)
         assertEquals(null, models.getValue("claude-opus-5").promoLabel)
         assertEquals(9, models.values.count { it.noImageSupport })
@@ -185,11 +185,11 @@ class FrameDecodeTest {
         )
 
         val calls = decoded.toolUses.first().details!!.calls
-        assertEquals(listOf("Execute", "Edit"), calls.map { it.toolName })
+        assertEquals(listOf(NonBlankString("Execute"), NonBlankString("Edit")), calls.map { it.toolName })
         assertEquals("exec", calls.first().confirmation?.type)
         assertEquals("", calls.last().confirmation?.type)
         assertEquals(ToolConfirmation.DROID_SHIELD, decoded.toolUses.last().confirmationType)
-        assertEquals("Secret in diff", decoded.toolUses.last().details?.reason)
+        assertEquals(NonBlankString("Secret in diff"), decoded.toolUses.last().details?.reason)
     }
 
     @Test

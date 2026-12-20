@@ -15,6 +15,7 @@ import dev.parthd.protocol.SearchSessionsParams
 import dev.parthd.protocol.SearchSessionsResult
 import dev.parthd.protocol.SessionHost
 import dev.parthd.protocol.SessionSearchResult
+import dev.parthd.protocol.codePointSafeStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -79,7 +80,8 @@ internal fun snippetOf(raw: String): Snippet {
     val plain = text.trimEnd().toString()
     val first = marks.firstOrNull()?.first ?: return Snippet(plain, marks)
     if (first <= SNIPPET_LEAD) return Snippet(plain, marks)
-    val cut = plain.lastIndexOf(' ', first - SNIPPET_LEAD).let { if (it < 0) first - SNIPPET_LEAD else it + 1 }
+    val rawCut = plain.lastIndexOf(' ', first - SNIPPET_LEAD).let { if (it < 0) first - SNIPPET_LEAD else it + 1 }
+    val cut = plain.codePointSafeStart(rawCut)
     val shift = 1 - cut
     return Snippet("…" + plain.substring(cut), marks.map { (it.first + shift)..(it.last + shift) })
 }
@@ -477,8 +479,8 @@ class SessionSearch(
 
     private fun hostedMatch(session: SessionSearchResult): HostedMatch = HostedMatch(
         sessionId = session.sessionId,
-        title = session.title?.takeIf { it.isNotBlank() },
-        updatedAt = session.updatedAt?.toLong(),
+        title = session.title?.value,
+        updatedAt = session.updatedAt,
         snippet = session.hits
             .asSequence()
             .filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }

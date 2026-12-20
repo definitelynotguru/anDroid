@@ -58,6 +58,7 @@ import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.NonBlankString
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -154,12 +155,12 @@ class TwoPaneScreenshotTest {
     private fun mission(dark: Boolean) = shot("mission", dark, Screen.Mission(OpenSession("box", "o1", "Checkout redesign"))) {
         val snapshot = MissionSnapshot(
             state = MissionState.Running,
-            title = "Checkout redesign",
-            workingDirectory = "/work/shop",
+            title = NonBlankString("Checkout redesign"),
+            workingDirectory = NonBlankString("/work/shop"),
             features = listOf(
-                MissionFeature("cart-api", status = "completed", milestone = "core-api"),
-                MissionFeature("checkout-form", status = "in_progress", milestone = "checkout-ui"),
-                MissionFeature("payment-retry", status = "pending", milestone = "payments"),
+                MissionFeature("cart-api", status = "completed", milestone = NonBlankString("core-api")),
+                MissionFeature("checkout-form", status = "in_progress", milestone = NonBlankString("checkout-ui")),
+                MissionFeature("payment-retry", status = "pending", milestone = NonBlankString("payments")),
             ),
         )
         MissionContent(

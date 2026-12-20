@@ -120,7 +120,7 @@ class ChangesController(
     }
 
     private fun holding(diff: GitDiff) = unanswered?.let {
-        it.branch == diff.branch && it.remote == diff.remoteUrl && clock() < it.at + UNANSWERED_HOLD_MS
+        it.branch == diff.branch && it.remote == diff.remoteUrl?.value && clock() < it.at + UNANSWERED_HOLD_MS
     } == true
 
     /** The pane fetches hunks as it opens; while it shows, every refresh fetches them. */
@@ -155,7 +155,7 @@ class ChangesController(
                 val data = result.data
                 if (!result.success || data == null) {
                     ticket.commit {
-                        it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason ?: "unknown", unavailableMessage = result.unavailableMessage)
+                        it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason?.value ?: "unknown", unavailableMessage = result.unavailableMessage?.value)
                     }
                     return@run
                 }
@@ -200,18 +200,18 @@ class ChangesController(
             debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             synchronized(lock) {
                 if (ticket.isCurrent) {
-                    unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
+                    unanswered = Unanswered(diff.branch, diff.remoteUrl?.value, clock())
                     if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false)
                 }
             }
             return null
         }
         val status = result.statuses.firstOrNull {
-            it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
+            it.subject.sessionId == sessionId && it.status != null && it.branch?.value == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
         }
         synchronized(lock) {
             if (ticket.isCurrent) {
-                unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl, clock()) else null
+                unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl?.value, clock()) else null
             }
         }
         return status

@@ -42,15 +42,15 @@ class WorkstreamsTest {
         rest.listMissionSessions()
     }
 
-    private fun List<Workstream>.named(title: String) = single { it.title == title }
+    private fun List<Workstream>.named(title: String) = single { it.title?.value == title }
 
     @Test
     fun theRealPageGroupsIntoTwoWorkstreamsWithTheirAgents() {
         val found = workstreams(page("mission-sessions.json").sessions)
 
-        assertEquals(listOf("Harbor", "Lantern"), found.map { it.title })
+        assertEquals(listOf("Harbor", "Lantern"), found.map { it.title?.value })
         val harbor = found.named("Harbor")
-        assertEquals(listOf("Agent 1"), harbor.agents.map { it.title })
+        assertEquals(listOf("Agent 1"), harbor.agents.map { it.title?.value })
         assertEquals(
             WorkstreamSettings(
                 symbol = "terminal",
@@ -72,7 +72,7 @@ class WorkstreamsTest {
         assertEquals("00000000-0000-4000-8000-000000000003", harbor.orchestrator.computerId)
         assertEquals("00000000-0000-4000-8000-000000000008", harbor.agents.single().computerId)
         val lantern = found.named("Lantern")
-        assertEquals(listOf("Agent 2", "Agent 3", "Agent 4"), lantern.agents.map { it.title })
+        assertEquals(listOf("Agent 2", "Agent 3", "Agent 4"), lantern.agents.map { it.title?.value })
         assertEquals(emptyList<WorkstreamMachine>(), lantern.settings.machines)
         assertEquals("deepseek-v4.1-flash-1017", lantern.settings.agentModel)
         assertEquals("max", lantern.settings.agentReasoningEffort)
@@ -85,27 +85,27 @@ class WorkstreamsTest {
     fun anOrchestratorKeepsItsTwoLiveAgentsAndDropsItsArchivedOne() {
         val found = workstreams(page("mission-sessions-edge.json").sessions)
 
-        assertEquals(listOf("First agent", "Second agent"), found.named("Two agents").agents.map { it.title })
+        assertEquals(listOf("First agent", "Second agent"), found.named("Two agents").agents.map { it.title?.value })
     }
 
     @Test
     fun anArchivedOrchestratorIsNoWorkstreamAndTakesItsAgentsWithIt() {
         val sessions = page("mission-sessions-edge.json").sessions
-        val archived = sessions.single { it.session.title == "Archived" }
+        val archived = sessions.single { it.session.title?.value == "Archived" }
 
         assertTrue(archived.archived)
         assertTrue(archived.tag is MissionTag.Orchestrator)
         val found = workstreams(sessions)
-        assertTrue(found.none { it.title == "Archived" })
-        assertTrue(found.flatMap { it.agents }.none { it.title == "Agent of archived" })
+        assertTrue(found.none { it.title?.value == "Archived" })
+        assertTrue(found.flatMap { it.agents }.none { it.title?.value == "Agent of archived" })
     }
 
     @Test
     fun anAgentWhoseOrchestratorIsNotListedBelongsToNoWorkstream() {
         val sessions = page("mission-sessions-edge.json").sessions
 
-        assertEquals(MissionTag.Agent("00000000-0000-4000-9000-999999999999"), sessions.single { it.session.title == "Orphan agent" }.tag)
-        assertTrue(workstreams(sessions).flatMap { it.agents }.none { it.title == "Orphan agent" })
+        assertEquals(MissionTag.Agent("00000000-0000-4000-9000-999999999999"), sessions.single { it.session.title?.value == "Orphan agent" }.tag)
+        assertTrue(workstreams(sessions).flatMap { it.agents }.none { it.title?.value == "Orphan agent" })
     }
 
     @Test
@@ -121,8 +121,8 @@ class WorkstreamsTest {
         val sessions = page("mission-sessions-edge.json").sessions
         val odd = listOf("Rewind tag", "Odd tags", "Listener kind", "No tags", "Tags not a list")
 
-        assertEquals(odd.map { null }, odd.map { title -> sessions.single { it.session.title == title }.tag })
-        assertEquals(listOf("Two agents", "Malformed machines"), workstreams(sessions).map { it.title })
+        assertEquals(odd.map { null }, odd.map { title -> sessions.single { it.session.title?.value == title }.tag })
+        assertEquals(listOf("Two agents", "Malformed machines"), workstreams(sessions).map { it.title?.value })
     }
 
     @Test
@@ -142,7 +142,7 @@ class WorkstreamsTest {
 
     @Test
     fun anOrchestratorWithACallerIsNoWorkstream() {
-        val called = MissionSession(SessionRef("o1", title = "Called"), MissionTag.Orchestrator("o1", WorkstreamSettings()), callingSessionId = "p1")
+        val called = MissionSession(SessionRef("o1", title = NonBlankString("Called")), MissionTag.Orchestrator("o1", WorkstreamSettings()), callingSessionId = "p1")
         val agent = MissionSession(SessionRef("a1"), MissionTag.Agent("o1"), callingSessionId = "o1")
 
         assertEquals(emptyList<Workstream>(), workstreams(listOf(called, agent)))
@@ -150,7 +150,7 @@ class WorkstreamsTest {
 
     @Test
     fun anOrchestratorWhoseMissionIsAnotherSessionIsNoWorkstream() {
-        val stray = MissionSession(SessionRef("o1", title = "Stray"), MissionTag.Orchestrator("o2", WorkstreamSettings()))
+        val stray = MissionSession(SessionRef("o1", title = NonBlankString("Stray")), MissionTag.Orchestrator("o2", WorkstreamSettings()))
         val agent = MissionSession(SessionRef("a1"), MissionTag.Agent("o1"), callingSessionId = "o1")
 
         assertEquals(emptyList<Workstream>(), workstreams(listOf(stray, agent)))

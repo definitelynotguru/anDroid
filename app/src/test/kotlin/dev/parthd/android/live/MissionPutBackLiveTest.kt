@@ -40,6 +40,7 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionTag
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -140,7 +141,7 @@ class MissionPutBackLiveTest {
         val echoes = Echoes(scope, live.connection, id)
         val defaults = runBlocking { live.connection.call(DaemonMethods.GetDefaultSettings, NoParams) }.missionSettings ?: MissionSettings()
         // Away from the defaults, so a sheet or session on the defaults cannot pass.
-        setMission(live, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off", skipScrutiny = defaults.skipScrutiny != true, skipUserTesting = defaults.skipUserTesting != true))
+        setMission(live, id, MissionSettings(validationWorkerModel = NonBlankString(LIVE_MODEL), validationWorkerReasoningEffort = "off", skipScrutiny = defaults.skipScrutiny != true, skipUserTesting = defaults.skipUserTesting != true))
         val wanted = sessionValues(live, id, echoes)
 
         val proxy = Proxy(url, fault).also { proxy -> cleanups += { proxy.close() } }

@@ -21,6 +21,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ScriptCall
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -46,8 +47,8 @@ class SpecApprovalTest {
 
     private fun spec(vararg values: String, handoff: Boolean = false, savings: Double? = null) = missionRequest(
         "ExitSpecMode",
-        ConfirmationDetails("exit_spec_mode", plan = "## Plan", supportsClientStartedHandoff = handoff.takeIf { it }, contextSavingsPercent = savings),
-        options = values.map { PermissionOption("", it) },
+        ConfirmationDetails("exit_spec_mode", plan = NonBlankString("## Plan"), supportsClientStartedHandoff = handoff.takeIf { it }, contextSavingsPercent = savings),
+        options = values.map { PermissionOption(null, NonBlankString(it)) },
     )
 
     private fun show(request: PermissionRequest, newChat: Boolean = false) =
@@ -94,10 +95,10 @@ class SpecApprovalTest {
             ToolConfirmation.SCRIPT,
             ConfirmationDetails(
                 ToolConfirmation.SCRIPT,
-                calls = listOf(ScriptCall("ExitSpecMode", input("plan" to "## Plan"), ConfirmationDetails("exit_spec_mode", plan = "## Plan"))),
+                calls = listOf(ScriptCall(NonBlankString("ExitSpecMode"), input("plan" to "## Plan"), ConfirmationDetails("exit_spec_mode", plan = NonBlankString("## Plan")))),
             ),
         )
-        val request = PermissionRequest("s1", "r1", listOf(script), listOf(PermissionOption("", "proceed_once"), PermissionOption("", "cancel")))
+        val request = PermissionRequest("s1", "r1", listOf(script), listOf(PermissionOption(null, NonBlankString("proceed_once")), PermissionOption(null, NonBlankString("cancel"))))
         assertEquals(listOf(SpecAutonomy.Off), specOffer(request, newChatAllowed = false)?.thisChat)
     }
 

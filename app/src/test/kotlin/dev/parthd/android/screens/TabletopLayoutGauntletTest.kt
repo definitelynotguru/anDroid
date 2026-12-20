@@ -37,6 +37,7 @@ import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -181,8 +182,8 @@ class TabletopLayoutGauntletTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         val t = Thread { runBlocking { broker.handlersFor(MachineId("box")).onPermission(request) } }.apply { start() }

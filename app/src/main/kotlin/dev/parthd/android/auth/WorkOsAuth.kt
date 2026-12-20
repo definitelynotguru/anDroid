@@ -1,5 +1,6 @@
 package dev.parthd.android.auth
 
+import dev.parthd.protocol.truncateCodePoints
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
@@ -26,7 +27,7 @@ import kotlin.coroutines.resumeWithException
 class SignInException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** A WorkOS refresh that can never succeed (revoked or expired session). */
-class RefreshRejectedException(val status: Int, body: String) : IOException("refresh rejected: HTTP $status ${body.take(200)}")
+class RefreshRejectedException(val status: Int, body: String) : IOException("refresh rejected: HTTP $status ${body.truncateCodePoints(200, ellipsis = "")}")
 
 @Serializable
 data class DeviceAuthorization(

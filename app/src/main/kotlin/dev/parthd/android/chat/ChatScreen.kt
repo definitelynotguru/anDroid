@@ -1179,7 +1179,7 @@ private fun ChatScreenBody(
                         machine = machineName,
                         directory = state.cwd,
                         daemonVersion = daemonVersion,
-                        model = state.settings?.modelId?.let { id -> models.firstOrNull { it.id == id }?.displayName ?: id },
+                        model = state.settings?.modelId?.let { id -> models.firstOrNull { it.id == id }?.displayName?.value ?: id },
                     ),
                     onContextUsage = {
                         controller.loadContext()

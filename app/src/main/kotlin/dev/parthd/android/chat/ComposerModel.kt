@@ -135,22 +135,24 @@ internal fun multiplierText(model: ModelInfo): String? {
     val multiplier = model.tokenMultiplier ?: return null
     // Desktop prints the JavaScript number, so 2.0 reads "2".
     val number = if (multiplier % 1.0 == 0.0) multiplier.toLong().toString() else multiplier.toString()
-    return listOfNotNull("${number}x", model.promoLabel?.takeIf { it.isNotBlank() }).joinToString(" ")
+    return listOfNotNull("${number}x", model.promoLabel?.value).joinToString(" ")
 }
 
 /** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
 internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
     val model = models.firstOrNull { it.id == modelId }
-    return listOfNotNull(model?.shortDisplayName, model?.displayName, modelId.removePrefix(CUSTOM_PREFIX))
-        .firstOrNull { it.isNotBlank() } ?: modelId
+    return model?.shortDisplayName?.value
+        ?: model?.displayName?.value
+        ?: modelId.removePrefix(CUSTOM_PREFIX).ifBlank { modelId }
 }
 
 private const val CUSTOM_PREFIX = "custom:"
 
 /** Desktop puts a router's variant badge in parentheses after its name. */
 internal fun modelRowLabel(model: ModelInfo): String {
-    val name = model.displayName.ifBlank { model.id }
-    return if (isRouter(model) && !model.variantBadge.isNullOrBlank()) "$name (${model.variantBadge})" else name
+    val name = model.displayName?.value ?: model.id
+    val badge = if (isRouter(model)) model.variantBadge?.value else null
+    return if (badge != null) "$name ($badge)" else name
 }
 
 private fun searchKey(text: String) = text.lowercase().replace(Regex("[^a-z0-9]+"), "")
@@ -159,7 +161,7 @@ private fun searchKey(text: String) = text.lowercase().replace(Regex("[^a-z0-9]+
 internal fun matchesModel(query: String, model: ModelInfo): Boolean {
     val words = query.trim().split(Regex("\\s+")).map(::searchKey).filter { it.isNotEmpty() }
     if (words.isEmpty()) return true
-    val haystack = searchKey("${model.displayName} ${model.shortDisplayName.orEmpty()} ${model.id} ${model.variantBadge.orEmpty()}")
+    val haystack = searchKey("${model.displayName?.value.orEmpty()} ${model.shortDisplayName?.value.orEmpty()} ${model.id} ${model.variantBadge?.value.orEmpty()}")
     return words.all { it in haystack }
 }
 

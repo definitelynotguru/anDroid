@@ -39,6 +39,7 @@ import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.truncateCodePoints
 
 /** The session top bar's overflow menu (artboard Q), grouped into session actions and copy/details. */
 internal enum class SessionAction(val label: Int, val icon: Int, val group: Int) {
@@ -83,7 +84,7 @@ private const val CLIPBOARD_TRUNCATED_SUFFIX = "\n\n...(truncated for clipboard)
 internal fun clipSafeText(text: String, maxChars: Int = MAX_CLIPBOARD_CHARS): String {
     if (text.length <= maxChars) return text
     val keep = (maxChars - CLIPBOARD_TRUNCATED_SUFFIX.length).coerceAtLeast(0)
-    return text.substring(0, keep) + CLIPBOARD_TRUNCATED_SUFFIX
+    return text.truncateCodePoints(keep, CLIPBOARD_TRUNCATED_SUFFIX)
 }
 
 /** Renders the loaded transcript as plain Markdown for Copy as Markdown. */

@@ -272,7 +272,7 @@ class MainActivity : ComponentActivity() {
                                     session.automations.refresh()
                                 },
                                 workstreams = sidebarWorkstreams(session.workstreams),
-                                onWorkstream = { fromHome(Screen.Workstream(it.id, it.title.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
+                                onWorkstream = { fromHome(Screen.Workstream(it.id, it.title?.value.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
                                 selectedWorkstream = (router.top as? Screen.Workstream)?.id,
                                 onAutomations = { fromHome(Screen.Automations) },
                                 selectedAutomations = router.top == Screen.Automations,

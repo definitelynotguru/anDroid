@@ -12,6 +12,7 @@ import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -30,7 +31,7 @@ class ApprovalsBrokerTest {
     private val permission = PermissionRequest(
         sessionId = "s1",
         requestId = "r1",
-        options = listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+        options = listOf(PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel"))),
     )
     private val question = AskUserRequest(
         sessionId = "s2",

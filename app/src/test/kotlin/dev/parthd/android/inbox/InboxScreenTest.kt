@@ -38,6 +38,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +66,7 @@ class InboxScreenTest {
             "s1",
             "r1",
             toolUses = listOf(execute("t1", "rm -rf build", summary = "Clean the build")),
-            options = listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+            options = listOf(PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel"))),
         ),
     )
     private val question = PendingRequest.Question(
@@ -283,13 +284,13 @@ class InboxScreenTest {
                     ToolConfirmation(
                         ToolUse("t-spec", "ExitSpecMode"),
                         "exit_spec_mode",
-                        ConfirmationDetails("exit_spec_mode", plan = "## Plan"),
+                        ConfirmationDetails("exit_spec_mode", plan = NonBlankString("## Plan")),
                     ),
                 ),
                 options = listOf(
-                    PermissionOption("", "proceed_once"),
-                    PermissionOption("", "proceed_auto_run_medium"),
-                    PermissionOption("", "cancel"),
+                    PermissionOption(null, NonBlankString("proceed_once")),
+                    PermissionOption(null, NonBlankString("proceed_auto_run_medium")),
+                    PermissionOption(null, NonBlankString("cancel")),
                 ),
             ),
         )

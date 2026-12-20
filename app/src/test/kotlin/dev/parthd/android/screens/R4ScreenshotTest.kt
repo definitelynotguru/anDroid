@@ -44,6 +44,7 @@ import dev.parthd.protocol.ConfirmationDetails
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -196,9 +197,9 @@ class R4ScreenshotTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("Yes, and always allow low impact commands", "proceed_auto_run_low"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("Yes, and always allow low impact commands"), NonBlankString("proceed_auto_run_low")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         val req2 = req1.copy(requestId = "perm-2")
@@ -316,7 +317,7 @@ class R4ScreenshotTest {
         val cloud = MachineUi(Machine("m2", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/cloud-app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = dev.parthd.android.chat.SessionDefaults(
             dev.parthd.protocol.SessionSettings("glm-5-3-flash", "high", interactionMode = "auto", autonomyLevel = "high", availableAutonomyLevels = listOf("off", "low", "medium", "high")),
-            listOf(dev.parthd.protocol.ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high")),
+            listOf(dev.parthd.protocol.ModelInfo("glm-5-3-flash", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high")),
         )
         capture("I-machine-project", prepare = {
             compose.onNodeWithTag(dev.parthd.android.chat.NEW_SESSION_MACHINE_TAG).performClick()

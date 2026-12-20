@@ -57,6 +57,7 @@ import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import java.net.SocketException
 import java.util.Base64
@@ -114,7 +115,7 @@ class FirstTurnTest {
     private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
-        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+        listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
     )
 
     @After

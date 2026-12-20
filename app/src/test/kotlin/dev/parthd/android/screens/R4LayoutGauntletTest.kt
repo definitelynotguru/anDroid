@@ -53,6 +53,7 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -74,9 +75,9 @@ class R4LayoutGauntletTest {
     @get:Rule val compose = createComposeRule()
 
     private val models = listOf(
-        ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 0.06),
-        ModelInfo("sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 0.8),
-        ModelInfo("opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 1.6),
+        ModelInfo("glm-5-3-flash", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 0.06),
+        ModelInfo("sonnet-5-5", NonBlankString("Sonnet 5.5"), NonBlankString("Sonnet 5.5"), "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 0.8),
+        ModelInfo("opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high", tokenMultiplier = 1.6),
     )
 
     private val settings = SessionSettings(
@@ -99,9 +100,9 @@ class R4LayoutGauntletTest {
                 ),
             ),
             listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption("Yes, and always allow low impact commands", "proceed_auto_run_low"),
-                PermissionOption("No, cancel", "cancel"),
+                PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("Yes, and always allow low impact commands"), NonBlankString("proceed_auto_run_low")),
+                PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel")),
             ),
         )
         compose.runLayoutGauntlet(content = { PermissionPrompt(request, 1, 2, online = true) {} }) {

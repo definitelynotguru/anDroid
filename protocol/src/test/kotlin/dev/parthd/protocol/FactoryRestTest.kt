@@ -135,7 +135,7 @@ class FactoryRestTest {
         val found = rest.searchSessions("flaky build", limit = 50)
 
         assertEquals("s1", found.sessions.single().sessionId)
-        assertEquals(1784058796986.0, found.sessions.single().updatedAt)
+        assertEquals(1784058796986L, found.sessions.single().updatedAt)
         assertEquals(listOf("…a <mark>flaky</mark> build…"), found.sessions.single().hits.single().snippets)
         takeRequest().assertRequest("GET", "/api/sessions/search?query=flaky%20build&limit=50")
     }
@@ -154,7 +154,7 @@ class FactoryRestTest {
 
         val session = rest.getSession("s1", computerId = "c1")
 
-        assertEquals(RestSession(sessionId = "s1", title = "ok", status = "idle", computerId = "c1", factoryCredits = 8205.0), session)
+        assertEquals(RestSession(sessionId = "s1", title = NonBlankString("ok"), status = "idle", computerId = "c1", factoryCredits = 8205.0), session)
         takeRequest().assertRequest("GET", "/api/v0/sessions/s1?computerId=c1")
     }
 
@@ -314,7 +314,7 @@ class FactoryRestTest {
 
         assertEquals(
             Automation(
-                id = "a1", name = "Nightly triage", prompt = "Triage new issues", triggerType = "schedule", schedule = "0 9 * * *",
+                id = "a1", name = "Nightly triage", prompt = "Triage new issues", triggerType = "schedule", schedule = NonBlankString("0 9 * * *"),
                 status = "active", privacyLevel = "organization", lastRunStatus = "completed", runCount = 3,
                 createdAt = 1784000000000, updatedAt = 1784000000001,
             ),
@@ -336,8 +336,12 @@ class FactoryRestTest {
                 filePath = ".github/workflows/droid-review.yml",
                 workflowName = "Droid Review",
                 triggerEvents = listOf("pull_request_target"),
-                githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
-                authoredBy = GithubAuthor(login = "example-author", name = "Example Author", avatarUrl = "https://example.com/a.png"),
+                githubUrl = NonBlankString("https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml"),
+                authoredBy = GithubAuthor(
+                    login = NonBlankString("example-author"),
+                    name = NonBlankString("Example Author"),
+                    avatarUrl = NonBlankString("https://example.com/a.png"),
+                ),
                 userPermission = "write",
             ),
             scan.workflows.single(),
@@ -357,7 +361,7 @@ class FactoryRestTest {
 
         val job = rest.listCiJobs().single()
 
-        assertEquals("ready" to "https://github.com/example-org/example-repo/pull/7", job.status to job.prUrl)
+        assertEquals("ready" to NonBlankString("https://github.com/example-org/example-repo/pull/7"), job.status to job.prUrl)
         takeRequest().assertRequest("GET", "/api/v0/automations/ci/jobs")
     }
 

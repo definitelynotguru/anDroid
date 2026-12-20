@@ -30,6 +30,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +67,7 @@ class FirstTurnLiveTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
         val settings = SessionSettings(LIVE_MODEL, "off", interactionMode = MODE_NORMAL, autonomyLevel = "off")
-        val defaults = SessionDefaults(settings, listOf(ModelInfo(LIVE_MODEL, "Haiku")))
+        val defaults = SessionDefaults(settings, listOf(ModelInfo(LIVE_MODEL, NonBlankString("Haiku"))))
         val machine = MachineUi(Machine(LIVE_MACHINE, "Live", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
         var made: SessionKey? = null
         var loadedAtBack: ChatStatus? = null

@@ -1,15 +1,11 @@
 package dev.parthd.protocol
 
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/**
- * Boundary contract tests pinning real daemon and cloud payload quirks at `:protocol` decode:
- * blank optional display strings normalize to null, blank-value permission options are dropped,
- * and fractional epoch numbers decode cleanly across all timestamp DTOs.
- */
 class WireBoundaryContractTest {
     private val json = FrameCodec.json
 
@@ -158,5 +154,109 @@ class WireBoundaryContractTest {
         assertNull(workstreamPage.sessions.single().session.title)
         assertEquals(1_784_000_000_010L, workstreamPage.sessions.single().session.createdAt)
         assertEquals(1_784_000_000_020L, workstreamPage.sessions.single().session.updatedAt)
+    }
+
+    @Test
+    fun goldenRealDaemonPayloadsDecodeCleanlyAtTheBoundary() {
+        val search = json.decodeFromString(
+            SearchSessionsResult.serializer(),
+            """{
+                "query": "flaky",
+                "sessions": [{
+                    "sessionId": "s-real",
+                    "title": "   ",
+                    "updatedAt": 1793031051857.0483,
+                    "hits": [{
+                        "docId": "d1",
+                        "kind": "message_text",
+                        "toolName": "  ",
+                        "messageRole": "assistant",
+                        "snippets": ["Fixed the <mark>flaky</mark> test in CI"]
+                    }]
+                }]
+            }""",
+        )
+        val result = search.sessions.single()
+        assertNull(result.title)
+        assertEquals(1_793_031_051_857L, result.updatedAt)
+        assertNull(result.hits.single().toolName)
+        assertEquals(listOf("Fixed the <mark>flaky</mark> test in CI"), result.hits.single().snippets)
+
+        val loaded = json.decodeFromString(
+            LoadSessionResult.serializer(),
+            """{
+                "settings": {"modelId": "claude-opus-5-5", "reasoningEffort": "high"},
+                "cwd": "  ",
+                "updatedAt": 1780000123.75,
+                "session": {
+                    "title": "",
+                    "messages": [
+                        {"id": "m1", "role": "user", "hiddenFromUserViews": true, "content": [{"type": "text", "text": "<system-reminder>internal</system-reminder>"}]},
+                        {"id": "m2", "role": "assistant", "content": [
+                            {"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": "1. [completed] Audit boundary"}},
+                            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}},
+                            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": ""}}
+                        ]}
+                    ]
+                },
+                "pendingPermissions": [{
+                    "requestId": "req-1",
+                    "toolUses": [],
+                    "options": [
+                        {"label": "Allow", "value": "proceed_once"},
+                        {"label": "  ", "value": "cancel"},
+                        {"label": "Broken", "value": "   "}
+                    ]
+                }]
+            }""",
+        )
+        assertNull(loaded.cwd)
+        assertEquals(1_780_000_123L, loaded.updatedAt)
+        assertNull(loaded.session.title)
+        assertEquals(2, loaded.session.messages.size)
+        val pending = loaded.pendingPermissions.single()
+        assertEquals(listOf("proceed_once", "cancel"), pending.options.map { it.value.value })
+        assertEquals(listOf("Allow", null), pending.options.map { it.label?.value })
+
+        val titleEvent = json.decodeFromString(
+            SessionEvent.TitleUpdated.serializer(),
+            """{"sessionId":"s-real","title":"   ","updateType":"auto"}""",
+        )
+        assertNull(titleEvent.title)
+
+        val turnCompleted = json.decodeFromString(
+            SessionEvent.AgentTurnCompleted.serializer(),
+            """{"sessionId":"s-real","reason":"end_turn","durationMs":1542.89}""",
+        )
+        assertEquals(1_542L, turnCompleted.durationMs)
+    }
+
+    @Test
+    fun boundaryPrimitivesRejectInvalidValuesAndPreserveSurrogatePairs() {
+        assertThrows(IllegalArgumentException::class.java) { NonBlankString("   ") }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(NonBlankStringSerializer, "\"  \"")
+        }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(NullableNonBlankStringSerializer, "123")
+        }
+
+        assertEquals(0L, json.decodeFromString(EpochLongSerializer, "0.95"))
+        assertEquals(0L, json.decodeFromString(EpochLongSerializer, "1e-10000000"))
+        assertEquals(-1L, json.decodeFromString(EpochLongSerializer, "-1.9"))
+        assertEquals(1_780_000_000_000L, json.decodeFromString(EpochLongSerializer, "1.78e12"))
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(EpochLongSerializer, "\"1780000000\"")
+        }
+        assertThrows(SerializationException::class.java) {
+            json.decodeFromString(EpochLongSerializer, "1e10000000")
+        }
+
+        assertEquals("a…", "a😀b".truncateCodePoints(2))
+        assertEquals("…", "😀b".truncateCodePoints(1))
+        assertEquals("…", "abc".truncateCodePoints(0))
+        assertEquals("abc", "abc".truncateCodePoints(3))
+        assertEquals(1, "a😀b".codePointSafeEnd(2))
+        assertEquals(3, "a😀b".codePointSafeStart(2))
     }
 }

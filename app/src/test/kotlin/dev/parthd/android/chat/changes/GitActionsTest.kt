@@ -3,6 +3,7 @@ package dev.parthd.android.chat.changes
 import dev.parthd.protocol.GitCommit
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.PullRequestStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,12 +26,12 @@ class GitActionsTest {
         diff = "",
         branch = branch,
         baseBranch = "main",
-        remoteUrl = remote,
+        remoteUrl = NonBlankString.of(remote),
         unstagedFiles = if (unstaged) listOf(file) else emptyList(),
         commits = if (commits) listOf(GitCommit("abc1234", "msg")) else emptyList(),
         pushableCommitCount = pushable,
-        pullRequestStatus = pr?.let { PullRequestStatus(it, url = if (it == "open") "https://github.com/owner/repo/pull/7" else null) },
-        defaultBranch = defaultBranch,
+        pullRequestStatus = pr?.let { PullRequestStatus(it, url = if (it == "open") NonBlankString("https://github.com/owner/repo/pull/7") else null) },
+        defaultBranch = NonBlankString.of(defaultBranch),
     )
 
     @Test
@@ -141,7 +142,7 @@ class GitActionsTest {
     }
 
     private fun openAt(url: String?, state: String = "open", remote: String = "git@github.com:owner/repo.git") =
-        diff(remote = remote).copy(pullRequestStatus = PullRequestStatus(state, url = url))
+        diff(remote = remote).copy(pullRequestStatus = PullRequestStatus(state, url = NonBlankString.of(url)))
 
     @Test
     fun onlyAnHttpsLinkToTheRemotesOwnRequestIsTrusted() {

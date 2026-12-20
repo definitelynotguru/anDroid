@@ -26,6 +26,7 @@ import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -68,8 +69,8 @@ class MissionDetailTest {
 
     @Test
     fun eachMissionEventUpdatesTheSnapshot() {
-        val start = SessionState(mission = MissionSnapshot(MissionState.Planning, title = "Checkout", workerStates = mapOf("w1" to WorkerState("t0"))))
-        val feature = MissionFeature("cart-api", status = "in_progress", milestone = "core")
+        val start = SessionState(mission = MissionSnapshot(MissionState.Planning, title = NonBlankString("Checkout"), workerStates = mapOf("w1" to WorkerState("t0"))))
+        val feature = MissionFeature("cart-api", status = "in_progress", milestone = NonBlankString("core"))
         val entry = MissionProgressEntry.MissionRunStarted("t1")
 
         val running = reduce(start, SessionEvent.MissionStateChanged(SESSION, MissionState.Running, updatedAt = "t1"))
@@ -92,7 +93,7 @@ class MissionDetailTest {
         val done = reduce(started, SessionEvent.MissionWorkerCompleted(SESSION, "w1", exitCode = 0))
         assertEquals(WorkerState("t0", exitCode = 0), done.mission?.workerStates?.get("w1"))
         assertEquals(done, reduce(done, SessionEvent.MissionHeartbeat(SESSION, "t2")))
-        assertEquals("Checkout", done.mission?.title)
+        assertEquals("Checkout", done.mission?.title?.value)
     }
 
     @Test
@@ -325,10 +326,10 @@ class MissionDetailTest {
         val controls = MissionControls(MachineId("box"), SESSION, MutableStateFlow(mapOf(MachineId("box") to daemons.connect(daemon))), scope, readRetry = TEST_READ_RETRY)
         val following = scope.launch { controls.followSettings() }
 
-        assertEquals(MissionSettings(workerModel = "m1", workerReasoningEffort = "high", skipScrutiny = true), controls.settings.await { it.settings != null }.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m1"), workerReasoningEffort = "high", skipScrutiny = true), controls.settings.await { it.settings != null }.settings)
         echoed.complete(Unit)
-        val session = controls.settings.await { it.settings?.workerModel == "m3" }.settings
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), session)
+        val session = controls.settings.await { it.settings?.workerModel?.value == "m3" }.settings
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none", skipScrutiny = false), session)
         val read = daemon.calls.first { it.first == UPDATE }.second
         assertEquals(setOf("sessionId", "missionSettings"), read.keys)
         assertEquals(JsonObject(emptyMap()), read.getValue("missionSettings"))
@@ -354,7 +355,7 @@ class MissionDetailTest {
         assertEquals(true, controls.settings.value.settings?.skipScrutiny)
         val refused = controls.settings.await { it.refused != null }
         assertEquals("No active session found for ID", refused.refused)
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
 
         val sent = daemon.calls.filter { it.first == UPDATE }.map { it.second.getValue("missionSettings").jsonObject }
         assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), sent.map { it.keys })
@@ -371,8 +372,8 @@ class MissionDetailTest {
         assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
         daemon.awaitCalls(UPDATE, 1)
 
-        assertEquals(false, controls.change(MissionSettings(workerModel = "m3", workerReasoningEffort = "none")))
-        assertEquals("m1", controls.settings.value.settings?.workerModel)
+        assertEquals(false, controls.change(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none")))
+        assertEquals("m1", controls.settings.value.settings?.workerModel?.value)
         echoed.complete(Unit)
         controls.settings.await { it.fromSession }
         assertEquals(true, controls.change(MissionSettings(skipScrutiny = true)))
@@ -395,7 +396,7 @@ class MissionDetailTest {
         assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
 
         val session = withTimeout(10_000) { controls.settings.first { it.fromSession } }
-        assertEquals("m3", session.settings?.workerModel)
+        assertEquals("m3", session.settings?.workerModel?.value)
         assertEquals(listOf(emptySet<String>(), emptySet()), daemon.sentSettings().map { it.keys })
         following.cancel()
     }
@@ -414,10 +415,10 @@ class MissionDetailTest {
 
         controls.change(MissionSettings(workerReasoningEffort = "low"))
         controls.change(MissionSettings(skipScrutiny = true))
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = true), controls.settings.value.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "low", skipScrutiny = true), controls.settings.value.settings)
         val refused = controls.settings.await { it.refused != null }
         assertEquals("Invalid option", refused.refused)
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
         assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), daemon.sentSettings().map { it.keys })
         following.cancel()
     }
@@ -440,7 +441,7 @@ class MissionDetailTest {
         daemon.awaitCalls(UPDATE, 3)
         withTimeout(5_000) { while (controls.busy) delay(10) }
         assertEquals("Invalid option", controls.settings.value.refused)
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
         assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), daemon.sentSettings().map { it.keys })
         following.cancel()
     }
@@ -467,7 +468,7 @@ class MissionDetailTest {
         connections.value = mapOf(MachineId("box") to daemons.connect(second))
         second.awaitCalls(UPDATE, 1)
         delay(80)
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), controls.settings.value.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "low", skipScrutiny = false), controls.settings.value.settings)
         assertEquals(null, controls.settings.value.refused)
         release.countDown()
         following.cancel()
@@ -487,7 +488,7 @@ class MissionDetailTest {
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         controls.settings.await { it.fromSession }
 
-        assertEquals(true, controls.change(MissionSettings(workerModel = "m3", workerReasoningEffort = "none")))
+        assertEquals(true, controls.change(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none")))
         delay(80)
         picked.countDown()
         chat.status.await { it == ChatStatus.Ready }
@@ -498,7 +499,7 @@ class MissionDetailTest {
 
         assertEquals("m3", memory.await { it.string("workerModel") == "m3" }.string("workerModel"))
         assertEquals("none", memory.values.string("workerReasoningEffort"))
-        assertEquals("m3", controls.settings.await { it.settings?.workerModel == "m3" }.settings?.workerModel)
+        assertEquals(NonBlankString("m3"), controls.settings.await { it.settings?.workerModel?.value == "m3" }.settings?.workerModel)
         following.cancel()
         chat.close()
     }
@@ -607,7 +608,7 @@ class MissionDetailTest {
         daemon.errors = emptyMap()
         daemon.echoOnRead(SESSION_VALUES)
         chat.retry()
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), controls.settings.await { it.fromSession }.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none", skipScrutiny = false), controls.settings.await { it.fromSession }.settings)
         assertEquals(null, controls.settings.value.gone)
         assertEquals(ChatStatus.Ready, chat.status.value)
         following.cancel()
@@ -718,7 +719,7 @@ class MissionDetailTest {
 
         assertEquals("Invalid option", controls.settings.value.refused)
         assertEquals(FrameCodec.json.parseToJsonElement("""{"workerModel":"m3","workerReasoningEffort":"none","skipScrutiny":true}"""), memory.values)
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
         following.cancel()
         chat.close()
     }
@@ -1359,7 +1360,7 @@ class MissionDetailTest {
         chat.status.await { it == ChatStatus.Ready }
         val session = withTimeout(10_000) { controls.settings.first { it.fromSession } }
 
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), session.settings)
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none", skipScrutiny = false), session.settings)
         assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
         following.cancel()
         chat.close()
@@ -1381,18 +1382,18 @@ class MissionDetailTest {
     @Test
     fun aModelWithoutTheCurrentLevelAlsoSendsItsDefault() {
         val models = listOf(
-            ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
-            ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
+            ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
+            ModelInfo("m3", NonBlankString("Model Three"), supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
         )
-        val current = MissionSettings(workerModel = "m1", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low")
+        val current = MissionSettings(workerModel = NonBlankString("m1"), workerReasoningEffort = "high", validationWorkerModel = NonBlankString("m1"), validationWorkerReasoningEffort = "low")
 
-        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none"), modelPick(MissionRole.Worker, current, models[1]))
-        assertEquals(MissionSettings(validationWorkerModel = "m3"), modelPick(MissionRole.Validator, current, models[1]))
+        assertEquals(MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "none"), modelPick(MissionRole.Worker, current, models[1]))
+        assertEquals(MissionSettings(validationWorkerModel = NonBlankString("m3")), modelPick(MissionRole.Validator, current, models[1]))
         assertEquals(listOf("none", "low"), effortsFor("m3", models))
         assertEquals(emptyList<String>(), effortsFor("custom:unknown", models))
         assertEquals(
-            MissionSettings(workerModel = "m3", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low", skipScrutiny = true),
-            current.overlaid(MissionSettings(workerModel = "m3", skipScrutiny = true)),
+            MissionSettings(workerModel = NonBlankString("m3"), workerReasoningEffort = "high", validationWorkerModel = NonBlankString("m1"), validationWorkerReasoningEffort = "low", skipScrutiny = true),
+            current.overlaid(MissionSettings(workerModel = NonBlankString("m3"), skipScrutiny = true)),
         )
     }
 

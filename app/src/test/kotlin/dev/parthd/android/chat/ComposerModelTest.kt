@@ -1,6 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,7 +55,7 @@ class ComposerModelTest {
     }
 
     private fun model(id: String, provider: String?, kind: String? = null, custom: Boolean = false, short: String? = null) =
-        ModelInfo(id, id.uppercase(), shortDisplayName = short, modelProvider = provider, kind = kind, isCustom = custom)
+        ModelInfo(id, NonBlankString(id.uppercase()), shortDisplayName = NonBlankString.of(short), modelProvider = provider, kind = kind, isCustom = custom)
 
     @Test
     fun modelsGroupAsOnDesktop() {
@@ -78,12 +80,12 @@ class ComposerModelTest {
     }
 
     private fun priced(id: String, multiplier: Double?, provider: String = "anthropic") =
-        ModelInfo(id, id.uppercase(), modelProvider = provider, tokenMultiplier = multiplier)
+        ModelInfo(id, NonBlankString(id.uppercase()), modelProvider = provider, tokenMultiplier = multiplier)
 
     @Test
     fun aCustomModelStaysCustomEvenWithALegacyId() {
         assertEquals(emptyList<ModelInfo>(), groupModels(emptyList()).all)
-        val custom = ModelInfo("claude-opus-5", "My Opus", isCustom = true)
+        val custom = ModelInfo("claude-opus-5", NonBlankString("My Opus"), isCustom = true)
         val groups = groupModels(listOf(priced("claude-opus-5-5", 1.6), custom))
         assertEquals(listOf(custom), groups.custom)
         assertEquals(emptyList<ModelInfo>(), groups.legacy)
@@ -91,14 +93,14 @@ class ComposerModelTest {
 
     @Test
     fun aRowNamesItsMultiplierAsDesktopDoes() {
-        assertEquals("0.8x 50% off", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = "50% off")))
-        assertEquals("0.8x", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = " ")))
+        assertEquals("0.8x 50% off", multiplierText(ModelInfo("gemini-4-argon", NonBlankString("Argon"), tokenMultiplier = 0.8, promoLabel = NonBlankString("50% off"))))
+        assertEquals("0.8x", multiplierText(FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"gemini-4-argon","displayName":"Argon","tokenMultiplier":0.8,"promoLabel":" "}""")))
         assertEquals("2x", multiplierText(priced("claude-opus-5", 2.0)))
         assertEquals("1.6x", multiplierText(priced("claude-opus-5-5", 1.6)))
         assertEquals("0.25x", multiplierText(priced("glm-5.3-flash", 0.25)))
         assertEquals("12x", multiplierText(priced("gpt-5.5-pro", 12.0)))
         assertNull(multiplierText(priced("my-llama", null)))
-        assertNull(multiplierText(ModelInfo("auto", "Auto", modelProvider = "factory", kind = "router", tokenMultiplier = 1.0)))
+        assertNull(multiplierText(ModelInfo("auto", NonBlankString("Auto"), modelProvider = "factory", kind = "router", tokenMultiplier = 1.0)))
     }
 
     @Test
@@ -153,26 +155,26 @@ class ComposerModelTest {
         assertTrue(matchesModel("  CLAUDE   5.5 ", opus))
         assertTrue(matchesModel("claude-opus", opus))
         assertFalse(matchesModel("opus sonnet", opus))
-        assertTrue(matchesModel("flash", ModelInfo("glm-5.3-flash", "GLM-5.3-Flash", modelProvider = "factory")))
+        assertTrue(matchesModel("flash", ModelInfo("glm-5.3-flash", NonBlankString("GLM-5.3-Flash"), modelProvider = "factory")))
         // Desktop searches the variant badge too, which a router names its variant with.
-        assertTrue(matchesModel("flash", ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
+        assertTrue(matchesModel("flash", ModelInfo("glm-auto", NonBlankString("GLM Auto"), modelProvider = "factory", kind = "router", variantBadge = NonBlankString("Flash"))))
     }
 
     @Test
     fun theModelChipNamesTheModelAndCleansUpACustomIdItCannotFind() {
-        val custom = ModelInfo("custom:MiMo-V2.5-Pro---OpenGateWay-Go-12", "MiMo V2.5 Pro", isCustom = true)
+        val custom = ModelInfo("custom:MiMo-V2.5-Pro---OpenGateWay-Go-12", NonBlankString("MiMo V2.5 Pro"), isCustom = true)
         assertEquals("MiMo V2.5 Pro", modelLabel(custom.id, listOf(custom)))
         assertEquals("Opus 5.5", modelLabel("claude-opus-5-5", listOf(model("claude-opus-5-5", "anthropic", short = "Opus 5.5"))))
         assertEquals("MiMo-V2.5-Pro---OpenGateWay-Go-12", modelLabel(custom.id, emptyList()))
         assertEquals("My Llama", modelLabel("custom:My Llama", emptyList()))
         assertEquals("custom:", modelLabel("custom:", emptyList()))
-        assertEquals("Real", modelLabel("x", listOf(ModelInfo("x", "Real", shortDisplayName = ""))))
-        assertEquals("x", modelLabel("x", listOf(ModelInfo("x", " ", shortDisplayName = ""))))
+        assertEquals("Real", modelLabel("x", listOf(FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"Real","shortDisplayName":""}"""))))
+        assertEquals("x", modelLabel("x", listOf(FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":" ","shortDisplayName":""}"""))))
         assertEquals("claude-opus-5-5", modelLabel("claude-opus-5-5", emptyList()))
-        assertEquals("GLM Auto (Flash)", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
-        assertEquals("GLM-5.3", modelRowLabel(ModelInfo("glm-5.3", "GLM-5.3", modelProvider = "factory", variantBadge = "Flash")))
-        assertEquals("GLM Auto", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = " ")))
-        assertEquals("x", modelRowLabel(ModelInfo("x", " ")))
+        assertEquals("GLM Auto (Flash)", modelRowLabel(ModelInfo("glm-auto", NonBlankString("GLM Auto"), modelProvider = "factory", kind = "router", variantBadge = NonBlankString("Flash"))))
+        assertEquals("GLM-5.3", modelRowLabel(ModelInfo("glm-5.3", NonBlankString("GLM-5.3"), modelProvider = "factory", variantBadge = NonBlankString("Flash"))))
+        assertEquals("GLM Auto", modelRowLabel(FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"glm-auto","displayName":"GLM Auto","modelProvider":"factory","kind":"router","variantBadge":" "}""")))
+        assertEquals("x", modelRowLabel(FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":" "}""")))
     }
 
     @Test

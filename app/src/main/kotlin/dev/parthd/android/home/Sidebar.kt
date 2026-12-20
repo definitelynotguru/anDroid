@@ -349,7 +349,7 @@ private fun WorkstreamRow(workstream: Workstream, nowSeconds: Long, selected: Bo
         Image(painterResource(symbolIcon(workstream.settings.symbol)), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
         Spacer(Modifier.width(10.dp))
         BasicText(
-            workstream.title ?: stringResource(R.string.workstream_untitled),
+            workstream.title?.value ?: stringResource(R.string.workstream_untitled),
             Modifier.weight(1f),
             style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
             maxLines = 1,

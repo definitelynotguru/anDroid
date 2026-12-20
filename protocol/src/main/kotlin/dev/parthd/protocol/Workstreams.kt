@@ -11,7 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /** A cloud session as desktop's mission list names it. */
 data class SessionRef(
     val id: String,
-    val title: String? = null,
+    val title: NonBlankString? = null,
     /** `idle`, `running`, ... */
     val droidStatus: String? = null,
     /** The computer whose relay opens it live. Null for a session that ran in the `droid` TUI. */
@@ -86,7 +86,7 @@ data class Workstream(
     val settings: WorkstreamSettings,
 ) {
     val id: String get() = orchestrator.id
-    val title: String? get() = orchestrator.title
+    val title: NonBlankString? get() = orchestrator.title
 }
 
 /**
@@ -118,14 +118,14 @@ internal data class BeforePagination(val nextBefore: String? = null, val hasMore
 @Serializable
 internal data class MissionSessionWire(
     val id: String,
-    val title: String? = null,
+    val title: NullableNonBlankString = null,
     val droidStatus: String? = null,
     val computerId: String? = null,
     val hostId: String? = null,
     val machineConnectionType: String? = null,
     val privacyLevel: String? = null,
-    val createdAt: Long? = null,
-    val updatedAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
+    val updatedAt: WireTimestamp? = null,
     val messagesCount: Int? = null,
     val factoryCredits: Double? = null,
     val callingSessionId: String? = null,

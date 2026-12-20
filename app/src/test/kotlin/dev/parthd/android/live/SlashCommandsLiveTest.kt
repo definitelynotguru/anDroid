@@ -307,7 +307,7 @@ class SlashCommandsLiveTest {
 
     private fun listedTitle(live: LiveDaemon, id: String) = runBlocking {
         live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
-    }.firstOrNull { it.sessionId == id }?.title
+    }.firstOrNull { it.sessionId == id }?.title?.value
 
     private fun replies(chat: ChatController) = chat.state.value.items.filterIsInstance<TranscriptItem.AssistantText>().map { it.text }
 

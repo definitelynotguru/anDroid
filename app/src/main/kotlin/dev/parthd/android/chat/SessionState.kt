@@ -85,9 +85,9 @@ fun initialState(load: LoadSessionResult): SessionState {
         workingState = workingState,
         queued = load.queuedMessages.mapNotNull(::queuedOf),
         settings = load.settings,
-        title = load.session.title,
+        title = load.session.title?.value,
         hasOlderMessages = load.hasOlderMessages,
-        cwd = load.cwd,
+        cwd = load.cwd?.value,
         mission = load.mission,
         callingSessionId = load.callingSessionId,
         decompSessionType = load.decompSessionType,
@@ -204,7 +204,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
         if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: "live-${state.liveRows}"}") else settled
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
-    is SessionEvent.TitleUpdated -> state.copy(title = event.title)
+    is SessionEvent.TitleUpdated -> state.copy(title = event.title?.value)
     is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
     is SessionEvent.QueuedMessagesDiscarded -> state.dequeued(event.drained)
     is SessionEvent.QueuedMessageHandedBack -> state.dequeued(listOf(event.requestId))

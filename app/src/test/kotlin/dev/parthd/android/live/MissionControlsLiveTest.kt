@@ -71,6 +71,7 @@ import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionTag
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -179,24 +180,24 @@ class MissionControlsLiveTest {
             val before = controls.settings.value.settings!!
             println("LIVE lane 5 after acceptance $before")
             val started = System.nanoTime()
-            compose.onAllNodesWithText(modelLabel(before.workerModel!!, models), useUnmergedTree = true).onFirst().performScrollTo().performClick()
+            compose.onAllNodesWithText(modelLabel(before.workerModel!!.value, models), useUnmergedTree = true).onFirst().performScrollTo().performClick()
             compose.waitForIdle()
             frame(live, 5)
             compose.onAllNodesWithText(modelLabel(LIVE_MODEL, models), useUnmergedTree = true).onLast().performScrollTo().performClick()
-            compose.waitUntil(CHANGE_MS) { echoes.after(started) { it.workerModel == LIVE_MODEL } != null }
-            println("LIVE perf settings change worker model ${echoes.msAfter(started) { it.workerModel == LIVE_MODEL }} ms")
+            compose.waitUntil(CHANGE_MS) { echoes.after(started) { it.workerModel?.value == LIVE_MODEL } != null }
+            println("LIVE perf settings change worker model ${echoes.msAfter(started) { it.workerModel?.value == LIVE_MODEL }} ms")
             capture(live, "mission-worker-model", 5)
             back()
         }
         // Validators stay cheap, and neither validation phase runs.
-        setMission(live, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off", skipScrutiny = true, skipUserTesting = true))
+        setMission(live, id, MissionSettings(validationWorkerModel = NonBlankString(LIVE_MODEL), validationWorkerReasoningEffort = "off", skipScrutiny = true, skipUserTesting = true))
         compose.onAllNodesWithText("Workers").onFirst().performClick()
 
         compose.waitUntil(WORKER_MS) { started(chat).isNotEmpty() }
         val first = started(chat).first()
         println("LIVE worker 1 ${first.workerSessionId} feature=${first.featureId} model=${first.modelId} substitutedFrom=${first.substitutedFromModelId}")
         frame(live, 5)
-        if (verdicts[5] == "pass" && first.modelId != LIVE_MODEL) verdicts[5] = "fail: worker 1 ran on ${first.modelId}"
+        if (verdicts[5] == "pass" && first.modelId?.value != LIVE_MODEL) verdicts[5] = "fail: worker 1 ran on ${first.modelId}"
         println("LIVE lane 5 ${verdicts[5]}")
 
         compose.waitUntil(WORKER_MS) { rows(chat).any { it.sessionId == first.workerSessionId && it.status != WorkerStatus.Running } }
@@ -306,7 +307,7 @@ class MissionControlsLiveTest {
         val id = orchestrator(live, "anDroid live mission settings")
         val echoes = Echoes(scope, live.connection, id)
         // Away from the defaults, so the sheet cannot pass by showing them.
-        val preset = MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off", skipUserTesting = false)
+        val preset = MissionSettings(validationWorkerModel = NonBlankString(LIVE_MODEL), validationWorkerReasoningEffort = "off", skipUserTesting = false)
         val (chat, controls) = settingsScreen(live, scope, id, preset)
         val session = sessionValues(live, id, echoes)
         println("LIVE lane 4 session=$session shown=${controls.settings.value.settings}")
@@ -314,7 +315,7 @@ class MissionControlsLiveTest {
         compose.waitUntil(CHANGE_MS) { controls.settings.value.settings == session }
         val models = chat.models.value
         // The composer behind the sheet can show the same model names, and the sheet comes after it.
-        compose.onAllNodesWithText(modelLabel(session.workerModel!!, models), useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(modelLabel(session.workerModel!!.value, models), useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText(modelLabel(LIVE_MODEL, models), useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Skip user testing", useUnmergedTree = true).performScrollTo()
         compose.onNodeWithText("Skip user testing").assertIsOff()
@@ -371,8 +372,8 @@ class MissionControlsLiveTest {
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission validator")
         val echoes = Echoes(scope, live.connection, id)
-        val (chat, controls) = settingsScreen(live, scope, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off"))
-        compose.waitUntil(CHANGE_MS) { controls.settings.value.settings?.validationWorkerModel == LIVE_MODEL }
+        val (chat, controls) = settingsScreen(live, scope, id, MissionSettings(validationWorkerModel = NonBlankString(LIVE_MODEL), validationWorkerReasoningEffort = "off"))
+        compose.waitUntil(CHANGE_MS) { controls.settings.value.settings?.validationWorkerModel?.value == LIVE_MODEL }
         val efforts = chat.models.value.single { it.id == LIVE_MODEL }.supportedReasoningEfforts
         val picked = efforts.first { it != "off" }
         println("LIVE lane 9 levels=$efforts picking $picked")
@@ -416,12 +417,12 @@ class MissionControlsLiveTest {
         val models = chat.models.value
         val before = controls.settings.value.settings!!
         println("LIVE lane 11 before $before")
-        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel != LIVE_MODEL)
+        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel?.value != LIVE_MODEL)
         val picked = System.nanoTime()
-        compose.onAllNodesWithText(modelLabel(before.workerModel!!, models), useUnmergedTree = true).onFirst().performScrollTo().performClick()
+        compose.onAllNodesWithText(modelLabel(before.workerModel!!.value, models), useUnmergedTree = true).onFirst().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText(modelLabel(LIVE_MODEL, models), useUnmergedTree = true).onLast().performScrollTo().performClick()
-        compose.waitUntil(CHANGE_MS) { echoes.after(picked) { it.workerModel == LIVE_MODEL } != null }
+        compose.waitUntil(CHANGE_MS) { echoes.after(picked) { it.workerModel?.value == LIVE_MODEL } != null }
         back()
 
         reconnect(live, scope, phone, chat, echoes)
@@ -459,7 +460,7 @@ class MissionControlsLiveTest {
         openSettings(controls)
         compose.waitUntil(CHANGE_MS) { controls.settings.value.fromSession }
         val before = controls.settings.value.settings!!
-        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel != LIVE_MODEL)
+        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel?.value != LIVE_MODEL)
         val pick = modelPick(MissionRole.Worker, before, chat.models.value.single { it.id == LIVE_MODEL })
         frame(live, 12)
 
@@ -684,7 +685,7 @@ class MissionControlsLiveTest {
                 pending.forEach { request ->
                     when (request) {
                         is PendingRequest.Permission -> {
-                            val values = request.request.options.map { it.value }
+                            val values = request.request.options.map { it.value.value }
                             val pick = values.firstOrNull { it == "proceed_once" } ?: values.firstOrNull { it.startsWith("proceed") } ?: values.first()
                             println("LIVE permission ${request.sessionId} ${request.request.toolUses.map { it.toolUse.name }} -> $pick")
                             live.broker.answer(RequestKey(LIVE_MACHINE_ID, request.requestId), PermissionAnswer(pick))
@@ -762,7 +763,7 @@ class MissionControlsLiveTest {
     private fun archiveAll(live: LiveDaemon, id: String) {
         runBlocking { runCatching { live.connection.call(DaemonMethods.InterruptSession, SessionIdParams(id)) } }
         val listed = runBlocking { live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 100)) }
-            .sessions.filter { it.cwd == live.folder.path }.map { it.sessionId }
+            .sessions.filter { it.cwd?.value == live.folder.path }.map { it.sessionId }
         val failures = (listOf(id) + listed).distinct().mapNotNull { session ->
             runCatching { runBlocking { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(session, force = true)) } }
                 .exceptionOrNull()?.let { "archive $session: ${it.message}" }

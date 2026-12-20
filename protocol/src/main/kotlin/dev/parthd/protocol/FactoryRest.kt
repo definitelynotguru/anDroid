@@ -18,7 +18,7 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class FactoryRestException(val status: Int, val body: String) : IOException("HTTP $status: ${body.take(300)}")
+class FactoryRestException(val status: Int, val body: String) : IOException("HTTP $status: ${body.truncateCodePoints(300, ellipsis = "")}")
 
 /**
  * Factory's REST API. It has no streaming and cannot answer permission prompts, so the app uses
@@ -173,7 +173,7 @@ data class Computer(
     /** Managed computers only. */
     val clonedRepoDirectories: List<String> = emptyList(),
     val hostId: String? = null,
-    val createdAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
     /** False for a mission computer, which only `listComputers(includeUnlisted = true)` lists. */
     val isListed: Boolean = true,
 ) {
@@ -186,13 +186,13 @@ internal data class ComputerList(val computers: List<Computer>)
 @Serializable
 data class RestSession(
     val sessionId: String,
-    val title: String? = null,
+    val title: NullableNonBlankString = null,
     /** `idle`, ... */
     val status: String? = null,
     /** Unix epoch milliseconds. */
-    val createdAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
     /** Unix epoch milliseconds. */
-    val updatedAt: Long? = null,
+    val updatedAt: WireTimestamp? = null,
     /** Null for sessions that ran outside a Droid Computer. */
     val computerId: String? = null,
     val messageCount: Int? = null,
@@ -227,7 +227,7 @@ data class RestartResult(val wasRestarted: Boolean)
 @Serializable
 data class ActivityResult(
     /** Unix epoch milliseconds. */
-    val lastActiveAt: Long,
+    val lastActiveAt: WireTimestamp,
 )
 
 @Serializable

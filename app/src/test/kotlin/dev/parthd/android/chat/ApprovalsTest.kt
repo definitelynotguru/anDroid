@@ -6,6 +6,8 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.ConfirmationDetails
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ScriptCall
@@ -23,7 +25,7 @@ internal fun execute(id: String, command: String, summary: String? = null, impac
     ToolConfirmation(
         ToolUse(id, "Execute", input(*listOfNotNull("command" to command, summary?.let { "summary" to it }, riskLevel?.let { "riskLevel" to it }).toTypedArray())),
         "exec",
-        ConfirmationDetails("exec", fullCommand = command, impactLevel = impact, riskLevelReason = reason),
+        ConfirmationDetails("exec", fullCommand = NonBlankString.of(command), impactLevel = impact, riskLevelReason = NonBlankString.of(reason)),
     )
 
 class ApprovalsTest {
@@ -33,34 +35,37 @@ class ApprovalsTest {
             sessionId = "s1",
             requestId = "r1",
             options = listOf(
-                PermissionOption("Proceed", "proceed_once"),
-                PermissionOption("Edit plan", "proceed_edit"),
-                PermissionOption("No, keep iterating", "cancel"),
+                PermissionOption(NonBlankString("Proceed"), NonBlankString("proceed_once")),
+                PermissionOption(NonBlankString("Edit plan"), NonBlankString("proceed_edit")),
+                PermissionOption(NonBlankString("No, keep iterating"), NonBlankString("cancel")),
             ),
         )
-        assertEquals(listOf("proceed_once", "cancel"), answerableOptions(request).map { it.value })
-        assertEquals(listOf("cancel"), answerableOptions(request.copy(options = emptyList())).map { it.value })
+        assertEquals(listOf("proceed_once", "cancel"), answerableOptions(request).map { it.value.value })
+        assertEquals(listOf("cancel"), answerableOptions(request.copy(options = emptyList())).map { it.value.value })
     }
 
     @Test
     fun aBlankOptionLabelFallsBackToANameFromItsValue() {
-        val request = PermissionRequest(
-            sessionId = "s1",
-            requestId = "r1",
-            options = listOf(
-                PermissionOption("Yes, allow", "proceed_once"),
-                PermissionOption(" ", "proceed_always"),
-                PermissionOption("", "proceed_auto_run_medium"),
-                PermissionOption("", "cancel"),
-                PermissionOption("", "_"),
-                PermissionOption("", " "),
-                PermissionOption("", ""),
-            ),
+        val request = FrameCodec.json.decodeFromString(
+            PermissionRequest.serializer(),
+            """{"sessionId":"s1","requestId":"r1","options":[
+                {"label":"Yes, allow","value":"proceed_once"},
+                {"label":" ","value":"proceed_always"},
+                {"label":"","value":"proceed_auto_run_medium"},
+                {"label":"","value":"cancel"},
+                {"label":"","value":"_"},
+                {"label":"","value":" "},
+                {"label":"","value":""}
+            ]}""",
         )
         val options = answerableOptions(request)
-        assertEquals(listOf("Yes, allow", "Proceed always", "Proceed auto run medium", "Cancel", "_"), options.map { it.label })
-        assertEquals(listOf("proceed_once", "proceed_always", "proceed_auto_run_medium", "cancel", "_"), options.map { it.value })
-        assertEquals(listOf("cancel"), answerableOptions(request.copy(options = listOf(PermissionOption("", "")))).map { it.value })
+        assertEquals(listOf("Yes, allow", "Proceed always", "Proceed auto run medium", "Cancel", "_"), options.map { it.label?.value })
+        assertEquals(listOf("proceed_once", "proceed_always", "proceed_auto_run_medium", "cancel", "_"), options.map { it.value.value })
+        val onlyBlank = FrameCodec.json.decodeFromString(
+            PermissionRequest.serializer(),
+            """{"sessionId":"s1","requestId":"r1","options":[{"label":"","value":""}]}""",
+        )
+        assertEquals(listOf("cancel"), answerableOptions(onlyBlank).map { it.value.value })
     }
 
     @Test
@@ -72,9 +77,9 @@ class ApprovalsTest {
                 "script",
                 impactLevel = "medium",
                 calls = listOf(
-                    ScriptCall("Execute", input("command" to "ls -la"), ConfirmationDetails("exec", command = "ls", impactLevel = "low")),
-                    ScriptCall("Edit", JsonPrimitive("not an object"), ConfirmationDetails("edit", filePath = "src/A.kt")),
-                    ScriptCall("Read", input(), ConfirmationDetails("")),
+                    ScriptCall(NonBlankString("Execute"), input("command" to "ls -la"), ConfirmationDetails("exec", command = NonBlankString("ls"), impactLevel = "low")),
+                    ScriptCall(NonBlankString("Edit"), JsonPrimitive("not an object"), ConfirmationDetails("edit", filePath = NonBlankString("src/A.kt"))),
+                    ScriptCall(NonBlankString("Read"), input(), ConfirmationDetails("")),
                     ScriptCall(null, input(), ConfirmationDetails("exec")),
                 ),
             ),
@@ -94,7 +99,7 @@ class ApprovalsTest {
         val script = ToolConfirmation(
             ToolUse("t1", "Script"),
             ToolConfirmation.SCRIPT,
-            ConfirmationDetails("script", calls = listOf(ScriptCall("Read", input(), ConfirmationDetails("")), ScriptCall(null, input(), ConfirmationDetails("exec")))),
+            ConfirmationDetails("script", calls = listOf(ScriptCall(NonBlankString("Read"), input(), ConfirmationDetails("")), ScriptCall(null, input(), ConfirmationDetails("exec")))),
         )
         assertEquals(listOf(script), pendingTools(PermissionRequest("s1", "r1", toolUses = listOf(script))))
     }

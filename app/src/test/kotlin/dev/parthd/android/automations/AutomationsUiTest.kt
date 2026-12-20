@@ -3,7 +3,9 @@ package dev.parthd.android.automations
 import dev.parthd.protocol.Automation
 import dev.parthd.protocol.CiJob
 import dev.parthd.protocol.CiWorkflow
+import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.GithubAuthor
+import dev.parthd.protocol.NonBlankString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,19 +16,19 @@ class AutomationsUiTest {
     private val privateSchedule = Automation(
         id = "a1",
         name = "Nightly gate on main",
-        description = "Runs the full build gate overnight",
+        description = NonBlankString("Runs the full build gate overnight"),
         prompt = "Run all checks and post failures.",
         triggerType = "schedule",
-        schedule = "0 2 * * *",
+        schedule = NonBlankString("0 2 * * *"),
         status = "active",
         privacyLevel = "private",
-        computerName = "build-runner",
+        computerName = NonBlankString("build-runner"),
     )
 
     private val privateGithub = Automation(
         id = "a2",
         name = "Triage new GitHub issues",
-        description = "issue opened",
+        description = NonBlankString("issue opened"),
         triggerType = "ci",
         status = "paused",
         privacyLevel = "private",
@@ -46,8 +48,8 @@ class AutomationsUiTest {
         filePath = ".github/workflows/droid-review.yml",
         workflowName = "Droid Review",
         triggerEvents = listOf("pull_request_target", "issue_comment"),
-        githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
-        authoredBy = GithubAuthor(login = "example-author", name = "Example Author"),
+        githubUrl = NonBlankString("https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml"),
+        authoredBy = GithubAuthor(login = NonBlankString("example-author"), name = NonBlankString("Example Author")),
         userPermission = "write",
     )
 
@@ -57,7 +59,7 @@ class AutomationsUiTest {
         filePath = ".github/workflows/droid-review.yml",
         action = "update",
         status = "failed",
-        error = "Branch protection rejected push",
+        error = NonBlankString("Branch protection rejected push"),
         updatedAt = 2_000L,
     )
 
@@ -67,7 +69,7 @@ class AutomationsUiTest {
         filePath = ".github/workflows/droid-review.yml",
         action = "create",
         status = "ready",
-        prUrl = "https://github.com/example-org/example-repo/pull/12",
+        prUrl = NonBlankString("https://github.com/example-org/example-repo/pull/12"),
         updatedAt = 1_000L,
     )
 
@@ -94,9 +96,15 @@ class AutomationsUiTest {
 
     @Test
     fun runsOnLabelUsesComputerFallbackWhenComputerIdPresentAndRepoForWorkflows() {
-        val computerIdOnly = privateGithub.copy(id = "a4", computerId = "comp-42", computerName = null)
-        val blankComputerName = privateGithub.copy(id = "a5", computerId = "comp-42", computerName = "   ")
-        val blankComputerId = privateGithub.copy(id = "a6", computerId = "   ", computerName = null)
+        val computerIdOnly = privateGithub.copy(id = "a4", computerId = NonBlankString("comp-42"), computerName = null)
+        val blankComputerName = FrameCodec.json.decodeFromString(
+            Automation.serializer(),
+            """{"id":"a5","name":"Issue triage","computerId":"comp-42","computerName":"   "}""",
+        )
+        val blankComputerId = FrameCodec.json.decodeFromString(
+            Automation.serializer(),
+            """{"id":"a6","name":"Issue triage","computerId":"   "}""",
+        )
 
         assertEquals("build-runner", AutomationItem.Managed(privateSchedule).runsOnLabel("Cloud", "Computer"))
         assertEquals("Computer", AutomationItem.Managed(computerIdOnly).runsOnLabel("Cloud", "Computer"))

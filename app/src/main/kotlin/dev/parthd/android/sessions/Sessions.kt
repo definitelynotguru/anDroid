@@ -52,7 +52,7 @@ fun ageBucket(nowMillis: Long, atMillis: Long): AgeBucket {
 
 private const val DAY_MILLIS = 86_400_000L
 
-private fun titleOf(title: String?): String = title?.takeIf { it.isNotBlank() } ?: "Untitled"
+private const val UNTITLED_SESSION = "Untitled"
 
 /**
  * One machine's sessions. [opened] is the live view, so it wins on status, time, and title, and
@@ -67,13 +67,13 @@ fun mergeSessions(machineId: MachineId, available: List<AvailableSession>, opene
         SessionSummary(
             id = session.sessionId,
             machineId = machineId.value,
-            title = titleOf(open?.title ?: session.title),
+            title = (open?.title ?: session.title)?.value ?: UNTITLED_SESSION,
             status = if (open != null) {
                 sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount)
             } else {
                 sessionStatus(session.workingState, session.pendingPermissionRequestCount, session.pendingAskUserRequestCount)
             },
-            cwd = open?.cwd ?: session.cwd,
+            cwd = (open?.cwd ?: session.cwd)?.value,
             updatedAt = open?.updatedAt ?: session.updatedAt,
             activityAt = maxOf(open?.updatedAt ?: session.updatedAt, session.updatedAt),
             missionRole = missionRole(session) ?: open?.let { missionRole(it.tags) },
@@ -84,9 +84,9 @@ fun mergeSessions(machineId: MachineId, available: List<AvailableSession>, opene
         SessionSummary(
             id = open.sessionId,
             machineId = machineId.value,
-            title = titleOf(open.title),
+            title = open.title?.value ?: UNTITLED_SESSION,
             status = sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount),
-            cwd = open.cwd,
+            cwd = open.cwd?.value,
             updatedAt = open.updatedAt,
             missionRole = missionRole(open.tags),
         )

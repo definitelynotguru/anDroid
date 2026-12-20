@@ -104,20 +104,20 @@ data class ListModelsResult(val models: List<ModelInfo>)
 @Serializable
 data class ModelInfo(
     val id: String,
-    val displayName: String,
-    val shortDisplayName: String? = null,
+    val displayName: NullableNonBlankString = null,
+    val shortDisplayName: NullableNonBlankString = null,
     val modelProvider: String? = null,
     val supportedReasoningEfforts: List<String> = emptyList(),
     val defaultReasoningEffort: String? = null,
     val isCustom: Boolean = false,
     val disabled: Boolean = false,
-    val disabledReason: String? = null,
+    val disabledReason: NullableNonBlankString = null,
     val kind: String? = null,
-    val variantBadge: String? = null,
+    val variantBadge: NullableNonBlankString = null,
     val isNew: Boolean = false,
     /** The cost against the base rate, after any promotion. Custom models have none. */
     val tokenMultiplier: Double? = null,
-    val promoLabel: String? = null,
+    val promoLabel: NullableNonBlankString = null,
     val noImageSupport: Boolean = false,
     /** The daemon reads a PDF only when this is true. Custom models leave it out and never read one. */
     val supportsPDFs: Boolean = false,
@@ -160,11 +160,11 @@ data class OpenedSession(
     val sessionId: String,
     val hostId: String? = null,
     /** Unix epoch seconds. */
-    val updatedAt: Long,
+    val updatedAt: WireTimestamp,
     val workingState: String,
-    val title: String? = null,
-    val cwd: String? = null,
-    val repoRoot: String? = null,
+    val title: NullableNonBlankString = null,
+    val cwd: NullableNonBlankString = null,
+    val repoRoot: NullableNonBlankString = null,
     val messagesCount: Int? = null,
     val pendingPermissionRequestCount: Int = 0,
     val pendingAskUserRequestCount: Int = 0,
@@ -187,7 +187,7 @@ data class ListAvailableSessionsParams(
 data class ListAvailableSessionsResult(
     val sessions: List<AvailableSession>,
     val hasMore: Boolean = false,
-    val nextCursor: Long? = null,
+    val nextCursor: WireTimestamp? = null,
 )
 
 @Serializable
@@ -195,12 +195,12 @@ data class AvailableSession(
     val sessionId: String,
     val hostId: String? = null,
     /** Unix epoch seconds. */
-    val createdAt: Long? = null,
+    val createdAt: WireTimestamp? = null,
     /** Unix epoch seconds. */
-    val updatedAt: Long,
-    val title: String? = null,
-    val cwd: String? = null,
-    val repoRoot: String? = null,
+    val updatedAt: WireTimestamp,
+    val title: NullableNonBlankString = null,
+    val cwd: NullableNonBlankString = null,
+    val repoRoot: NullableNonBlankString = null,
     val messagesCount: Int? = null,
     val archivedAt: String? = null,
     val workingState: String? = null,
@@ -240,7 +240,7 @@ data class InitializeSessionParams(
 @Serializable
 data class SessionSnapshot(
     val messages: List<JsonObject> = emptyList(),
-    val title: String? = null,
+    val title: NullableNonBlankString = null,
 )
 
 @Serializable
@@ -270,9 +270,9 @@ data class LoadSessionResult(
     val pendingPermissions: List<PendingPermission> = emptyList(),
     val pendingAskUserRequests: List<PendingAskUser> = emptyList(),
     val queuedMessages: List<JsonObject> = emptyList(),
-    val cwd: String? = null,
+    val cwd: NullableNonBlankString = null,
     /** Unix epoch seconds. */
-    val updatedAt: Long? = null,
+    val updatedAt: WireTimestamp? = null,
     val tokenUsage: TokenUsage? = null,
     val inclusiveTokenUsage: TokenUsage? = null,
     val lastCallTokenUsage: TokenUsage? = null,
@@ -289,6 +289,7 @@ data class LoadSessionResult(
 data class PendingPermission(
     val requestId: String,
     val toolUses: List<ToolConfirmation> = emptyList(),
+    @Serializable(with = ValidPermissionOptionsSerializer::class)
     val options: List<PermissionOption> = emptyList(),
 )
 
@@ -444,9 +445,9 @@ data class SearchSessionsResult(val query: String, val sessions: List<SessionSea
 @Serializable
 data class SessionSearchResult(
     val sessionId: String,
-    val title: String? = null,
-    /** Unix epoch milliseconds. Measured with a fraction, as in 1793031051857.0483. */
-    val updatedAt: Double? = null,
+    val title: NullableNonBlankString = null,
+    /** Unix epoch milliseconds. */
+    val updatedAt: WireTimestamp? = null,
     val hits: List<SessionSearchHit> = emptyList(),
 )
 
@@ -455,7 +456,7 @@ data class SessionSearchHit(
     val docId: String,
     val kind: String,
     val score: Double? = null,
-    val toolName: String? = null,
+    val toolName: NullableNonBlankString = null,
     val messageRole: String? = null,
     val snippets: List<String> = emptyList(),
 )
@@ -463,7 +464,7 @@ data class SessionSearchHit(
 @Serializable
 data class ContextBreakdown(
     val modelId: String,
-    val modelDisplayName: String,
+    val modelDisplayName: NullableNonBlankString = null,
     val contextBudget: Long,
     val usedTokens: Long,
     val freeTokens: Long,
@@ -492,7 +493,7 @@ data class ListCommandsResult(val commands: List<CustomCommand>)
 data class CustomCommand(
     val name: String,
     val description: String,
-    val argumentHint: String? = null,
+    val argumentHint: NullableNonBlankString = null,
     val isExecutable: Boolean = false,
 )
 
@@ -502,10 +503,10 @@ data class ListSkillsResult(val skills: List<SkillInfo>, val projectAvailable: B
 @Serializable
 data class SkillInfo(
     val name: String,
-    val description: String? = null,
-    val location: String? = null,
-    val filePath: String? = null,
+    val description: NullableNonBlankString = null,
+    val location: NullableNonBlankString = null,
+    val filePath: NullableNonBlankString = null,
     val enabled: Boolean? = null,
     val userInvocable: Boolean? = null,
-    val content: String? = null,
+    val content: NullableNonBlankString = null,
 )

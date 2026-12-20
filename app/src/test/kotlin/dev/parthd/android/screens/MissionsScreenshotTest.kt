@@ -15,6 +15,7 @@ import dev.parthd.android.missions.WorkerWait
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.WorkerState
 import org.junit.Rule
 import org.junit.Test
@@ -45,16 +46,16 @@ class MissionsScreenshotTest {
     private fun detail(dark: Boolean) = compose.screenshot(if (dark) "mission-detail-dark" else "mission-detail-light", dark) {
         val mission = MissionSnapshot(
             state = MissionState.Running,
-            title = "Checkout redesign",
-            workingDirectory = "/work/shop",
+            title = NonBlankString("Checkout redesign"),
+            workingDirectory = NonBlankString("/work/shop"),
             features = listOf(
-                MissionFeature("cart-api", status = "completed", milestone = "core-api", workerSessionIds = listOf("w1")),
-                MissionFeature("price-rules", status = "completed", milestone = "core-api", workerSessionIds = listOf("w2")),
-                MissionFeature("core-api-validation", status = "completed", milestone = "core-api", skillName = "scrutiny-validator", workerSessionIds = listOf("v1")),
-                MissionFeature("checkout-form", status = "in_progress", milestone = "checkout-ui", currentWorkerSessionId = "w3", workerSessionIds = listOf("w3")),
-                MissionFeature("address-autofill", status = "pending", milestone = "checkout-ui"),
-                MissionFeature("payment-retry", status = "pending", milestone = "payments"),
-                MissionFeature("receipt-email", status = "pending", milestone = "payments"),
+                MissionFeature("cart-api", status = "completed", milestone = NonBlankString("core-api"), workerSessionIds = listOf("w1")),
+                MissionFeature("price-rules", status = "completed", milestone = NonBlankString("core-api"), workerSessionIds = listOf("w2")),
+                MissionFeature("core-api-validation", status = "completed", milestone = NonBlankString("core-api"), skillName = NonBlankString("scrutiny-validator"), workerSessionIds = listOf("v1")),
+                MissionFeature("checkout-form", status = "in_progress", milestone = NonBlankString("checkout-ui"), currentWorkerSessionId = "w3", workerSessionIds = listOf("w3")),
+                MissionFeature("address-autofill", status = "pending", milestone = NonBlankString("checkout-ui")),
+                MissionFeature("payment-retry", status = "pending", milestone = NonBlankString("payments")),
+                MissionFeature("receipt-email", status = "pending", milestone = NonBlankString("payments")),
             ),
             workerSessionIds = listOf("w1", "w2", "v1", "w3"),
             workerStates = mapOf(

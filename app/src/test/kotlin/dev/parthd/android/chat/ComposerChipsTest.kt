@@ -52,6 +52,7 @@ import dev.parthd.protocol.ContextCategory
 import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SkillInfo
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.captureToImage
@@ -77,7 +78,7 @@ import org.robolectric.annotation.GraphicsMode
 class ComposerChipsTest {
     @get:Rule val compose = createComposeRule()
 
-    private val models = listOf(ModelInfo("claude-opus-5-5", "Claude Opus 5.5", "Opus 5.5", "anthropic", listOf("low", "medium", "high"), "high"))
+    private val models = listOf(ModelInfo("claude-opus-5-5", NonBlankString("Claude Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", listOf("low", "medium", "high"), "high"))
     private val settings = SessionSettings("claude-opus-5-5", "high", interactionMode = "spec", autonomyLevel = "medium")
 
     @Test
@@ -95,7 +96,7 @@ class ComposerChipsTest {
 
     @Test
     fun tappingASkillOpensItsDetails() {
-        skillSheet(listOf(SkillInfo("review", "Reviews a diff", location = "project", filePath = "/repo/.factory/skills/review/SKILL.md"), SkillInfo("commit")))
+        skillSheet(listOf(SkillInfo("review", NonBlankString("Reviews a diff"), location = NonBlankString("project"), filePath = NonBlankString("/repo/.factory/skills/review/SKILL.md")), SkillInfo("commit")))
         assertEquals(0, compose.onAllNodesWithText("Project").fetchSemanticsNodes().size)
         compose.onNodeWithText("review").performClick()
         compose.onNodeWithText("Project").assertIsDisplayed()
@@ -105,10 +106,10 @@ class ComposerChipsTest {
         assertEquals(0, compose.onAllNodesWithText("Project").fetchSemanticsNodes().size)
     }
 
-    private val sonnet55 = ModelInfo("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", tokenMultiplier = 0.8)
-    private val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
-    private val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
-    private val argon = ModelInfo("gemini-4-argon", "Gemini 4 Argon", "Gemini 4 Argon", "google", isNew = true, tokenMultiplier = 0.8, promoLabel = "50% off")
+    private val sonnet55 = ModelInfo("claude-sonnet-5-5", NonBlankString("Sonnet 5.5"), NonBlankString("Sonnet 5.5"), "anthropic", tokenMultiplier = 0.8)
+    private val opus55 = ModelInfo("claude-opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", tokenMultiplier = 1.6)
+    private val opus5 = ModelInfo("claude-opus-5", NonBlankString("Opus 5"), NonBlankString("Opus 5"), "anthropic", tokenMultiplier = 2.0)
+    private val argon = ModelInfo("gemini-4-argon", NonBlankString("Gemini 4 Argon"), NonBlankString("Gemini 4 Argon"), "google", isNew = true, tokenMultiplier = 0.8, promoLabel = NonBlankString("50% off"))
 
     private fun modelSheet(current: String, kept: List<String> = emptyList(), picks: MutableList<String>) = compose.setContent {
         FactoryTheme {
@@ -226,12 +227,12 @@ class ComposerChipsTest {
         compose.onNodeWithText("Droid uses Model only skills on its own. You cannot run them as a command.").assertIsDisplayed()
     }
 
-    private val greet = CustomCommand("greet", "Say hi", "<name>")
+    private val greet = CustomCommand("greet", "Say hi", NonBlankString("<name>"))
 
     private fun slashMenu(
         text: String,
         commands: List<CustomCommand>? = listOf(greet),
-        skills: List<SkillInfo>? = listOf(SkillInfo("review", "Reviews a diff")),
+        skills: List<SkillInfo>? = listOf(SkillInfo("review", NonBlankString("Reviews a diff"))),
         notice: SlashNotice? = null,
     ): TextFieldState {
         val draft = TextFieldState(text)
@@ -409,7 +410,7 @@ class ComposerChipsTest {
     fun theContextSheetShowsTheBreakdownInDesktopsWords() {
         contextSheet(
             ContextUsage.Loaded(
-                ContextBreakdown("m1", "Model One", contextBudget = 200_000, usedTokens = 12_345, freeTokens = 187_655, categories = listOf(ContextCategory("System prompt", 12_345, "system"))),
+                ContextBreakdown("m1", NonBlankString("Model One"), contextBudget = 200_000, usedTokens = 12_345, freeTokens = 187_655, categories = listOf(ContextCategory("System prompt", 12_345, "system"))),
             ),
         )
         listOf("Context Usage", "Model One", "12.3K/200K tokens (6.2%) · compaction at 200K", "System prompt", "12.3K tokens (6.2%)", "Free Space", "187.7K tokens (93.8%)")
@@ -652,7 +653,7 @@ class ComposerChipsTest {
     ) {
         registerFakeVoiceRecognizer()
 
-        val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
+        val model = ModelInfo("gpt-6-luna", NonBlankString("GPT-6 Luna"), NonBlankString("GPT-6 Luna"), "openai", listOf("low", "medium", "high"), "high")
         val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(
             SessionSettings(model.id, "high", interactionMode = mode, autonomyLevel = "high"),
@@ -737,7 +738,7 @@ class ComposerChipsTest {
     private fun assertNewSessionEditorAnchoredWhenDefaultsLoad(fontScale: Float) {
         registerFakeVoiceRecognizer()
 
-        val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
+        val model = ModelInfo("gpt-6-luna", NonBlankString("GPT-6 Luna"), NonBlankString("GPT-6 Luna"), "openai", listOf("low", "medium", "high"), "high")
         val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val loadedDefaults = SessionDefaults(
             SessionSettings(model.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),

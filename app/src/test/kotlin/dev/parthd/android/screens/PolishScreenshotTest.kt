@@ -52,6 +52,7 @@ import dev.parthd.android.missions.MissionsState
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SkillInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,12 +86,12 @@ class PolishScreenshotTest {
         daemons.close()
     }
 
-    private val sonnet55 = ModelInfo("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", tokenMultiplier = 0.8)
-    private val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
-    private val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
+    private val sonnet55 = ModelInfo("claude-sonnet-5-5", NonBlankString("Sonnet 5.5"), NonBlankString("Sonnet 5.5"), "anthropic", tokenMultiplier = 0.8)
+    private val opus55 = ModelInfo("claude-opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", tokenMultiplier = 1.6)
+    private val opus5 = ModelInfo("claude-opus-5", NonBlankString("Opus 5"), NonBlankString("Opus 5"), "anthropic", tokenMultiplier = 2.0)
     private val customs = listOf(
-        ModelInfo("custom:GLM-5.3-Flash-[GMI-Cloud]-0", "GLM-5.3-Flash [GMI Cloud]", modelProvider = "generic-chat-completion-api", isCustom = true),
-        ModelInfo("custom:MiMo-V2.6-Pro-[GMI-Cloud]-0", "MiMo V2.6 Pro [GMI Cloud]", modelProvider = "generic-chat-completion-api", isCustom = true),
+        ModelInfo("custom:GLM-5.3-Flash-[GMI-Cloud]-0", NonBlankString("GLM-5.3-Flash [GMI Cloud]"), modelProvider = "generic-chat-completion-api", isCustom = true),
+        ModelInfo("custom:MiMo-V2.6-Pro-[GMI-Cloud]-0", NonBlankString("MiMo V2.6 Pro [GMI Cloud]"), modelProvider = "generic-chat-completion-api", isCustom = true),
     )
 
     private fun chat(daemon: ScriptedDaemon): ChatController {
@@ -129,7 +130,7 @@ class PolishScreenshotTest {
     @Test
     fun popupRows() = compose.screenshot("qa-c-popup-rows") {
         Column {
-            SlashMenu(TextFieldState("/rev"), emptyList(), listOf(SkillInfo("review", "Reviews a diff"), SkillInfo("revert", "Reverts a commit")))
+            SlashMenu(TextFieldState("/rev"), emptyList(), listOf(SkillInfo("review", NonBlankString("Reviews a diff")), SkillInfo("revert", NonBlankString("Reverts a commit"))))
             MentionMenu(TextFieldState("@"), FileMatches("", listOf("src/main.kt", "src/app/", "README.md"), searching = false)) {}
         }
     }
@@ -155,7 +156,7 @@ class PolishScreenshotTest {
 
     private fun newSession(name: String, pickOther: Boolean) {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
+        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
         compose.screenshot(name, prepare = {
             onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
             onNode(hasContentDescription("Send")).performClick()

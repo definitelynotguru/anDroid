@@ -64,6 +64,7 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -180,7 +181,7 @@ class R4SessionUiTest {
             SESSION,
             "p-cov",
             listOf(ToolConfirmation(ToolUse("t1", "Execute", JsonObject(mapOf("command" to JsonPrimitive("./gradlew test")))), "execute", ConfirmationDetails("execute", impactLevel = "medium"))),
-            listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+            listOf(PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel"))),
         )
         val answers = mutableListOf<PermissionAnswer>()
         var covered by mutableStateOf(true)
@@ -248,7 +249,7 @@ class R4SessionUiTest {
 
     @Test
     fun modelPickerEffortBarChangesReasoningEffort() {
-        val model = ModelInfo("m1", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium", tokenMultiplier = 0.06)
+        val model = ModelInfo("m1", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium", tokenMultiplier = 0.06)
         val picked = mutableListOf<String>()
         compose.setContent {
             FactoryTheme {
@@ -390,7 +391,7 @@ class R4SessionUiTest {
     @Test
     fun effortBarTapAndContinuousDragSelectEveryStep() {
         val models = listOf(
-            ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", listOf("low", "medium", "high"), "low"),
+            ModelInfo("glm-5-3-flash", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", listOf("low", "medium", "high"), "low"),
         )
         val picked = mutableListOf<String>()
         var currentEffort by mutableStateOf("low")
@@ -645,7 +646,7 @@ class R4SessionUiTest {
             SESSION,
             id,
             listOf(ToolConfirmation(ToolUse("t1", "Execute", JsonObject(mapOf("command" to JsonPrimitive("ls")))), "execute", ConfirmationDetails("execute", impactLevel = "low"))),
-            listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+            listOf(PermissionOption(NonBlankString("Yes, allow"), NonBlankString("proceed_once")), PermissionOption(NonBlankString("No, cancel"), NonBlankString("cancel"))),
         )
         val answers = mutableListOf<PermissionAnswer>()
         var request by mutableStateOf(makeRequest("p-restore"))

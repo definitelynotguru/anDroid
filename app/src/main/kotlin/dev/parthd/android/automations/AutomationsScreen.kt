@@ -653,8 +653,8 @@ private fun AutomationRow(
 private fun rowSubtitle(item: AutomationItem): String = when (item) {
     is AutomationItem.Managed -> {
         val trigger = triggerRowLabel(item.automation.triggerType)
-        val schedule = item.automation.schedule?.trim()?.takeIf { it.isNotEmpty() }
-        val description = item.automation.description?.trim()?.takeIf { it.isNotEmpty() }
+        val schedule = item.automation.schedule?.value?.trim()
+        val description = item.automation.description?.value?.trim()
         val detail = when {
             item.triggerFilter == TriggerFilter.Schedule && schedule != null -> formatSchedule(schedule)
             description != null -> description
@@ -664,7 +664,7 @@ private fun rowSubtitle(item: AutomationItem): String = when (item) {
     }
     is AutomationItem.Workflow -> {
         val trigger = stringResource(R.string.automations_trigger_github)
-        val cron = item.workflow.scheduleCron?.trim()?.takeIf { it.isNotEmpty() }
+        val cron = item.workflow.scheduleCron?.value?.trim()
         val detail = when {
             item.workflow.triggerEvents.isNotEmpty() ->
                 item.workflow.triggerEvents.joinToString(", ", transform = ::formatEventName)
@@ -912,18 +912,18 @@ private fun ColumnScope.ManagedDetailContent(
             style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
         )
     }
-    automation.description?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
+    automation.description?.value?.trim()?.let { desc ->
         BasicText(
             desc,
             Modifier.padding(top = 12.dp),
             style = FactoryTheme.type.body.copy(color = colors.textSecondary, lineHeight = 20.sp),
         )
     }
-    val scheduleValue = automation.schedule?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+    val scheduleValue = automation.schedule?.value?.trim()?.let { raw ->
         val friendly = formatSchedule(raw)
         if (friendly == raw) raw else "$friendly ($raw)"
     }
-    val modelValue = automation.model?.trim()?.takeIf { it.isNotEmpty() }?.let { model ->
+    val modelValue = automation.model?.value?.trim()?.let { model ->
         val effort = automation.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
         if (effort != null) "$model · $effort" else model
     }
@@ -985,10 +985,10 @@ private fun ColumnScope.WorkflowDetailContent(
         Modifier.padding(top = 4.dp),
         style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
     )
-    val author = workflow.authoredBy?.name?.trim()?.takeIf { it.isNotEmpty() }
-        ?: workflow.authoredBy?.login?.trim()?.takeIf { it.isNotEmpty() }
+    val author = workflow.authoredBy?.name?.value?.trim()
+        ?: workflow.authoredBy?.login?.value?.trim()
     val events = workflow.triggerEvents.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::formatEventName)
-    val schedule = workflow.scheduleCron?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+    val schedule = workflow.scheduleCron?.value?.trim()?.let { raw ->
         val friendly = formatSchedule(raw)
         if (friendly == raw) raw else "$friendly ($raw)"
     }
@@ -1016,7 +1016,7 @@ private fun ColumnScope.WorkflowDetailContent(
             }
         }
     }
-    val githubUrl = trustedGithubWorkflowUrl(workflow.githubUrl)
+    val githubUrl = trustedGithubWorkflowUrl(workflow.githubUrl?.value)
     ReadOnlyFooter(
         webUrl = githubUrl ?: AUTOMATIONS_WEB_URL,
         webLabel = if (githubUrl != null) {
@@ -1037,7 +1037,7 @@ private fun CiJobCard(job: CiJob, nowMs: Long, onOpenWeb: ((String) -> Unit)?) {
         "pending" -> colors.warningFill
         else -> colors.textTertiary
     }
-    val prUrl = trustedGithubPrUrl(job.prUrl)
+    val prUrl = trustedGithubPrUrl(job.prUrl?.value)
     Column(
         Modifier
             .fillMaxWidth()
@@ -1070,7 +1070,7 @@ private fun CiJobCard(job: CiJob, nowMs: Long, onOpenWeb: ((String) -> Unit)?) {
                 )
             }
         }
-        job.error?.trim()?.takeIf { it.isNotEmpty() }?.let { err ->
+        job.error?.value?.trim()?.let { err ->
             BasicText(err, style = FactoryTheme.type.caption.copy(color = colors.errorText))
         }
         if (prUrl != null && onOpenWeb != null) {

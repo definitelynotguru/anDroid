@@ -256,8 +256,8 @@ class LiveMachinesTest {
                     ),
                 )
             lines += "permission after ${ms(started)} ms: ${asked.toolUses.map { it.toolUse.name + "/" + it.confirmationType }} options ${asked.options.map { it.value }}"
-            val proceed = asked.options.first { it.value == "proceed_once" }
-            assertTrue(chat.answer(asked.requestId, PermissionAnswer(proceed.value)))
+            val proceed = asked.options.first { it.value.value == "proceed_once" }
+            assertTrue(chat.answer(asked.requestId, PermissionAnswer(proceed.value.value)))
             val ran = withTimeout(120.seconds) {
                 chat.state.first { s -> !s.working && s.items.any { it is TranscriptItem.ToolRun && it.name == "Execute" && it.status == ToolStatus.Done } }
             }

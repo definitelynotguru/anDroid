@@ -31,6 +31,7 @@ import dev.parthd.protocol.Automation
 import dev.parthd.protocol.CiJob
 import dev.parthd.protocol.CiWorkflow
 import dev.parthd.protocol.GithubAuthor
+import dev.parthd.protocol.NonBlankString
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,22 +57,22 @@ class AutomationsScreenshotTest {
             Automation(
                 id = "a1",
                 name = "Nightly gate on main",
-                description = "Runs the full test and lint gate overnight",
+                description = NonBlankString("Runs the full test and lint gate overnight"),
                 prompt = "Run the full verification gate on main and summarize any failures.",
                 triggerType = "schedule",
-                schedule = "0 2 * * *",
+                schedule = NonBlankString("0 2 * * *"),
                 status = "active",
                 privacyLevel = "private",
-                model = "claude-sonnet-4-5",
+                model = NonBlankString("claude-sonnet-4-5"),
                 reasoningEffort = "high",
-                computerName = "build-runner",
+                computerName = NonBlankString("build-runner"),
                 runCount = 42,
                 lastRunStatus = "success",
             ),
             Automation(
                 id = "a2",
                 name = "Triage new GitHub issues",
-                description = "issue opened",
+                description = NonBlankString("issue opened"),
                 triggerType = "ci",
                 status = "active",
                 privacyLevel = "private",
@@ -83,8 +84,8 @@ class AutomationsScreenshotTest {
                 filePath = ".github/workflows/droid-review.yml",
                 workflowName = "Droid Review",
                 triggerEvents = listOf("pull_request_target"),
-                githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
-                authoredBy = GithubAuthor(login = "example-author", name = "Example Author"),
+                githubUrl = NonBlankString("https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml"),
+                authoredBy = GithubAuthor(login = NonBlankString("example-author"), name = NonBlankString("Example Author")),
                 userPermission = "write",
             ),
         ),
@@ -95,7 +96,7 @@ class AutomationsScreenshotTest {
                 filePath = ".github/workflows/droid-review.yml",
                 action = "update",
                 status = "ready",
-                prUrl = "https://github.com/example-org/example-repo/pull/7",
+                prUrl = NonBlankString("https://github.com/example-org/example-repo/pull/7"),
                 updatedAt = (nowSeconds - 180) * 1000L,
             ),
         ),

@@ -65,7 +65,7 @@ class SessionsTest {
                 SessionSummary("s-beta-1", BOX, "Beta work", SessionStatus.Working, "/home/dev/beta/", 1700001000),
                 SessionSummary("s-alpha-2", BOX, "Old idea", SessionStatus.WaitingForYou, "/home/dev/alpha", 1700000100),
                 SessionSummary("s-nowhere", BOX, "Scratch", SessionStatus.Idle, null, 1700000300),
-                SessionSummary("s-blank", BOX, "Blank dir", SessionStatus.Idle, "  ", 1700000200),
+                SessionSummary("s-blank", BOX, "Blank dir", SessionStatus.Idle, null, 1700000200),
                 SessionSummary("s-new", BOX, "Just started", SessionStatus.Working, "/srv/gamma", 1700001100),
             ),
             mergeSessions(MachineId(BOX), availablePage, openedList),

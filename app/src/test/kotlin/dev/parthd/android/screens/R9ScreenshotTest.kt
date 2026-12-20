@@ -60,6 +60,7 @@ import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.SessionSettings
 import java.io.File
 import org.junit.Rule
@@ -85,9 +86,9 @@ class R9ScreenshotTest {
     )
 
     private val models = listOf(
-        ModelInfo("opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high"),
-        ModelInfo("sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
-        ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high"),
+        ModelInfo("opus-5-5", NonBlankString("Opus 5.5"), NonBlankString("Opus 5.5"), "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high"),
+        ModelInfo("sonnet-5-5", NonBlankString("Sonnet 5.5"), NonBlankString("Sonnet 5.5"), "anthropic", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
+        ModelInfo("glm-5-3-flash", NonBlankString("GLM-5.3-Flash"), NonBlankString("GLM-5.3-Flash"), "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high"),
     )
 
     private fun capture(name: String, dark: Boolean, prepare: () -> Unit = {}, content: @androidx.compose.runtime.Composable () -> Unit) {
@@ -184,17 +185,17 @@ class R9ScreenshotTest {
     private fun missionDetail(dark: Boolean) = capture("M-mission-detail", dark) {
         val mission = MissionSnapshot(
             state = MissionState.AwaitingInput,
-            title = "Pocket Ledger Demo Build",
-            workingDirectory = "/home/dev/Projects/demo/pocket-ledger",
+            title = NonBlankString("Pocket Ledger Demo Build"),
+            workingDirectory = NonBlankString("/home/dev/Projects/demo/pocket-ledger"),
             features = listOf(
-                MissionFeature("setup-database-schema", "Create local SQLite ledger tables", "completed", milestone = "core"),
-                MissionFeature("build-transaction-list", "Filterable transaction list with balances", "completed", milestone = "core"),
-                MissionFeature("add-csv-export", "Export monthly ledger to CSV", "in_progress", milestone = "export"),
-                MissionFeature("add-reconcile-view", "Compare imported bank statements", "pending", milestone = "export"),
-                MissionFeature("polish-empty-states", "Empty and error states across ledger views", "pending", milestone = "polish"),
+                MissionFeature("setup-database-schema", "Create local SQLite ledger tables", "completed", milestone = NonBlankString("core")),
+                MissionFeature("build-transaction-list", "Filterable transaction list with balances", "completed", milestone = NonBlankString("core")),
+                MissionFeature("add-csv-export", "Export monthly ledger to CSV", "in_progress", milestone = NonBlankString("export")),
+                MissionFeature("add-reconcile-view", "Compare imported bank statements", "pending", milestone = NonBlankString("export")),
+                MissionFeature("polish-empty-states", "Empty and error states across ledger views", "pending", milestone = NonBlankString("polish")),
             ),
             progressLog = listOf(
-                MissionProgressEntry.MissionRunStarted("2025-10-20T17:17:00Z", "Started core milestone"),
+                MissionProgressEntry.MissionRunStarted("2025-10-20T17:17:00Z", NonBlankString("Started core milestone")),
                 MissionProgressEntry.WorkerCompleted("2025-10-20T17:29:00Z", "w1", "setup-database-schema", successState = "success", exitCode = 0),
                 MissionProgressEntry.WorkerCompleted("2025-10-20T17:32:00Z", "w2", "build-transaction-list", successState = "success", exitCode = 0),
                 MissionProgressEntry.WorkerStarted("2025-10-20T17:34:00Z", "w3", "add-csv-export"),
@@ -205,9 +206,9 @@ class R9ScreenshotTest {
             modelId = "opus-5-5",
             reasoningEffort = "high",
             missionSettings = MissionSettings(
-                workerModel = "sonnet-5-5",
+                workerModel = NonBlankString("sonnet-5-5"),
                 workerReasoningEffort = "medium",
-                validationWorkerModel = "glm-5-3-flash",
+                validationWorkerModel = NonBlankString("glm-5-3-flash"),
                 validationWorkerReasoningEffort = "high",
             ),
         )

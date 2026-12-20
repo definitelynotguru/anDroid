@@ -11,6 +11,7 @@ import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
+import dev.parthd.protocol.NonBlankString
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CancellationException
@@ -222,14 +223,14 @@ class SessionsRepository(
                     session
                 } else {
                     when (edit) {
-                        is Edit.Rename -> session.copy(title = edit.title)
+                        is Edit.Rename -> session.copy(title = NonBlankString.of(edit.title))
                         is Edit.Archive -> session.copy(archivedAt = edit.archivedAt)
-                        is Edit.Fork -> session.copy(title = edit.title, cwd = session.cwd ?: edit.cwd)
+                        is Edit.Fork -> session.copy(title = NonBlankString.of(edit.title), cwd = session.cwd ?: NonBlankString.of(edit.cwd))
                     }
                 }
             }
             edit is Edit.Fork ->
-                listOf(AvailableSession(sessionId = edit.sessionId, updatedAt = edit.updatedAt, title = edit.title, cwd = edit.cwd)) + sessions
+                listOf(AvailableSession(sessionId = edit.sessionId, updatedAt = edit.updatedAt, title = NonBlankString.of(edit.title), cwd = NonBlankString.of(edit.cwd))) + sessions
             edit is Edit.Archive && edit.archivedAt != null ->
                 sessions + listOfNotNull(opened.firstOrNull { it.sessionId == edit.sessionId }?.archivedAt(edit.archivedAt))
             else -> sessions
@@ -238,8 +239,8 @@ class SessionsRepository(
 
     private fun List<OpenedSession>.with(edits: List<Edit>) = edits.fold(this) { sessions, edit ->
         when (edit) {
-            is Edit.Rename -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
-            is Edit.Fork -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title, cwd = it.cwd ?: edit.cwd) else it }
+            is Edit.Rename -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = NonBlankString.of(edit.title)) else it }
+            is Edit.Fork -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = NonBlankString.of(edit.title), cwd = it.cwd ?: NonBlankString.of(edit.cwd)) else it }
             is Edit.Archive -> sessions
         }
     }
