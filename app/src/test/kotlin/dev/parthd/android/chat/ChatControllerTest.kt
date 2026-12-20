@@ -2570,7 +2570,6 @@ class ChatControllerTest {
             assertTrue(dropDone.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
             assertFalse(first.isActive)
-            // Once attach unwinds after the mid-publication drop, status must settle to Connecting and never expose stale Ready.
             chat.status.await { it == ChatStatus.Connecting }
             assertFalse("dropped first stretch must never publish stale Ready", sawStaleReady.get())
             assertEquals(ChatStatus.Connecting, chat.status.value)

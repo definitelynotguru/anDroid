@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -1072,7 +1073,7 @@ class TabletopChatTest {
     @Test
     fun tabletopWorkingDurationPreservesStartTimeAcrossApprovalPause() {
         val (_, chat) = openChat(workingState = "executing_tool")
-        val nowMs = java.util.concurrent.atomic.AtomicLong(10_000L)
+        val nowMs = AtomicLong(10_000L)
 
         compose.setContent {
             val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }

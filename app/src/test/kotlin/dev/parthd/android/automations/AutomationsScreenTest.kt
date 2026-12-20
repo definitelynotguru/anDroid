@@ -3,6 +3,7 @@ package dev.parthd.android.automations
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -593,7 +594,7 @@ class AutomationsScreenTest {
         )
         var shown by mutableStateOf(true)
         compose.setContent {
-            val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            val holder = rememberSaveableStateHolder()
             FactoryTheme {
                 if (shown) {
                     holder.SaveableStateProvider("automations") {
@@ -662,9 +663,11 @@ class AutomationsScreenTest {
                 client.dispatcher.queuedCallsCount() == 0 &&
                 inFlight.get() == 0
         }
+        val afterHide = server.requestCount
         val admittedAfterHide = admitted.get()
         Thread.sleep(600)
         assertEquals(admittedAfterHide, admitted.get())
+        assertEquals(afterHide, server.requestCount)
     }
 
     private fun withLiveAutomationsRepo(
