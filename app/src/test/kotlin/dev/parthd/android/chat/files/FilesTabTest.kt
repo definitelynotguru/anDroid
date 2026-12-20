@@ -336,6 +336,27 @@ class FilesTabTest {
     }
 
     @Test
+    fun aFailedFolderSublistingIsRetriedOnTheNextExpand() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
+        val daemon = openFiles()
+        awaitText("big")
+
+        daemon.failing = setOf("daemon.list_files")
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText("more").fetchSemanticsNodes().isEmpty())
+
+        daemon.failing = emptySet()
+        compose.onNodeWithText("big").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 3)
+        awaitText("more")
+    }
+
+    @Test
     fun aTruncatedListingWithoutATotalSaysShowingTheFirstFiles() {
         listing = """{"files":["big/a.txt","top.txt"],"truncated":true}"""
         openFiles()

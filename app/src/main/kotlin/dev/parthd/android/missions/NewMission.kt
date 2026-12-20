@@ -115,7 +115,12 @@ class MissionCreator(
                 val warning = when (val outcome = connection.callOutcome(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd))) {
                     is RpcOutcome.Ok -> outcome.value.warning
                     is RpcOutcome.NotFound -> {
-                        debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", outcome.describeFailure()) })
+                        debug.record(
+                            Category.Sessions,
+                            "inspect_mission_readiness failed",
+                            data = buildJsonObject { put("message", outcome.describeFailure()) },
+                            error = outcome.causeOrNull(),
+                        )
                         if (outcome.kind == NotFoundKind.Directory) return@launchWork NewMissionState.Failed(missingFolderMessage(clean.cwd))
                         null
                     }
@@ -220,7 +225,12 @@ class MissionCreator(
         ) {
             is RpcOutcome.Ok -> outcome.value
             is RpcOutcome.NotFound -> {
-                debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", outcome.describeFailure()) })
+                debug.record(
+                    Category.Sessions,
+                    "new mission failed",
+                    data = buildJsonObject { put("message", outcome.describeFailure()) },
+                    error = outcome.causeOrNull(),
+                )
                 val reason = if (outcome.kind == NotFoundKind.Directory) missingFolderMessage(draft.cwd) else outcome.describeFailure()
                 return NewMissionState.Failed(reason)
             }

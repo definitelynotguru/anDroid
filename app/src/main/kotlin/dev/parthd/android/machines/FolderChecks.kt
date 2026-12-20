@@ -87,6 +87,7 @@ internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: De
                 Category.Sessions,
                 "validate_working_directory failed",
                 data = buildJsonObject { put("message", outcome.describeFailure()) },
+                error = outcome.causeOrNull(),
             )
             null
         }
