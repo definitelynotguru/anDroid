@@ -142,7 +142,8 @@ EligibleOrdSessions ==
          \cup (IF AllowSharedOrd /\ ftSessionId /= None /\ ftCreated THEN {ftSessionId} ELSE {})
 
 BudgetActive ==
-    ftResume /\ BugMode /= "unbounded_start_reconcile_5b478328"
+    /\ BugMode /= "unbounded_start_reconcile_5b478328"
+    /\ (ftResume \/ BugMode /= "unbounded_post_add_reconcile")
 
 AllowUnlimitedLoadErrors ==
     \/ PersistentLoadErrors = "all"
@@ -964,15 +965,16 @@ FirstTurnDeliverFinish ==
     /\ ftRpc' = NoFtRpc
     /\ IF ftRpc.reply = "ok" THEN
          /\ ftPhase' = "Delivered"
-         /\ UNCHANGED <<ftCreated, ftResume, ftError>>
+         /\ UNCHANGED <<ftCreated, ftResume, ftError, pollBudget>>
        ELSE IF ftRpc.reply = "daemon_error" THEN
          /\ ftPhase' = "Refused"
-         /\ UNCHANGED <<ftCreated, ftResume, ftError>>
+         /\ UNCHANGED <<ftCreated, ftResume, ftError, pollBudget>>
        ELSE
          /\ ftPhase' = "Unknown"
          /\ ftCreated' = TRUE
          /\ ftResume' = FALSE
          /\ ftError' = FALSE
+         /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
@@ -980,7 +982,7 @@ FirstTurnDeliverFinish ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   pollStretch, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
 
 FirstTurnRetryRefused ==

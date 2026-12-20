@@ -587,6 +587,8 @@ private fun ChatScreenBody(
             )
         }
         unknownFirstTurn?.let { pending ->
+            val unknown = pending.phase as? FirstTurnPhase.Unknown ?: return@let
+            val checkError = unknown.error
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -595,8 +597,12 @@ private fun ChatScreenBody(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 BasicText(
-                    stringResource(R.string.first_turn_checking_session),
-                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    when {
+                        checkError == null -> stringResource(R.string.first_turn_checking_session)
+                        unknown.created -> stringResource(R.string.first_turn_check_session_failed, checkError)
+                        else -> stringResource(R.string.first_turn_check_failed, checkError)
+                    },
+                    style = FactoryTheme.type.caption.copy(color = if (checkError == null) colors.textSecondary else colors.errorText),
                 )
                 SelectionContainer {
                     BasicText(
@@ -607,9 +613,16 @@ private fun ChatScreenBody(
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    if (checkError != null) {
+                        FactoryButton(
+                            stringResource(R.string.retry),
+                            { if (controller.retryUnknownFirstTurn(pending.attempt)) saveFailed = false },
+                            style = ButtonStyle.Text,
+                        )
+                    }
                     FactoryButton(
                         stringResource(R.string.first_turn_discard),
-                        { if (!controller.discardFirstTurn(pending.attempt)) saveFailed = true },
+                        { saveFailed = !controller.discardFirstTurn(pending.attempt) },
                         style = ButtonStyle.Text,
                     )
                 }

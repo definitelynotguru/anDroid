@@ -149,6 +149,7 @@ class ChatController internal constructor(
     /** All active first turns for the signed-in account, scoped to this session by [firstTurn] and [unknownFirstTurn]. */
     firstTurns: StateFlow<List<FirstTurn>> = MutableStateFlow(emptyList()),
     private val onRetryFirstTurn: (attempt: String, text: String, attachments: List<Attachment>) -> RetryStart = { _, _, _ -> RetryStart.NotReady },
+    private val onRetryUnknownFirstTurn: (attempt: String) -> Boolean = { true },
     private val onDiscardFirstTurn: (attempt: String) -> Boolean = { true },
     private val onSendReplacement: ((text: String, attachments: List<Attachment>, skipped: Skipped?, retry: RetryAttempt?) -> Boolean)? = null,
     private val loadTimeout: Duration = LOAD_TIMEOUT,
@@ -518,6 +519,8 @@ class ChatController internal constructor(
     fun retry() = retries.update { it + 1 }
 
     fun discardFirstTurn(attempt: String): Boolean = onDiscardFirstTurn(attempt)
+
+    fun retryUnknownFirstTurn(attempt: String): Boolean = onRetryUnknownFirstTurn(attempt)
 
     /**
      * Runs a built-in typed as the draft's first word. Anything else goes out as a message, since the
@@ -2005,7 +2008,7 @@ class ChatSessions(
         reconcile(turn, unknown)?.let { reconciling[turn.attempt] = it }
     }
 
-    /** Retries delivery verification for a timed-out live start against its existing session id without creating a new one. */
+    /** Retries delivery verification for a timed-out unverified first turn against its existing session id without creating a new one. */
     fun retryUnknown(attempt: String): Boolean = synchronized(open) {
         if (closed) return false
         val turn = allTurns.firstOrNull { it.attempt == attempt } ?: return false
@@ -2208,6 +2211,7 @@ class ChatSessions(
                 onForked = { id, title, cwd -> onForked(SessionKey(key.machineId, id), title, cwd) },
                 firstTurns = _turns,
                 onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(key, attempt, text, attachments) },
+                onRetryUnknownFirstTurn = ::retryUnknown,
                 onDiscardFirstTurn = ::discardTurn,
                 onSendReplacement = { text, attachments, skipped, retry -> sendReplacement(key, text, attachments, skipped, retry) },
                 loadTimeout = loadTimeout,
@@ -2458,16 +2462,22 @@ class ChatSessions(
                 is SendOutcome.Unanswered -> {
                     val stillActive = { synchronized(open) { !closed } }
                     launchWork {
-                        val check = withTimeoutOrNull(replacementLookupTimeout) {
+                        val poll = withTimeoutOrNull(replacementLookupTimeout) {
                             pollDelivery(key, outcome.retry.messageId, keepChecking = stillActive)
-                        } ?: if (stillActive()) DeliveryCheck.Unverified else null
-                        when (check) {
-                            null, DeliveryCheck.Delivered -> Unit
-                            DeliveryCheck.Unverified -> if (stillActive()) {
+                        } ?: if (stillActive()) PollOutcome.TimedOut else PollOutcome.Stopped
+                        when (poll) {
+                            PollOutcome.Stopped -> Unit
+                            PollOutcome.TimedOut -> if (stillActive()) {
                                 restoreReplacement(key, draft.copy(retry = outcome.retry))
                             }
-                            DeliveryCheck.NotFound, DeliveryCheck.SessionGone -> if (stillActive()) {
-                                restoreReplacement(key, draft)
+                            is PollOutcome.Checked -> when (poll.check) {
+                                DeliveryCheck.Delivered -> Unit
+                                DeliveryCheck.Unverified -> if (stillActive()) {
+                                    restoreReplacement(key, draft.copy(retry = outcome.retry))
+                                }
+                                DeliveryCheck.NotFound, DeliveryCheck.SessionGone -> if (stillActive()) {
+                                    restoreReplacement(key, draft)
+                                }
                             }
                         }
                     }
@@ -2494,7 +2504,11 @@ class ChatSessions(
 
     private enum class DeliveryCheck { Delivered, NotFound, Unverified, SessionGone }
 
-    private class PollResult(val check: DeliveryCheck?)
+    private sealed interface PollOutcome {
+        data class Checked(val check: DeliveryCheck) : PollOutcome
+        data object TimedOut : PollOutcome
+        data object Stopped : PollOutcome
+    }
 
     private suspend fun awaitReadyStretch(machineId: MachineId): ReadyStretch =
         connections.mapNotNull { it[machineId]?.takeIf(ReadyStretch::isActive) }.first()
@@ -2536,12 +2550,12 @@ class ChatSessions(
         messageId: String,
         connectedTimeout: Duration? = null,
         keepChecking: () -> Boolean,
-    ): DeliveryCheck? {
+    ): PollOutcome {
         var forceRefresh = false
         var remaining = connectedTimeout
-        suspend fun pollOnStretch(stretch: ReadyStretch): PollResult {
+        suspend fun pollOnStretch(stretch: ReadyStretch): PollOutcome {
             while (true) {
-                if (!keepChecking()) return PollResult(null)
+                if (!keepChecking()) return PollOutcome.Stopped
                 val credential = credentials.freshCredential(forceRefresh = forceRefresh)
                 if (credential == null) {
                     delay(reconcileRetry)
@@ -2549,12 +2563,12 @@ class ChatSessions(
                 }
                 forceRefresh = false
                 try {
-                    return PollResult(checkDelivered(stretch, key.sessionId, credential.bearer, messageId))
+                    return PollOutcome.Checked(checkDelivered(stretch, key.sessionId, credential.bearer, messageId))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: DaemonError) {
                     when (e.code) {
-                        DaemonError.ENTITY_NOT_FOUND -> return PollResult(DeliveryCheck.SessionGone)
+                        DaemonError.ENTITY_NOT_FOUND -> return PollOutcome.Checked(DeliveryCheck.SessionGone)
                         DaemonError.AUTHENTICATION_ERROR -> {
                             debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                             forceRefresh = true
@@ -2571,24 +2585,24 @@ class ChatSessions(
             }
         }
         while (true) {
-            if (!keepChecking()) return null
+            if (!keepChecking()) return PollOutcome.Stopped
             val stretch = awaitReadyStretch(key.machineId)
-            if (!keepChecking()) return null
+            if (!keepChecking()) return PollOutcome.Stopped
             val budget = remaining
-            if (budget != null && budget <= Duration.ZERO) return null
+            if (budget != null && budget <= Duration.ZERO) return PollOutcome.TimedOut
             val timer = budget?.let { stretch.startTimer() }
             val outcome = stretch.whileActive {
                 if (budget == null) {
                     pollOnStretch(stretch)
                 } else {
-                    withTimeoutOrNull(budget) { pollOnStretch(stretch) } ?: PollResult(null)
+                    withTimeoutOrNull(budget) { pollOnStretch(stretch) } ?: PollOutcome.TimedOut
                 }
             }
-            if (outcome != null) return outcome.check
+            if (outcome != null) return outcome
             if (budget != null && timer != null) {
                 val next = budget - timer.elapsed()
                 remaining = next
-                if (next <= Duration.ZERO) return null
+                if (next <= Duration.ZERO) return PollOutcome.TimedOut
             }
         }
     }
@@ -2597,7 +2611,8 @@ class ChatSessions(
      * Asks [unknown]'s session whether the daemon has [turn]'s message once its machine connects.
      * Delivered only when the exact attempt id is found in the transcript, queue, or older history pages.
      * When [unknown.resume] is true (live `initialize_session` cutoff) and the session exists without the message,
-     * opens that session and delivers once; otherwise never resends. Transient errors stay Unknown and retry later;
+     * opens that session and delivers once; otherwise never resends. Transient errors retry until the connected
+     * [loadTimeout] budget expires and then settle Unknown with [START_CHECK_TIMEOUT] for explicit user retry;
      * a missing session returns the prompt to New session with its machine and folder.
      */
     private fun reconcile(turn: FirstTurn, unknown: FirstTurnPhase.Unknown) = launchWork {
@@ -2605,42 +2620,46 @@ class ChatSessions(
         var ownsGuard = true
         try {
             val key = SessionKey(MachineId(turn.machineId), unknown.sessionId)
-            val check = pollDelivery(
-                key,
-                turn.attempt,
-                connectedTimeout = loadTimeout.takeIf { unknown.resume },
-            ) { stillUnknown(turn.attempt) }
-            if (check == null) {
-                if (unknown.resume) {
-                    synchronized(open) {
-                        if (!closed && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
-                            settleTurnLocked(turn.attempt) { unknown.copy(error = START_CHECK_TIMEOUT) }
-                            reconciling.remove(turn.attempt)
-                            ownsGuard = false
-                        }
+            when (
+                val outcome = pollDelivery(
+                    key,
+                    turn.attempt,
+                    connectedTimeout = loadTimeout,
+                ) { stillUnknown(turn.attempt) }
+            ) {
+                PollOutcome.Stopped -> Unit
+                PollOutcome.TimedOut -> synchronized(open) {
+                    if (!closed && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
+                        settleTurnLocked(turn.attempt) { unknown.copy(error = START_CHECK_TIMEOUT) }
+                        reconciling.remove(turn.attempt)
+                        ownsGuard = false
                     }
                 }
-            } else if (check == DeliveryCheck.NotFound && unknown.resume) {
-                resumed = openAndHold(turn, unknown.sessionId, stillEligible = { it.phase is FirstTurnPhase.Unknown }, releaseReconciling = true)
-                if (resumed != null) ownsGuard = false
-            } else {
-                val next: FirstTurnPhase? = when (check) {
-                    DeliveryCheck.Delivered -> null
-                    DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
-                    DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
-                    DeliveryCheck.SessionGone -> FirstTurnPhase.Failed(
-                        when {
-                            unknown.created -> SESSION_GONE
-                            unknown.resume -> START_INTERRUPTED
-                            else -> NOT_STARTED
-                        },
-                    )
-                }
-                synchronized(open) {
-                    if (!closed && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
-                        settleTurnLocked(turn.attempt) { next }
-                        if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, SessionKey(MachineId(turn.machineId), next.sessionId)) else retryAttachments.remove(turn.attempt)
-                        if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = key
+                is PollOutcome.Checked -> {
+                    val check = outcome.check
+                    if (check == DeliveryCheck.NotFound && unknown.resume) {
+                        resumed = openAndHold(turn, unknown.sessionId, stillEligible = { it.phase is FirstTurnPhase.Unknown }, releaseReconciling = true)
+                        if (resumed != null) ownsGuard = false
+                    } else {
+                        val next: FirstTurnPhase? = when (check) {
+                            DeliveryCheck.Delivered -> null
+                            DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
+                            DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
+                            DeliveryCheck.SessionGone -> FirstTurnPhase.Failed(
+                                when {
+                                    unknown.created -> SESSION_GONE
+                                    unknown.resume -> START_INTERRUPTED
+                                    else -> NOT_STARTED
+                                },
+                            )
+                        }
+                        synchronized(open) {
+                            if (!closed && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
+                                settleTurnLocked(turn.attempt) { next }
+                                if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, SessionKey(MachineId(turn.machineId), next.sessionId)) else retryAttachments.remove(turn.attempt)
+                                if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = key
+                            }
+                        }
                     }
                 }
             }
