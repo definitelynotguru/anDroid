@@ -1184,6 +1184,100 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun flagsEarlyReturnInsideCastOperandInCondition() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class CastConditionControlFlow {
+                    suspend fun ifOrCastOperandMayExit(stop: Boolean, candidate: Any?): LoadResult? = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        if ((run { if (stop) return null; candidate } as? String) != null || e is CancellationException) {
+                            throw e
+                        }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsSilentBroadCatchWhenNestedRunRethrowsCancellationInsideAndGuard() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class GuardedSilentCatch {
+                    suspend fun nestedThrowInAndCondition(): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (run { if (e is CancellationException) throw e; true } && e is CancellationException) {
+                            throw e
+                        }
+                        null
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/GuardedSilentCatch.kt:8: Error: Silent broad catch of Exception collapses failures into a sentinel value and hides transient vs permanent errors. Use callOutcome / runRpcOutcome with an exhaustive when on RpcOutcome, catch a specific exception type, or propagate a typed failure state. [SilentBroadCatch]
+                } catch (e: Exception) {
+                  ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun allowsBooleanLiteralShortCircuitBeforeEarlyReturnInCondition() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                class LiteralConditionShortCircuit {
+                    suspend fun falseAndRightMayExitBeforeThrow(stop: Boolean): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (false && run { if (stop) return null; true }) Unit
+                        throw e
+                    }
+
+                    suspend fun trueOrRightMayExitBeforeThrow(stop: Boolean): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (true || run { if (stop) return null; false }) Unit
+                        throw e
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
     fun ignoresSilentBroadCatchOutsideAppPackage() {
         check(
             kotlin(
