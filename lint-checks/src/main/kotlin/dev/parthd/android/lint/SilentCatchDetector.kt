@@ -20,6 +20,9 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.KtWhenCondition
+import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
+import org.jetbrains.uast.UArrayAccessExpression
 import org.jetbrains.uast.UBinaryExpression
 import org.jetbrains.uast.UBinaryExpressionWithType
 import org.jetbrains.uast.UBlockExpression
@@ -34,11 +37,12 @@ import org.jetbrains.uast.UIfExpression
 import org.jetbrains.uast.ULambdaExpression
 import org.jetbrains.uast.ULiteralExpression
 import org.jetbrains.uast.ULocalVariable
-import org.jetbrains.uast.ULoopExpression
 import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
 import org.jetbrains.uast.UParameter
 import org.jetbrains.uast.UParenthesizedExpression
+import org.jetbrains.uast.UPolyadicExpression
+import org.jetbrains.uast.UPostfixExpression
 import org.jetbrains.uast.UPrefixExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReturnExpression
@@ -261,9 +265,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                         localReturnScopes = localReturnScopes,
                     )
                 }
-                val matchedScope = unwrapped.jumpTarget?.let { target ->
-                    localReturnScopes.lastOrNull { isInsideElement(target, it) }
-                }
+                val matchedScope = matchLocalReturnScope(unwrapped.jumpTarget, localReturnScopes)
                 when {
                     ret == PathOutcome.AlwaysThrows -> PathOutcome.AlwaysThrows
                     ret == PathOutcome.MayExit -> PathOutcome.MayExit
@@ -481,7 +483,7 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                                     PathOutcome.FallsThrough -> PathOutcome.FallsThrough
                                 }
                             }
-                            lambdas.any(::hasNonLocalReturn) -> PathOutcome.MayExit
+                            lambdas.isNotEmpty() -> joinOutcome(lambdas.map { classifyEscapingReturns(it, localReturnScopes) })
                             else -> PathOutcome.FallsThrough
                         }
                     }
@@ -492,13 +494,6 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 sequenceOutcome(initializers, catchParam, assumeCancellation, localReturnScopes)
             }
             is UBinaryExpression -> when {
-                unwrapped.operator is UastBinaryOperator.AssignOperator ->
-                    evalCancellationOutcome(
-                        unwrapped.rightOperand,
-                        catchParam,
-                        assumeCancellation = assumeCancellation,
-                        localReturnScopes = localReturnScopes,
-                    )
                 unwrapped.operator.text == "?:" ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_AND ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_OR -> {
@@ -527,6 +522,12 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     localReturnScopes,
                 )
             }
+            is UPolyadicExpression -> sequenceOutcome(
+                unwrapped.operands,
+                catchParam,
+                assumeCancellation,
+                localReturnScopes,
+            )
             is UBinaryExpressionWithType ->
                 evalCancellationOutcome(
                     unwrapped.operand,
@@ -583,14 +584,25 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     if (catchOuts.isEmpty()) tryOut else joinOutcome(listOf(tryOut) + catchOuts)
                 }
             }
+            is UArrayAccessExpression -> sequenceOutcome(
+                listOf(unwrapped.receiver) + unwrapped.indices,
+                catchParam,
+                assumeCancellation,
+                localReturnScopes,
+            )
             is UPrefixExpression -> evalCancellationOutcome(
                 unwrapped.operand,
                 catchParam,
                 assumeCancellation = assumeCancellation,
                 localReturnScopes = localReturnScopes,
             )
-            is ULoopExpression -> if (hasNonLocalReturn(unwrapped)) PathOutcome.MayExit else PathOutcome.FallsThrough
-            else -> PathOutcome.FallsThrough
+            is UPostfixExpression -> evalCancellationOutcome(
+                unwrapped.operand,
+                catchParam,
+                assumeCancellation = assumeCancellation,
+                localReturnScopes = localReturnScopes,
+            )
+            else -> classifyEscapingReturns(unwrapped, localReturnScopes)
         }
 
     private inline fun thenOutcome(first: PathOutcome, second: () -> PathOutcome): PathOutcome = when (first) {
@@ -636,19 +648,36 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         return PathOutcome.FallsThrough
     }
 
-    private fun hasNonLocalReturn(scope: UElement): Boolean {
-        var found = false
+    private fun matchLocalReturnScope(target: UElement?, localReturnScopes: List<UElement>): UElement? =
+        target?.let { resolved -> localReturnScopes.lastOrNull { isInsideElement(resolved, it) } }
+
+    private fun classifyEscapingReturns(scope: UElement, localReturnScopes: List<UElement>): PathOutcome {
+        var nonLocal = false
+        val localTargets = LinkedHashSet<UElement>()
         scope.accept(object : AbstractUastVisitor() {
+            override fun visitElement(node: UElement): Boolean = nonLocal
+
             override fun visitReturnExpression(node: UReturnExpression): Boolean {
+                if (nonLocal) return true
                 val target = node.jumpTarget
-                if (target == null || !isInsideElement(target, scope)) {
-                    found = true
+                if (target != null && isInsideElement(target, scope)) {
+                    return false
+                }
+                val matchedScope = matchLocalReturnScope(target, localReturnScopes)
+                if (matchedScope != null) {
+                    localTargets += matchedScope
+                } else {
+                    nonLocal = true
                     return true
                 }
                 return false
             }
         })
-        return found
+        return when {
+            nonLocal -> PathOutcome.MayExit
+            localTargets.isNotEmpty() -> PathOutcome.MayLocalReturn(localTargets)
+            else -> PathOutcome.FallsThrough
+        }
     }
 
     private fun isInsideElement(element: UElement, container: UElement): Boolean {
@@ -658,6 +687,19 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
             cur = cur.uastParent
         }
         return false
+    }
+
+    private fun isWhenIsPattern(raw: UExpression, unwrapped: UExpression): Boolean {
+        fun psiIsPattern(psi: PsiElement?): Boolean {
+            var cur: PsiElement? = psi
+            while (cur != null) {
+                if (cur is KtWhenConditionIsPattern) return true
+                if (cur is KtWhenCondition) return false
+                cur = cur.parent
+            }
+            return false
+        }
+        return psiIsPattern(raw.sourcePsi) || psiIsPattern(unwrapped.sourcePsi)
     }
 
     private fun evalCaseValue(
@@ -686,22 +728,24 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 localReturnScopes = localReturnScopes,
             )
         }
-        if (unwrapped is UTypeReferenceExpression) {
-            if (!subjectMatchesCatch) return ConditionResult.Value(null)
-            return ConditionResult.Value(evalTypeCheck(unwrapped, negated = false, assumeCancellation = assumeCancellation))
-        }
-        if (unwrapped is UBinaryExpressionWithType && subjectMatchesCatch) {
-            val negated = instanceCheckNegated(unwrapped)
-            if (negated != null) {
-                val opOut = evalCancellationOutcome(
-                    unwrapped.operand,
-                    catchParam,
-                    assumeCancellation = assumeCancellation,
-                    localReturnScopes = localReturnScopes,
-                )
-                if (opOut != PathOutcome.FallsThrough) return ConditionResult.Terminates(opOut)
-                val typeRef = unwrapped.typeReference ?: return ConditionResult.Value(null)
-                return ConditionResult.Value(evalTypeCheck(typeRef, negated = negated, assumeCancellation = assumeCancellation))
+        if (isWhenIsPattern(expr, unwrapped)) {
+            if (unwrapped is UTypeReferenceExpression) {
+                if (!subjectMatchesCatch) return ConditionResult.Value(null)
+                return ConditionResult.Value(evalTypeCheck(unwrapped, negated = false, assumeCancellation = assumeCancellation))
+            }
+            if (unwrapped is UBinaryExpressionWithType && subjectMatchesCatch) {
+                val negated = instanceCheckNegated(unwrapped)
+                if (negated != null) {
+                    val opOut = evalCancellationOutcome(
+                        unwrapped.operand,
+                        catchParam,
+                        assumeCancellation = assumeCancellation,
+                        localReturnScopes = localReturnScopes,
+                    )
+                    if (opOut != PathOutcome.FallsThrough) return ConditionResult.Terminates(opOut)
+                    val typeRef = unwrapped.typeReference ?: return ConditionResult.Value(null)
+                    return ConditionResult.Value(evalTypeCheck(typeRef, negated = negated, assumeCancellation = assumeCancellation))
+                }
             }
         }
         return outcomeToCondition(unwrapped, catchParam, assumeCancellation, localReturnScopes)
