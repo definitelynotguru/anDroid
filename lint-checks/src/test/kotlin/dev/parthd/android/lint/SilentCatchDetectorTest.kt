@@ -1,5 +1,6 @@
 package dev.parthd.android.lint
 
+import com.android.tools.lint.checks.infrastructure.LintDetectorTest.java
 import com.android.tools.lint.checks.infrastructure.LintDetectorTest.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFile
 import com.android.tools.lint.checks.infrastructure.TestFiles.bytes
@@ -1664,6 +1665,196 @@ class SilentCatchDetectorTest {
                     } catch (e: Exception) {
                       ^
             4 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun delegatesLabeledExpressionsInCatchAndConditions() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class LabeledCatchFlow {
+                    suspend fun labeledRunWithDeadNonLocalReturn(): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            tag@ run {
+                                if (e !is CancellationException) return "ignored"
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun labeledRunWithReachableNonLocalReturn(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            tag@ run {
+                                if (stop) return "ignored"
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun labeledConditionRethrowingCancellation(): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            if (tag@ (e is CancellationException)) throw e
+                            return "ignored"
+                        }
+                    }
+
+                    suspend fun labeledUnknownConditionRethrowingConditionally(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            if (tag@ stop) throw e
+                            return "ignored"
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LabeledCatchFlow.kt:20: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/LabeledCatchFlow.kt:40: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun shortCircuitsPolyadicLogicalExpressionsInJava() {
+        check(
+            java(
+                """
+                package kotlin.coroutines;
+
+                public interface Continuation<T> {}
+                """,
+            ).indented(),
+            java(
+                """
+                package dev.parthd.android.chat;
+
+                import kotlin.coroutines.Continuation;
+
+                public class JavaPolyadicCatchFlow {
+                    private static Object classifyDaemonFailure(Throwable t) {
+                        return t;
+                    }
+
+                    public Object twoOperandAndInLocalInit(boolean a, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            boolean checked = a && classifyDaemonFailure(e) != null;
+                            return checked ? "checked" : "ignored";
+                        }
+                    }
+
+                    public Object threeOperandAndInLocalInit(boolean a, boolean b, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            boolean checked = a && b && classifyDaemonFailure(e) != null;
+                            return checked ? "checked" : "ignored";
+                        }
+                    }
+
+                    public Object threeOperandOrInLocalInit(boolean a, boolean b, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            boolean checked = a || b || classifyDaemonFailure(e) != null;
+                            return checked ? "checked" : "ignored";
+                        }
+                    }
+
+                    public Object threeOperandAndWithFirstOperandThrowing(boolean a, boolean b, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            boolean checked = classifyDaemonFailure(e) != null && a && b;
+                            return checked ? "checked" : "ignored";
+                        }
+                    }
+
+                    public Object threeOperandAndInIfCondition(boolean a, boolean b, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            if (a && b && classifyDaemonFailure(e) != null) {
+                                return "checked";
+                            }
+                            return "ignored";
+                        }
+                    }
+
+                    public Object threeOperandOrInIfCondition(boolean a, boolean b, Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            if (a || b || classifyDaemonFailure(e) != null) {
+                                return "checked";
+                            }
+                            return "ignored";
+                        }
+                    }
+
+                    public Object threeOperandAndInIfConditionWithTruePrefix(Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            if (true && true && classifyDaemonFailure(e) != null) {
+                                return "checked";
+                            }
+                            return "ignored";
+                        }
+                    }
+
+                    public Object threeOperandOrInIfConditionWithFalsePrefix(Continuation<?> cont) {
+                        try {
+                            return "ok";
+                        } catch (Exception e) {
+                            if (false || false || classifyDaemonFailure(e) != null) {
+                                return "checked";
+                            }
+                            return "ignored";
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/JavaPolyadicCatchFlow.java:13: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (Exception e) {
+                      ^
+            src/dev/parthd/android/chat/JavaPolyadicCatchFlow.java:22: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (Exception e) {
+                      ^
+            src/dev/parthd/android/chat/JavaPolyadicCatchFlow.java:31: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (Exception e) {
+                      ^
+            src/dev/parthd/android/chat/JavaPolyadicCatchFlow.java:49: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (Exception e) {
+                      ^
+            src/dev/parthd/android/chat/JavaPolyadicCatchFlow.java:60: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (Exception e) {
+                      ^
+            5 errors, 0 warnings
             """.trimIndent(),
         )
     }
