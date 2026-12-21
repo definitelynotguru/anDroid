@@ -337,6 +337,7 @@ class DaemonConnection(
                     throw ConnectionLostException("connection changed before sending")
                 }
                 pending[id] = deferred
+                onPendingRegisterForTest?.invoke()
                 if (!send(text)) {
                     if (preSendNotConnected) throw NotConnectedException(currentState, "socket is not open")
                     throw ConnectionLostException("socket is not open")
@@ -357,6 +358,8 @@ class DaemonConnection(
     }
 
     internal var beforeCompleteResponseForTest: (() -> Unit)? = null
+    internal var onPendingRegisterForTest: (() -> Unit)? = null
+    internal var onPendingClearForTest: (() -> Unit)? = null
     internal var webSocketFactoryForTest: ((WebSocket.Factory) -> WebSocket.Factory)? = null
     internal val pendingCount: Int
         get() = synchronized(lock) { pending.size }
@@ -450,6 +453,7 @@ class DaemonConnection(
                         when (effect) {
                             is ConnectionEffect.FailPending -> {
                                 failedCalls = pending.values.toList()
+                                onPendingClearForTest?.invoke()
                                 pending.clear()
                                 failReason = effect.reason
                             }

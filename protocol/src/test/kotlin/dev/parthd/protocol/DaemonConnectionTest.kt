@@ -1488,29 +1488,18 @@ class DaemonConnectionTest {
     @Test
     fun pendingRegistrationAndDisconnectCleanupCannotInterleave() = runBlocking {
         val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
         val registering = CountDownLatch(1)
         val release = CountDownLatch(1)
         val clearing = CountDownLatch(1)
-        val connection = connect(Endpoint.Direct(""), socket, webSocketFactory = { delegate ->
-            WebSocket.Factory { request, listener ->
-                val wrapped = delegate.newWebSocket(request, listener)
-                object : WebSocket by wrapped {
-                    override fun send(text: String): Boolean {
-                        if (DaemonMethods.GetDefaultSettings.name in text) {
-                            registering.countDown()
-                            assertTrue(release.await(10, TimeUnit.SECONDS))
-                        }
-                        return wrapped.send(text)
-                    }
-
-                    override fun close(code: Int, reason: String?): Boolean {
-                        clearing.countDown()
-                        return wrapped.close(code, reason)
-                    }
-                }
-            }
-        })
-        authenticate(connection, socket)
+        connection.onPendingRegisterForTest = {
+            registering.countDown()
+            assertTrue(release.await(10, TimeUnit.SECONDS))
+        }
+        connection.onPendingClearForTest = {
+            clearing.countDown()
+        }
         val call = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
         var closing: kotlinx.coroutines.Deferred<Unit>? = null
         try {

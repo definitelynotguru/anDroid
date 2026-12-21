@@ -1076,7 +1076,7 @@ class SessionsRepositoryTest {
         try {
             connections.value = mapOf(MachineId("box") to connect(daemon))
             assertTrue(openedStarted.await(5, TimeUnit.SECONDS))
-            assertEquals(SessionsState.Loading, repository.state.value)
+            withTimeout(5_000) { repository.state.first { it == SessionsState.Loading } }
 
             repository.markForked(SessionKey(MachineId("box"), "s-fork"), "[Fork] Cold open", "/work/alpha")
             val seeded = repository.awaitLoaded { ids(it) == listOf("s-fork") }
