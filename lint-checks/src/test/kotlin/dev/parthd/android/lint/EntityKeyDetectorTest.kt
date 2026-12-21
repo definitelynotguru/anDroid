@@ -1505,6 +1505,11 @@ class EntityKeyDetectorTest {
                 private fun PrivateMachineIdBody(target: MachineId) {
                     var picked by rememberSaveable { mutableStateOf("") }
                 }
+
+                @Composable
+                fun NullableTypedMachineId(target: MachineId?) {
+                    var picked by rememberSaveable { mutableStateOf("") }
+                }
                 """,
             ).indented(),
         ).expect(

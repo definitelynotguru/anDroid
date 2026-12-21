@@ -182,7 +182,8 @@ internal data class SpillKey(
 
         fun parse(fileName: String): SpillKey? {
             val match = FILE_NAME.matchEntire(fileName) ?: return null
-            val taskId = match.groupValues[1].toIntOrNull() ?: return null
+            val rawTask = match.groupValues[1]
+            val taskId = rawTask.toIntOrNull()?.takeIf { it >= 0 && it.toString() == rawTask } ?: return null
             return SpillKey(taskId, match.groupValues[2], match.groupValues[3], match.groupValues[4])
         }
 

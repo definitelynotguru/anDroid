@@ -1973,7 +1973,10 @@ class PanelHostTest {
         cleanups += { baseDir.deleteRecursively() }
 
         val absTarget = File(baseDir, "abs.json")
-        val hostile = listOf("../evil.json", "a/b.json", "", absTarget.absolutePath)
+        val valid = SpillKey.create(1, SessionKey(MachineId("m1"), "sess-valid"))
+        assertEquals(valid, SpillKey.parse(valid.fileName))
+        val nonCanonical = "t01-${valid.machineHash}-${valid.sessionHash}-${valid.snapshot}.json"
+        val hostile = listOf("../evil.json", "a/b.json", "", absTarget.absolutePath, nonCanonical)
 
         for (name in hostile) {
             assertNull("SpillKey.parse must reject $name", SpillKey.parse(name))

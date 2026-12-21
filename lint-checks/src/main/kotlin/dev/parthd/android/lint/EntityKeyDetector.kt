@@ -910,7 +910,10 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun isNullableParam(param: UParameter): Boolean {
         val ktParam = param.sourcePsi as? KtParameter
-        if (ktParam != null) return ktParam.typeReference?.typeElement is KtNullableType
+        if (ktParam != null) {
+            return ktParam.typeReference?.typeElement is KtNullableType ||
+                analyze(ktParam) { ktParam.returnType.isMarkedNullable }
+        }
         return param.uAnnotations.any { it.qualifiedName?.endsWith(".Nullable") == true }
     }
 
