@@ -952,6 +952,201 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun flagsCustomRunMethodAndAllowsStdlibScopeRethrows() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class Query {
+                    fun run(block: () -> Unit) {}
+                }
+
+                class ScopeResolution {
+                    suspend fun customQueryRun(query: Query): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        query.run { throw e }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+
+                    suspend fun stdlibQualifiedRun(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        kotlin.run { throw e }
+                    }
+
+                    suspend fun stdlibLetRethrow(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        e.let { throw it }
+                    }
+
+                    suspend fun stdlibAlsoRethrow(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        e.also { if (e is CancellationException) throw e }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+
+                    suspend fun stdlibWithRethrow(): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        with(e) { if (e is CancellationException) throw e }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LoadResult.kt:17: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsSafeCallArgumentThrowAndEarlyReturn() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class Logger {
+                    fun record(msg: Any) {}
+                }
+
+                class SafeCallArgs {
+                    suspend fun safeCallThrowArg(logger: Logger?): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        logger?.record(throw e)
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+
+                    suspend fun safeCallReturnArgBeforeThrow(logger: Logger?): LoadResult? = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        logger?.record(return null)
+                        throw e
+                    }
+
+                    suspend fun nonSafeCallThrowArg(logger: Logger): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        logger.record(throw e)
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LoadResult.kt:15: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/LoadResult.kt:22: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsEarlyReturnInsideIfAndWhenConditions() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class ConditionControlFlow {
+                    suspend fun ifOrLeftMayExit(stop: Boolean): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        if (run { if (stop) return LoadResult.Failed("stop"); false } || e is CancellationException) {
+                            throw e
+                        }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+
+                    suspend fun ifAndRightMayExit(stop: Boolean): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        if (e is CancellationException && run { if (stop) return LoadResult.Failed("stop"); true }) {
+                            throw e
+                        }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+
+                    suspend fun ifConditionMayExitBothBranchesThrow(stop: Boolean): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        if (run { if (stop) return LoadResult.Failed("stop"); true }) throw e else throw e
+                    }
+
+                    suspend fun whenConditionMayExit(stop: Boolean): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        when {
+                            run { if (stop) return LoadResult.Failed("stop"); false } || e is CancellationException -> throw e
+                            else -> throw e
+                        }
+                    }
+
+                    suspend fun ifOrShortCircuitsBeforeRightMayExit(stop: Boolean): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        if (e is CancellationException || run { if (stop) return LoadResult.Failed("stop"); false }) {
+                            throw e
+                        }
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/LoadResult.kt:13: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/LoadResult.kt:22: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/LoadResult.kt:31: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/LoadResult.kt:37: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            4 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun ignoresSilentBroadCatchOutsideAppPackage() {
         check(
             kotlin(
