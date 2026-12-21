@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
+import dev.parthd.android.MachineIdSaver
 import dev.parthd.android.R
 import dev.parthd.android.chat.PickRow
 import dev.parthd.android.chat.rememberMachineFolder
@@ -48,12 +50,12 @@ fun NewMissionSheet(
     onProceed: () -> Unit,
     onBackToForm: () -> Unit,
     onDismiss: () -> Unit,
-    initialMachineId: String? = null,
+    initialMachineId: MachineId? = null,
     initialFolder: String? = null,
     onCheckFolders: (MachineUi) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf(initialMachineId) }
+    var picked by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf(initialMachineId) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
     val suggestions = machine?.let(folders).orEmpty().let(::missionFolders)
     val name = rememberTextFieldState()

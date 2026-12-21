@@ -33,7 +33,7 @@ class MissionCreatorTest {
     private val daemons = DaemonHarness(ApprovalsBroker())
     private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" })
-    private val draft = MissionDraft("box", " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
+    private val draft = MissionDraft(MachineId("box"), " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
 
     @After
     fun tearDown() {
@@ -64,7 +64,7 @@ class MissionCreatorTest {
         assertEquals("/work/shop", daemon.params("daemon.inspect_mission_readiness").getValue("cwd").jsonPrimitive.content)
 
         creator.proceed()
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
         assertEquals(
             listOf("daemon.inspect_mission_readiness", "daemon.acknowledge_mission_readiness_warning", "daemon.initialize_session", "daemon.add_user_message"),
             daemon.methods(),
@@ -229,7 +229,7 @@ class MissionCreatorTest {
 
         daemon.failing = emptySet()
         creator.start(draft)
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
         assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
         val goals = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("sessionId").jsonPrimitive.content }
         assertEquals(listOf("mission-1", "mission-1"), goals)
@@ -331,7 +331,7 @@ class MissionCreatorTest {
         connections.value = mapOf(MachineId("box") to box)
         daemon.failing = emptySet()
         creator.start(draft)
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
         assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
     }
 
@@ -346,7 +346,7 @@ class MissionCreatorTest {
         creator.state.await { it is NewMissionState.Failed }
         daemon.failing = emptySet()
         creator.start(draft.copy(cwd = "/work/other"))
-        assertEquals(NewMissionState.Created("box", "mission-2"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-2"), creator.state.await { it is NewMissionState.Created })
         assertEquals(2, daemon.methods().count { it == "daemon.initialize_session" })
     }
 
@@ -361,7 +361,7 @@ class MissionCreatorTest {
         assertEquals(NewMissionState.Starting, creator.state.value)
         creator.start(draft)
         release.countDown()
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
         delay(200)
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), daemon.methods())
     }
@@ -375,7 +375,7 @@ class MissionCreatorTest {
         signedOut.start(draft)
         assertEquals(NewMissionState.Failed("You are signed out."), signedOut.state.await { it is NewMissionState.Failed })
 
-        creator.start(draft.copy(machineId = "elsewhere"))
+        creator.start(draft.copy(machineId = MachineId("elsewhere")))
         assertEquals(NewMissionState.Failed("The machine is not connected."), creator.state.await { it is NewMissionState.Failed })
 
         assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
@@ -392,7 +392,7 @@ class MissionCreatorTest {
         creator.state.await { it is NewMissionState.Failed }
         daemon.failing = emptySet()
         creator.start(draft.copy(goal = " Rebuild the checkout page. "))
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
         assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
         val goal = daemon.calls.last { it.first == "daemon.add_user_message" }.second
         assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
@@ -438,6 +438,6 @@ class MissionCreatorTest {
         assertEquals(NewMissionState.Starting, creator.state.value)
 
         release.countDown()
-        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(NewMissionState.Created(MachineId("box"), "mission-1"), creator.state.await { it is NewMissionState.Created })
     }
 }

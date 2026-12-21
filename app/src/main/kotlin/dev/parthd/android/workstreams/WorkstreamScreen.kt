@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.MachineId
 import dev.parthd.android.OpenSession
 import dev.parthd.android.R
 import dev.parthd.android.chat.UnreachableComputerCard
@@ -84,10 +85,10 @@ internal fun WorkstreamScreen(
     id: String,
     fallbackTitle: String,
     reachOf: (SessionRef) -> Reach,
-    chatMachine: String?,
+    chatMachine: MachineId?,
     onBack: () -> Unit,
     onOpen: (OpenSession) -> Unit,
-    orchestratorChat: @Composable (machineId: String) -> Unit,
+    orchestratorChat: @Composable (machineId: MachineId) -> Unit,
     clock: () -> Long = System::currentTimeMillis,
     onRetry: (() -> Unit)? = null,
 ) {
@@ -124,7 +125,7 @@ internal fun WorkstreamScreen(
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 if (selected.id == workstream.id) {
                                     OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen) { machineId ->
-                                        chats.SaveableStateProvider(machineId) { orchestratorChat(machineId) }
+                                        chats.SaveableStateProvider(machineId.value) { orchestratorChat(machineId) }
                                     }
                                 } else {
                                     Cards(listOf(selected), workstream, reachOf, now, onOpen)
@@ -225,10 +226,10 @@ private fun Tab(id: String, selected: String, onSelect: (String) -> Unit, conten
 private fun OrchestratorPane(
     workstream: Workstream,
     reachOf: (SessionRef) -> Reach,
-    chatMachine: String?,
+    chatMachine: MachineId?,
     nowMs: Long,
     onOpen: (OpenSession) -> Unit,
-    orchestratorChat: @Composable (machineId: String) -> Unit,
+    orchestratorChat: @Composable (machineId: MachineId) -> Unit,
 ) {
     val reach = reachOf(workstream.orchestrator)
     if (reach is Reach.Ready && reach.machineId == chatMachine) return orchestratorChat(reach.machineId)

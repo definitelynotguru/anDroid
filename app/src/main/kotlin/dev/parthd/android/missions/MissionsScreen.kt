@@ -217,7 +217,7 @@ private fun NewMissionButton(enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-private fun rowKey(row: MissionRow) = "${row.machineId} ${row.sessionId}"
+private fun rowKey(row: MissionRow) = "${row.machineId.value} ${row.sessionId}"
 
 @Composable
 private fun Empty(title: String?, body: String?) {

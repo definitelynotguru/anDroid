@@ -53,7 +53,7 @@ class SettingsPagesScreenshotTest {
 
     private val account = Account("ada@example.com")
     private fun machine(id: String, name: String, status: MachineStatus) =
-        MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), status)
+        MachineUi(Machine(MachineId(id), name, Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), status)
 
     private val machines = listOf(machine("box", "Workstation", MachineStatus.Online), machine("laptop", "Laptop", MachineStatus.Offline))
     private val models = listOf(

@@ -217,7 +217,7 @@ class ComposerPolishTest {
     private val failure = "/gone is not on this machine. Choose another folder."
 
     private fun machine(id: String, name: String) =
-        MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        MachineUi(Machine(MachineId(id), name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private var screenShown by mutableStateOf(true)
     private var startTurn by mutableStateOf<FirstTurn?>(null)

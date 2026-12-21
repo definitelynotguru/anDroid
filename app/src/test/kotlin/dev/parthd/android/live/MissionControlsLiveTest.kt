@@ -543,7 +543,7 @@ class MissionControlsLiveTest {
         val debug = RecordingDebugLog()
         val chat = live.chat(id)
         val controls = MissionControls(LIVE_MACHINE_ID, id, live.connections, scope, debug)
-        val listed = MissionRow(id, LIVE_MACHINE, "Live", "Live mission gone", MissionState.Paused, live.folder.name, 1, 2, 0, 0, elapsedMs = null)
+        val listed = MissionRow(id, LIVE_MACHINE_ID, "Live", "Live mission gone", MissionState.Paused, live.folder.name, 1, 2, 0, 0, elapsedMs = null)
         show { MissionScreen(chat, listed, "Live mission gone", { null }, {}, {}, controls) }
         compose.waitUntil(LOAD_MS) { chat.status.value is ChatStatus.Failed }
         println("LIVE lane 11 status=${chat.status.value}")

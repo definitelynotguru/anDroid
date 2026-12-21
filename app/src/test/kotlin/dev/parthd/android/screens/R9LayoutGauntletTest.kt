@@ -80,8 +80,8 @@ class R9LayoutGauntletTest {
     @get:Rule val compose = createComposeRule()
 
     private val machines = listOf(
-        MachineUi(Machine("workstation", "workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
-        MachineUi(Machine("macbook", "macbook", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+        MachineUi(Machine(MachineId("workstation"), "workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+        MachineUi(Machine(MachineId("macbook"), "macbook", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
     )
 
     private val models = listOf(
@@ -94,12 +94,12 @@ class R9LayoutGauntletTest {
     fun searchScreenJPassesGauntlet() {
         val now = 1_760_980_000L
         val sessions = listOf(
-            SessionSummary("s1", "workstation", "Fix OAuth token refresh on Android", SessionStatus.Working, "/home/dev/Projects/demo/pocket-ledger", now - 240),
-            SessionSummary("s2", "macbook", "Token budget compaction in chat", SessionStatus.Idle, "/home/dev/Projects/anDroid", now - 7_200),
+            SessionSummary("s1", MachineId("workstation"), "Fix OAuth token refresh on Android", SessionStatus.Working, "/home/dev/Projects/demo/pocket-ledger", now - 240),
+            SessionSummary("s2", MachineId("macbook"), "Token budget compaction in chat", SessionStatus.Idle, "/home/dev/Projects/anDroid", now - 7_200),
         )
         val matches = listOf(
-            SearchMatch("workstation", "s1", "Fix OAuth token refresh on Android", (now - 240) * 1000, snippetOf("The <mark>token</mark> refresh race occurs after wake"), matchCount = 3),
-            SearchMatch("macbook", "s2", "Token budget compaction in chat", (now - 7_200) * 1000, snippetOf("Compact when <mark>token</mark> usage crosses 85%"), matchCount = 2),
+            SearchMatch(MachineId("workstation"), "s1", "Fix OAuth token refresh on Android", (now - 240) * 1000, snippetOf("The <mark>token</mark> refresh race occurs after wake"), matchCount = 3),
+            SearchMatch(MachineId("macbook"), "s2", "Token budget compaction in chat", (now - 7_200) * 1000, snippetOf("Compact when <mark>token</mark> usage crosses 85%"), matchCount = 2),
         )
         compose.runLayoutGauntlet(content = {
             AllSessionsScreen(
@@ -138,7 +138,7 @@ class R9LayoutGauntletTest {
                     visible = true,
                     machines = machines,
                     projects = listOf("anDroid", "pocket-ledger"),
-                    machineFilter = "workstation",
+                    machineFilter = MachineId("workstation"),
                     projectFilter = null,
                     statusFilter = null,
                     activityFilter = emptySet(),
@@ -170,9 +170,9 @@ class R9LayoutGauntletTest {
     fun missionControlScreenLPassesGauntlet() {
         val now = 1_760_980_000L
         val rows = listOf(
-            MissionRow("m1", "workstation", "workstation", "Pocket Ledger Demo Build", MissionState.AwaitingInput, "pocket-ledger", 2, 5, now - 7_200, now - 300, 1_140_000L, workingDirectory = "/home/dev/Projects/demo/pocket-ledger"),
-            MissionRow("m2", "workstation", "workstation", "Auth Token Migration", MissionState.Running, "anDroid", 4, 6, now - 40_000, now - 1_200, 3_600_000L, workingDirectory = "/home/dev/Projects/anDroid"),
-            MissionRow("m3", "macbook", "macbook", "Billing Export Pipeline", MissionState.Completed, "billing", 6, 6, now - 120_000, now - 86_400, 4_200_000L, workingDirectory = "/Users/dev/work/billing"),
+            MissionRow("m1", MachineId("workstation"), "workstation", "Pocket Ledger Demo Build", MissionState.AwaitingInput, "pocket-ledger", 2, 5, now - 7_200, now - 300, 1_140_000L, workingDirectory = "/home/dev/Projects/demo/pocket-ledger"),
+            MissionRow("m2", MachineId("workstation"), "workstation", "Auth Token Migration", MissionState.Running, "anDroid", 4, 6, now - 40_000, now - 1_200, 3_600_000L, workingDirectory = "/home/dev/Projects/anDroid"),
+            MissionRow("m3", MachineId("macbook"), "macbook", "Billing Export Pipeline", MissionState.Completed, "billing", 6, 6, now - 120_000, now - 86_400, 4_200_000L, workingDirectory = "/Users/dev/work/billing"),
         )
         compose.runLayoutGauntlet(content = {
             MissionsScreen(
@@ -232,7 +232,7 @@ class R9LayoutGauntletTest {
                 orchestratorId = "o1",
                 title = "Pocket Ledger Demo Build",
                 mission = mission,
-                listed = MissionRow("o1", "workstation", "workstation", "Pocket Ledger Demo Build", MissionState.AwaitingInput, "pocket-ledger", 2, 4, 0, 0, 1_140_000L, workingDirectory = "/home/dev/Projects/demo/pocket-ledger"),
+                listed = MissionRow("o1", MachineId("workstation"), "workstation", "Pocket Ledger Demo Build", MissionState.AwaitingInput, "pocket-ledger", 2, 4, 0, 0, 1_140_000L, workingDirectory = "/home/dev/Projects/demo/pocket-ledger"),
                 status = ChatStatus.Ready,
                 nowMs = 1_760_980_000_000L,
                 tab = MissionTab.Mission,

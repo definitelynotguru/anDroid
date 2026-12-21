@@ -104,7 +104,7 @@ class MissionsRepository(
             combine(connections, lists, names) { ready, known, names ->
                 val answered = ready.keys.filter { known[it]?.missions != null }
                 val rows = answered
-                    .flatMap { id -> known.getValue(id).let { missionRows(id.value, names[id] ?: id.value, it.missions.orEmpty(), it.missionsAtMs) } }
+                    .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id.value, it.missions.orEmpty(), it.missionsAtMs) } }
                     .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
                 when {
                     ready.isEmpty() -> MissionsState.NoMachine

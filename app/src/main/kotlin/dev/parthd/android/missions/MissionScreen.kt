@@ -129,7 +129,7 @@ fun MissionScreen(
     onReconnect: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
 ) {
-    key(controller.machineId, controller.sessionId) {
+    key(controller.machineId, controller.sessionId, controls.machineId) {
         MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession, onReconnect, onOpenSettings)
     }
 }

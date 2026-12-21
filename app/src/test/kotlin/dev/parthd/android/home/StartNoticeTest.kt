@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.HomeSheet
+import dev.parthd.android.MachineId
 import dev.parthd.android.StartNotice
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.missions.MissionDraft
@@ -26,7 +27,7 @@ import org.robolectric.RobolectricTestRunner
 class StartNoticeTest {
     @get:Rule val compose = createComposeRule()
 
-    private val draft = MissionDraft("box", "/work/shop", "Checkout", "Rebuild the checkout.")
+    private val draft = MissionDraft(MachineId("box"), "/work/shop", "Checkout", "Rebuild the checkout.")
 
     @Test
     fun aMissionStartThatEndsWhileItsSheetIsClosedBecomesANotice() {

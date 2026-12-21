@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
                     val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
                     SideEffect {
                         router.bind(
-                            closeChat = { m, s -> session.chats.close(m, s, myTaskId) },
+                            closeChat = { m, s -> session.chats.close(m.value, s, myTaskId) },
                             clearSearch = session.search::clear,
                             onLogOut = app::signOut,
                             onRefreshSessions = session.sessions::refresh,
@@ -205,14 +205,14 @@ class MainActivity : ComponentActivity() {
                     val showSheet = { sheet: HomeSheet ->
                         if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) session.newMission.acknowledge()
                     }
-                    val openConnectionSettings = { machineId: String ->
+                    val openConnectionSettings = { machineId: MachineId ->
                         openConnectionSettings(machineId, machines, showSheet) { router.requestPush(Screen.Settings) }
                     }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
-                    val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[FolderKey(MachineId(ui.machine.id), it)] != false } }
-                    val checkFolders = { ui: MachineUi -> session.folders.check(MachineId(ui.machine.id), suggested(ui)) }
+                    val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[FolderKey(ui.machine.id, it)] != false } }
+                    val checkFolders = { ui: MachineUi -> session.folders.check(ui.machine.id, suggested(ui)) }
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             session.newMission.acknowledge()
@@ -235,13 +235,13 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(startedSession) {
                         startedSession?.let {
                             session.chats.acknowledge(it)
-                            val made = OpenSession(it.machineId.value, it.sessionId, "")
+                            val made = OpenSession(it.machineId, it.sessionId, "")
                             router.requestLandNewSession(made, onListed = session.sessions::refresh)
                         }
                     }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)
-                    ReportOnScreen(session.unread, router.session?.let { SessionKey(MachineId(it.machineId), it.sessionId) })
+                    ReportOnScreen(session.unread, router.session?.let { SessionKey(it.machineId, it.sessionId) })
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
                         router = router,
@@ -283,12 +283,14 @@ class MainActivity : ComponentActivity() {
                                 NewSessionScreen(
                                     machines = online,
                                     folders = folders,
-                                    defaults = { machineId -> newSessionDefaults[MachineId(machineId)] },
+                                    defaults = { machineId -> newSessionDefaults[machineId] },
                                     onLoadDefaults = session.chats::loadDefaults,
                                     turn = turns.onNewSession(),
-                                    onStart = session.chats::create,
+                                    onStart = { machineId, cwd, settings, message, retiring ->
+                                        session.chats.create(machineId.value, cwd, settings, message, retiring)
+                                    },
                                     onCheckFolders = checkFolders,
-                                    legacyOverrides = { machineId -> legacyOverrides[MachineId(machineId)] },
+                                    legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                     onKeepLegacy = session.chats::keepLegacy,
                                     notices = startNotices(creatingMission, sheets.open),
                                     // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
@@ -309,7 +311,7 @@ class MainActivity : ComponentActivity() {
                                         onStopOrDispose { stop() }
                                     }
                                     key(current.machineId, current.sessionId) {
-                                        val controller = session.chats.open(current.machineId, current.sessionId, myTaskId)
+                                        val controller = session.chats.open(current.machineId.value, current.sessionId, myTaskId)
                                         ChatScreen(
                                             controller = controller,
                                             fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
@@ -324,11 +326,11 @@ class MainActivity : ComponentActivity() {
                                             onArchived = { router.requestClose(screen, refreshSessions = true) },
                                             onSpecHandoff = { handoff -> router.requestShowSession(current.onSameMachine(handoff.sessionId)) },
                                             onRewound = { rewound ->
-                                                session.chats.rewound(current.machineId, current.sessionId, rewound, myTaskId)
+                                                session.chats.rewound(current.machineId.value, current.sessionId, rewound, myTaskId)
                                                 router.requestShowSession(current.onSameMachine(rewound.sessionId))
                                                 session.sessions.refresh()
                                             },
-                                            rewindGate = rewindGate(sessions, SessionKey(MachineId(current.machineId), current.sessionId)),
+                                            rewindGate = rewindGate(sessions, SessionKey(current.machineId, current.sessionId)),
                                             onReconnect = { session.machines.reconnect(current.machineId) },
                                             onOpenSettings = { openConnectionSettings(current.machineId) },
                                         )
@@ -347,13 +349,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                     key(mission.machineId, mission.sessionId) {
                                         MissionScreen(
-                                            controller = session.chats.open(mission.machineId, mission.sessionId, myTaskId),
+                                            controller = session.chats.open(mission.machineId.value, mission.sessionId, myTaskId),
                                             listed = listed,
                                             fallbackTitle = mission.title.ifEmpty { null },
-                                            waitOf = { worker -> missionWaits[SessionKey(MachineId(mission.machineId), worker)] },
+                                            waitOf = { worker -> missionWaits[SessionKey(mission.machineId, worker)] },
                                             onBack = { router.requestClose(screen) },
                                             onOpenWorker = { router.requestPush(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name))) },
-                                            controls = remember { session.missions.controls(SessionKey(MachineId(mission.machineId), mission.sessionId)) },
+                                            controls = remember { session.missions.controls(SessionKey(mission.machineId, mission.sessionId)) },
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
                                             onReconnect = { session.machines.reconnect(mission.machineId) },
                                             onOpenSettings = { openConnectionSettings(mission.machineId) },
@@ -421,7 +423,7 @@ class MainActivity : ComponentActivity() {
                                         pending = pending,
                                         titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
                                         machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
-                                        online = { id -> MachineId(id) in ready },
+                                        online = { id -> id in ready },
                                         onBack = { router.requestClose(screen) },
                                         onOpen = { request ->
                                             val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
@@ -451,7 +453,7 @@ class MainActivity : ComponentActivity() {
                                                 onStopOrDispose { stop() }
                                             }
                                             ChatScreen(
-                                                session.chats.open(machineId, screen.id, myTaskId),
+                                                session.chats.open(machineId.value, screen.id, myTaskId),
                                                 screen.title.ifEmpty { null },
                                                 onBack = { router.requestClose(screen) },
                                                 embedded = true,
@@ -655,23 +657,27 @@ internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
 }
 
 /** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
-internal data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
+internal data class MissionOrigin(val machineId: MachineId, val sessionId: String, val cwd: String?) {
     companion object {
         val Saver = Saver<MissionOrigin?, ArrayList<String?>>(
-            save = { it?.let { origin -> arrayListOf(origin.machineId, origin.sessionId, origin.cwd) } },
-            restore = { MissionOrigin(it[0]!!, it[1]!!, it[2]) },
+            save = { it?.let { origin -> arrayListOf(origin.machineId.value, origin.sessionId, origin.cwd) } },
+            restore = { saved ->
+                val machineId = saved.getOrNull(0)?.takeIf(String::isNotEmpty) ?: return@Saver null
+                val sessionId = saved.getOrNull(1) ?: return@Saver null
+                MissionOrigin(MachineId(machineId), sessionId, saved.getOrNull(2))
+            },
         )
     }
 }
 
 internal fun sessionFromIntent(intent: Intent?): OpenSession? {
-    val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE)?.takeIf { it.isNotBlank() } ?: return null
+    val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE)?.takeIf { it.isNotBlank() }?.let(::MachineId) ?: return null
     val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION)?.takeIf { it.isNotBlank() } ?: return null
     return OpenSession(machineId, sessionId, "")
 }
 
 /** The session on screen. */
-internal data class OpenSession(val machineId: String, val sessionId: String, val title: String)
+internal data class OpenSession(val machineId: MachineId, val sessionId: String, val title: String)
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
 
@@ -705,7 +711,7 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
 
 /** Opens [machineId]'s machine sheet when listed so its address and connection mode can be edited, else falls back to Settings. */
 internal fun openConnectionSettings(
-    machineId: String,
+    machineId: MachineId,
     machines: List<MachineUi>,
     onShowMachine: (HomeSheet.Machine) -> Unit,
     onFallbackSettings: () -> Unit,

@@ -50,8 +50,8 @@ class HostedSearchTest {
     private val box2 = MachineId("box-2")
     private val listed = MutableStateFlow(
         listOf(
-            Machine(box1.value, box1.value, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "h-box-1"),
-            Machine(box2.value, box2.value, Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "h-box-2"),
+            Machine(box1, box1.value, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "h-box-1"),
+            Machine(box2, box2.value, Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "h-box-2"),
         ),
     )
 
@@ -125,7 +125,7 @@ class HostedSearchTest {
         search.search(" flaky ")
 
         val done = search.done { it.matches.size == 3 }
-        assertEquals(listOf("c1" to "box-2", "s1" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "s1" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
         assertEquals("…a flaky build…", done.matches.first().snippet?.text)
         assertEquals("Deploy notes", done.matches.first().title)
         assertEquals(4_000L, done.matches.first().updatedAt)
@@ -161,7 +161,7 @@ class HostedSearchTest {
         assertEquals(setOf(box1, box2), waiting.searching)
         gate.countDown()
         val done = search.done()
-        assertEquals(listOf("c1" to "box-2", "c4" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "c4" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -174,7 +174,7 @@ class HostedSearchTest {
 
         ready.value = mapOf(box2 to connect(box2Daemon))
         val done = search.done { box2Daemon.searches() == 1 && it.matches.none { m -> m.sessionId == "c1" } }
-        assertEquals(listOf("c4" to "box-1", "s9" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c4" to box1, "s9" to box2), done.matches.map { it.sessionId to it.machineId })
         assertEquals(setOf(box1), done.onCloud)
         assertEquals(1, cloud.queries.size)
     }
@@ -189,7 +189,7 @@ class HostedSearchTest {
 
         ready.value = emptyMap()
         val done = search.done { it.matches.none { m -> m.sessionId == "s9" } }
-        assertEquals(listOf("c1" to "box-2", "c4" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "c4" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
         assertEquals(setOf(box1, box2), done.onCloud)
         assertEquals(emptySet<MachineId>(), done.failed)
         assertEquals(1, cloud.queries.size)
@@ -219,7 +219,7 @@ class HostedSearchTest {
         search.search("flaky")
         val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
         assertEquals(emptySet<MachineId>(), done.failed)
-        assertEquals(listOf("c1" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -240,7 +240,7 @@ class HostedSearchTest {
         search.search("flaky")
         val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
         assertEquals(emptySet<MachineId>(), done.failed)
-        assertEquals(listOf("c4" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c4" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -252,7 +252,7 @@ class HostedSearchTest {
         search.search("flaky")
         val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
         assertEquals(emptySet<MachineId>(), done.failed)
-        assertEquals(listOf("c1" to "box-2", "c4" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "c4" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -290,7 +290,7 @@ class HostedSearchTest {
         ready.value = mapOf(box2 to connect(box2Daemon))
         val done = search.done { box2Daemon.searches() == 1 && it.matches.none { m -> m.sessionId == "x0" } }
         assertEquals(setOf(box1), done.cloudCapped)
-        assertEquals(listOf("s9" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("s9" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -320,7 +320,7 @@ class HostedSearchTest {
         val ready = MutableStateFlow(mapOf(box2 to connect(daemon)))
         val search = search(ready, cloud)
         search.search("flaky")
-        search.state.await { it is SearchState.Results && it.matches.any { m -> m.machineId == "box-2" && m.sessionId == "c1" } }
+        search.state.await { it is SearchState.Results && it.matches.any { m -> m.machineId == box2 && m.sessionId == "c1" } }
         assertTrue(withContext(Dispatchers.IO) { arrived.await(5, TimeUnit.SECONDS) })
 
         search.renamed(SessionKey(box2, "c1"), "Renamed deploy")
@@ -341,19 +341,19 @@ class HostedSearchTest {
         val ready = MutableStateFlow(box2Only)
         val search = search(ready, cloud)
         search.search("flaky")
-        search.done { it.matches.any { m -> m.machineId == "box-1" && m.sessionId == "c4" } && it.matches.any { m -> m.machineId == "box-2" && m.sessionId == "c4" } }
+        search.done { it.matches.any { m -> m.machineId == box1 && m.sessionId == "c4" } && it.matches.any { m -> m.machineId == box2 && m.sessionId == "c4" } }
 
         search.renamed(SessionKey(box2, "c4"), "Renamed on box-2")
         val shown = search.state.value as SearchState.Results
-        assertEquals("Renamed on box-2", shown.matches.single { it.machineId == "box-2" && it.sessionId == "c4" }.title)
-        assertEquals("BYOM synced", shown.matches.single { it.machineId == "box-1" && it.sessionId == "c4" }.title)
+        assertEquals("Renamed on box-2", shown.matches.single { it.machineId == box2 && it.sessionId == "c4" }.title)
+        assertEquals("BYOM synced", shown.matches.single { it.machineId == box1 && it.sessionId == "c4" }.title)
 
         ready.value = box2Only + (box1 to connect(box1Daemon))
-        search.done { box1Daemon.searches() == 1 && it.matches.none { m -> m.machineId == "box-1" && m.sessionId == "c4" } }
+        search.done { box1Daemon.searches() == 1 && it.matches.none { m -> m.machineId == box1 && m.sessionId == "c4" } }
         ready.value = box2Only
-        val done = search.done { it.matches.any { m -> m.machineId == "box-1" && m.sessionId == "c4" } }
-        assertEquals("BYOM synced", done.matches.single { it.machineId == "box-1" && it.sessionId == "c4" }.title)
-        assertEquals("Renamed on box-2", done.matches.single { it.machineId == "box-2" && it.sessionId == "c4" }.title)
+        val done = search.done { it.matches.any { m -> m.machineId == box1 && m.sessionId == "c4" } }
+        assertEquals("BYOM synced", done.matches.single { it.machineId == box1 && it.sessionId == "c4" }.title)
+        assertEquals("Renamed on box-2", done.matches.single { it.machineId == box2 && it.sessionId == "c4" }.title)
     }
 
     @Test
@@ -489,7 +489,7 @@ class HostedSearchTest {
         assertEquals(emptySet<MachineId>(), waiting.failed)
         gate.countDown()
         val done = search.done()
-        assertEquals(listOf("c1" to "box-2", "c4" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "c4" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -534,7 +534,7 @@ class HostedSearchTest {
         delay(300)
         val shown = search.state.value as SearchState.Results
         assertEquals("fl", shown.query)
-        assertEquals(listOf("s1" to "box-1"), shown.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("s1" to box1), shown.matches.map { it.sessionId to it.machineId })
         assertEquals(setOf(box1), shown.asked)
     }
 
@@ -545,7 +545,7 @@ class HostedSearchTest {
         search.search("fla")
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("fla" to SessionSearch.HOSTED_LIMIT), cloud.queries)
-        assertEquals(listOf("c1" to "box-2", "s1" to "box-1", "c2" to "box-2"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c1" to box2, "s1" to box1, "c2" to box2), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test
@@ -554,7 +554,7 @@ class HostedSearchTest {
         val search = search(MutableStateFlow(emptyMap()), cloud)
         search.search("flaky", setOf(box1))
         val done = search.done { it.matches.isNotEmpty() }
-        assertEquals(listOf("c4" to "box-1"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(listOf("c4" to box1), done.matches.map { it.sessionId to it.machineId })
         assertEquals(setOf(box1), done.asked)
     }
 

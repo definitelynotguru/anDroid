@@ -42,7 +42,7 @@ class MachinesTest {
         assertEquals(
             listOf(
                 Machine(
-                    id = CACHYOS,
+                    id = MachineId(CACHYOS),
                     name = "cachyos",
                     kind = Kind.BYOM,
                     relayClientUrl = "wss://relay.factory.ai/v0/computer/88546a50-5e70-468a-99db-dfd901f2ff2c/client",
@@ -53,7 +53,7 @@ class MachinesTest {
                     hostId = "7fc53c51-a0cc-458d-8cea-e1af9db50c47",
                 ),
                 Machine(
-                    id = AEVUM,
+                    id = MachineId(AEVUM),
                     name = "aevum",
                     kind = Kind.MANAGED,
                     relayClientUrl = "wss://relay.factory.ai/v0/computer/c013dca0-a744-4950-9eaa-e1665d0a4a50/client",
@@ -84,7 +84,7 @@ class MachinesTest {
             base.copy(id = "m1", name = "alpha", providerType = "e2b"),
             base.copy(id = "b1", name = "laptop", providerType = "byom"),
         )
-        assertEquals(listOf("b1", "b2", "m1", "m2"), mergeMachines(computers, emptyMap()).map { it.id })
+        assertEquals(listOf("b1", "b2", "m1", "m2").map(::MachineId), mergeMachines(computers, emptyMap()).map { it.id })
     }
 
     @Test
@@ -95,13 +95,13 @@ class MachinesTest {
             base.copy(id = "   ", name = "blank"),
             base.copy(id = "m1", name = "valid"),
         )
-        assertEquals(listOf("m1"), mergeMachines(computers, emptyMap()).map { it.id })
+        assertEquals(listOf(MachineId("m1")), mergeMachines(computers, emptyMap()).map { it.id })
     }
 
     @Test
     fun aSavedAddressIsIgnoredInRelayMode() {
         val prefs = mapOf(MachineId("88546a50-5e70-468a-99db-dfd901f2ff2c") to MachinePrefs(ConnectionMode.RELAY, "ws://192.168.29.113:47125"))
-        val cachyos = mergeMachines(capturedComputers(), prefs).single { it.id == CACHYOS }
+        val cachyos = mergeMachines(capturedComputers(), prefs).single { it.id == MachineId(CACHYOS) }
         assertNull(cachyos.direct)
         assertEquals(ConnectionMode.RELAY, cachyos.mode)
     }
@@ -109,7 +109,7 @@ class MachinesTest {
     @Test
     fun endpointsFollowTheMode() {
         val machineId = "88546a50-5e70-468a-99db-dfd901f2ff2c"
-        val machine = mergeMachines(capturedComputers(), byomDirect).single { it.id == machineId }
+        val machine = mergeMachines(capturedComputers(), byomDirect).single { it.id == MachineId(machineId) }
         val relay = Endpoint.Relay("wss://relay.factory.ai/v0/computer/$machineId/client", "tok")
         val direct = Endpoint.Direct("ws://192.168.29.113:47125")
 
@@ -206,8 +206,8 @@ class MachinesTest {
     @Test
     fun onlyAPausedDroidComputerOffersWake() {
         val machines = mergeMachines(capturedComputers(), emptyMap())
-        val aevum = machines.single { it.id == AEVUM }
-        val cachyos = machines.single { it.id == CACHYOS }
+        val aevum = machines.single { it.id == MachineId(AEVUM) }
+        val cachyos = machines.single { it.id == MachineId(CACHYOS) }
 
         assertTrue(MachineUi(aevum, MachineStatus.Paused).canWake)
         assertFalse(MachineUi(aevum, MachineStatus.Paused, waking = true).canWake)

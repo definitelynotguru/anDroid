@@ -120,7 +120,7 @@ class AccountSession(
         initialHeld = serviceHeld.value,
     )
 
-    private val machineNames = machines.machines.map { list -> list.associate { MachineId(it.machine.id) to it.machine.name } }
+    private val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
 
     val search = SessionSearch(
         scope = childScope(Dispatchers.Default),

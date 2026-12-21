@@ -177,9 +177,9 @@ class MachinesRepository(
         }
         ownScope.launch {
             combine(computers, prefs, connectionStates, waking) { list, saved, states, wakingIds ->
-                val restStatus = list.associate { MachineId(it.id) to it.status }
+                val restStatus = list.filter { it.id.isNotBlank() }.associate { MachineId(it.id) to it.status }
                 mergeMachines(list, saved).map { machine ->
-                    val key = MachineId(machine.id)
+                    val key = machine.id
                     MachineUi(machine, machineStatus(machine.kind, restStatus.getValue(key), states[key]), key in wakingIds)
                 }
             }.collect { list ->
@@ -192,10 +192,10 @@ class MachinesRepository(
     /** Open while the app is in front, or while [setHeld] keeps them open in the background. */
     private val live get() = !closed && (foreground || held)
 
-    fun prefsFor(machineId: String): MachinePrefs = prefs.value[MachineId(machineId)] ?: MachinePrefs()
+    fun prefsFor(machineId: MachineId): MachinePrefs = prefs.value[machineId] ?: MachinePrefs()
 
     /** The endpoint the machine's connection uses now, for the machine screen. */
-    fun endpointOf(machineId: String): Endpoint? = links.value[MachineId(machineId)]?.endpoint
+    fun endpointOf(machineId: MachineId): Endpoint? = links.value[machineId]?.endpoint
 
     /** Every address the export probes: the Factory API, each machine's relay, each saved direct address. */
     fun probeTargets(): List<ProbeTarget> {
@@ -257,19 +257,18 @@ class MachinesRepository(
     }
 
     /** Reconnects [machineId] now: kicks a backed-off connection, else reopens it, or reloads if unknown. */
-    fun reconnect(machineId: String) {
-        val id = MachineId(machineId)
+    fun reconnect(machineId: MachineId) {
         ownScope.launch {
             val current = synchronized(closeLock) { if (closed) null else session } ?: return@launch
-            if (id in waking.value) return@launch
-            val link = links.value[id]
+            if (machineId in waking.value) return@launch
+            val link = links.value[machineId]
             when {
                 link != null && link.connection.state.value is ConnectionState.Backoff -> link.connectIfLive()
                 link != null && link.connection.state.value is ConnectionState.Ready -> Unit
                 else -> {
-                    val machine = currentMachine(id)
+                    val machine = currentMachine(machineId)
                     if (machine != null) {
-                        if (synchronized(closeLock) { jobs[id]?.isActive == true }) return@launch
+                        if (synchronized(closeLock) { jobs[machineId]?.isActive == true }) return@launch
                         current.launch { open(machine) }
                     } else {
                         current.launch { load(reopen = true) }
@@ -298,40 +297,38 @@ class MachinesRepository(
         }
     }
 
-    fun savePrefs(machineId: String, value: MachinePrefs) {
-        val id = MachineId(machineId)
+    fun savePrefs(machineId: MachineId, value: MachinePrefs) {
         ownScope.launch {
-            prefsStorage.save(id, value)
-            prefs.value = prefs.value + (id to value)
+            prefsStorage.save(machineId, value)
+            prefs.value = prefs.value + (machineId to value)
             debug.record(
                 Category.Machines,
                 "prefs saved",
-                machine = currentMachine(id)?.name ?: id.value,
+                machine = currentMachine(machineId)?.name ?: machineId.value,
                 data = buildJsonObject {
                     put("mode", value.mode.name)
                     put("hasDirectAddress", value.directUrl != null)
                 },
             )
-            if (live) currentMachine(id)?.let { open(it) }
+            if (live) currentMachine(machineId)?.let { open(it) }
         }
     }
 
     /** Restarts a paused Droid Computer, then reconnects until its daemon answers. */
-    fun wake(machineId: String) {
-        val id = MachineId(machineId)
+    fun wake(machineId: MachineId) {
         ownScope.launch {
             val current = synchronized(closeLock) { if (closed) null else session } ?: return@launch
-            if (id in waking.value) return@launch
-            val machine = currentMachine(id) ?: return@launch
+            if (machineId in waking.value) return@launch
+            val machine = currentMachine(machineId) ?: return@launch
             debug.record(Category.Machines, "wake started", machine = machine.name)
-            dispose(id)
-            waking.value += id
-            val job = current.launchHeld(Hold.once { waking.update { it - id } }) { wakeAndConnect(machine) }
+            dispose(machineId)
+            waking.value += machineId
+            val job = current.launchHeld(Hold.once { waking.update { it - machineId } }) { wakeAndConnect(machine) }
             val drop = synchronized(closeLock) {
                 if (closed || session !== current) {
                     true
                 } else {
-                    jobs[id] = job
+                    jobs[machineId] = job
                     false
                 }
             }
@@ -345,14 +342,13 @@ class MachinesRepository(
      * while it stays ready. A paused computer is not woken by this, and a BYOM machine has no idle
      * clock, so it gets nothing. Call the returned function when the screen goes.
      */
-    fun keepAwake(machineId: String): () -> Unit {
+    fun keepAwake(machineId: MachineId): () -> Unit {
         if (synchronized(closeLock) { closed }) return {}
-        val id = MachineId(machineId)
         val job = ownScope.launch {
             val machine = machines.first { list -> list.any { it.machine.id == machineId } }.first { it.machine.id == machineId }.machine
             if (machine.kind != Kind.MANAGED) return@launch
             while (true) {
-                readyConnections.first { id in it }
+                readyConnections.first { machineId in it }
                 recordActivity(machine)
                 delay(activityInterval)
             }
@@ -362,7 +358,7 @@ class MachinesRepository(
 
     private suspend fun recordActivity(machine: Machine) {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
-        when (val outcome = runRpcOutcome { restFor(credential.bearer).recordActivity(machine.id) }) {
+        when (val outcome = runRpcOutcome { restFor(credential.bearer).recordActivity(machine.id.value) }) {
             is RpcOutcome.Ok -> debug.record(
                 Category.Machines,
                 "activity sent",
@@ -434,13 +430,13 @@ class MachinesRepository(
             showNotice("Could not load machines. ${describe(e)}")
         }
         val current = mergeMachines(computers.value, prefs.value)
-        val ids = current.map { MachineId(it.id) }.toSet()
+        val ids = current.map { it.id }.toSet()
         val (staleIds, toOpen) = synchronized(closeLock) {
             if (closed) return
             val currentLinks = links.value
             val stale = (jobs.keys + currentLinks.keys).filter { it !in ids }
             val opening = current.filter { machine ->
-                val key = MachineId(machine.id)
+                val key = machine.id
                 val link = currentLinks[key]
                 if (jobs[key]?.isActive == true) return@filter false
                 link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
@@ -458,7 +454,7 @@ class MachinesRepository(
         }
     }
 
-    private fun currentMachine(id: MachineId): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id.value }
+    private fun currentMachine(id: MachineId): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
 
     /*
      * Cancelling a session stops a call that would have succeeded, but a failure or a timeout that
@@ -477,7 +473,7 @@ class MachinesRepository(
     private suspend fun open(machine: Machine, afterRefresh: Boolean = false) {
         currentCoroutineContext().ensureActive()
         val current = synchronized(closeLock) { if (closed) null else session } ?: return
-        val id = MachineId(machine.id)
+        val id = machine.id
         dispose(id)
         val job = current.launch { establish(machine, afterRefresh) }
         val drop = synchronized(closeLock) {
@@ -494,7 +490,7 @@ class MachinesRepository(
     /** Connects [machine], settling Auto on one endpoint, and returns the connection it kept. */
     private suspend fun establish(machine: Machine, afterRefresh: Boolean = false): DaemonConnection? {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return null
-        val id = MachineId(machine.id)
+        val id = machine.id
         val endpoints = endpointsFor(machine, credential.bearer)
         debug.record(Category.Machines, "open", machine = machine.name, data = buildJsonObject {
             put("mode", machine.mode.name)
@@ -647,7 +643,7 @@ class MachinesRepository(
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         var unanswered: SocketTimeoutException? = null
         try {
-            restFor(credential.bearer).restartComputer(machine.id)
+            restFor(credential.bearer).restartComputer(machine.id.value)
             debug.record(Category.Machines, "wake restart ok", machine = machine.name)
         } catch (e: CancellationException) {
             throw e
@@ -676,13 +672,13 @@ class MachinesRepository(
             }
         }
         // A connect timeout looks like a slow restart, so only a computer that never connects tells them apart.
-        if (unanswered != null && links.value[MachineId(machine.id)]?.connection?.state?.value !is ConnectionState.Ready) failWake(machine, unanswered)
+        if (unanswered != null && links.value[machine.id]?.connection?.state?.value !is ConnectionState.Ready) failWake(machine, unanswered)
     }
 
     /** Shows why [machine] did not wake until it is Connected, through this wake or any later one. */
     private suspend fun failWake(machine: Machine, e: Exception) {
         val notice = "Could not wake ${machine.name}. ${describe(e)}"
-        val id = MachineId(machine.id)
+        val id = machine.id
         showNotice(notice)
         session?.launch {
             combine(_notice, readyConnections) { shown, ready -> shown != notice || id in ready }.first { it }

@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
 import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
@@ -168,7 +169,7 @@ class PanelsLiveTest {
         val id = live.newSession(title).sessionId
         val chat = live.chat(id)
         cleanups += { chat.terminals.state.value.tabs.forEach { chat.terminals.close(it.id) } }
-        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, title)))))
+        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, title)))))
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 AdaptiveNav(

@@ -1045,7 +1045,7 @@ class FilesTabTest {
         held.countDown()
         awaitText("Opened s2")
         assertEquals("mine\n", disk["src/hello.kt"])
-        assertEquals(Screen.Session(OpenSession("box", "s2", "")), router.top)
+        assertEquals(Screen.Session(OpenSession(MachineId("box"), "s2", "")), router.top)
         assertEquals(1, closes)
     }
 
@@ -1076,7 +1076,7 @@ class FilesTabTest {
         compose.activityRule.scenario.recreate()
         held.countDown()
         awaitText("Opened s2")
-        assertEquals(Screen.Session(OpenSession("box", "s2", "")), router.top)
+        assertEquals(Screen.Session(OpenSession(MachineId("box"), "s2", "")), router.top)
         assertEquals(1, closes)
     }
 
@@ -1214,27 +1214,27 @@ class FilesTabTest {
         compose.closePanel()
         val now = mutableListOf<Boolean>()
         compose.runOnUiThread {
-            now += router.requestLandMission(OpenSession("box", "m1", ""), closeOrigin = Screen.Session(routed!!))
+            now += router.requestLandMission(OpenSession(MachineId("box"), "m1", ""), closeOrigin = Screen.Session(routed!!))
         }
         assertEquals(listOf(false), now)
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
         awaitText("Opened m1")
-        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))), router.screens)
+        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession(MachineId("box"), "m1", ""))), router.screens)
         assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
     }
 
     @Test
     fun aMissionLandingOverAnEditedWorkerSessionAsksBeforeTruncatingIt() {
-        val daemon = editInSessionRoute(under = listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))))
+        val daemon = editInSessionRoute(under = listOf(Screen.Missions, Screen.Mission(OpenSession(MachineId("box"), "m1", ""))))
         compose.closePanel()
         val now = mutableListOf<Boolean>()
-        compose.runOnUiThread { now += router.requestLandMission(OpenSession("box", "m2", "")) }
+        compose.runOnUiThread { now += router.requestLandMission(OpenSession(MachineId("box"), "m2", "")) }
         assertEquals(listOf(false), now)
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
         awaitText("Opened m2")
-        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m2", ""))), router.screens)
+        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession(MachineId("box"), "m2", ""))), router.screens)
         assertEquals("mine\n", disk["src/hello.kt"])
         assertEquals(1, closes)
     }
@@ -1398,7 +1398,7 @@ class FilesTabTest {
     fun aNewSessionStartedAfterLeavingNewSessionIsOnlyListed() {
         editInSessionRoute()
         var listed = 0
-        compose.runOnUiThread { router.requestLandNewSession(OpenSession("box", "s-new", ""), startShown = false, onListed = { listed++ }) }
+        compose.runOnUiThread { router.requestLandNewSession(OpenSession(MachineId("box"), "s-new", ""), startShown = false, onListed = { listed++ }) }
         idleFor(QUIET_MS)
         assertEquals(1, listed)
         assertEquals(SESSION, routed?.sessionId)
@@ -1412,12 +1412,12 @@ class FilesTabTest {
         editInSessionRoute()
         compose.closePanel()
         var listed = 0
-        compose.runOnUiThread { router.requestLandNewSession(OpenSession("box", "s-new", ""), startShown = true, onListed = { listed++ }) }
+        compose.runOnUiThread { router.requestLandNewSession(OpenSession(MachineId("box"), "s-new", ""), startShown = true, onListed = { listed++ }) }
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
         compose.onNodeWithText("Save").performClick()
         awaitText("Opened s-new")
-        assertEquals(Screen.Session(OpenSession("box", "s-new", "")), router.top)
+        assertEquals(Screen.Session(OpenSession(MachineId("box"), "s-new", "")), router.top)
         assertEquals("mine\n", disk["src/hello.kt"])
         assertEquals(0, listed)
         assertEquals(1, closes)
@@ -1485,7 +1485,7 @@ class FilesTabTest {
         assertEquals(SESSION, routed?.sessionId)
         held.countDown()
         awaitText("Opened s2")
-        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", "s2", ""))), router.screens)
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession(MachineId("box"), "s2", ""))), router.screens)
         assertEquals("mine\n", disk["src/hello.kt"])
         assertEquals(1, closes)
     }
@@ -1520,7 +1520,7 @@ class FilesTabTest {
         val savedRouter = with(NavRouter.Saver) {
             androidx.compose.runtime.saveable.SaverScope { true }.save(
                 NavRouter(
-                    initial = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title")))),
+                    initial = NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, "Title")))),
                     pending = dev.parthd.android.PendingMove.FromHome(Screen.Settings),
                 ),
             )
@@ -1566,7 +1566,7 @@ class FilesTabTest {
         val savedRouter = with(NavRouter.Saver) {
             androidx.compose.runtime.saveable.SaverScope { true }.save(
                 NavRouter(
-                    initial = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title")))),
+                    initial = NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), SESSION, "Title")))),
                     pending = dev.parthd.android.PendingMove.FromHome(Screen.Settings),
                 ),
             )
@@ -1576,7 +1576,7 @@ class FilesTabTest {
             closeChat = { machineId, sessionId ->
                 events += "closed $sessionId"
                 if (sessionId == SESSION) closes++
-                chats.close(machineId, sessionId)
+                chats.close(machineId.value, sessionId)
             },
         )
         compose.setContent {
@@ -1610,7 +1610,7 @@ class FilesTabTest {
         compose.waitForIdle()
         compose.onNodeWithText("Discard").performClick()
         awaitText("Opened s2")
-        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", "s2", ""))), router.screens)
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession(MachineId("box"), "s2", ""))), router.screens)
         assertEquals(1, closes)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
     }
@@ -1623,7 +1623,7 @@ class FilesTabTest {
         compose.onNodeWithText(TAP_ROUTED).performClick()
         idleFor(QUIET_MS)
         assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
-        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", SESSION, "Title"))), router.screens)
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession(MachineId("box"), SESSION, "Title"))), router.screens)
         assertEquals("mine\n", chat.files.editor.text.toString())
         assertEquals(0, closes)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
@@ -1696,7 +1696,7 @@ class FilesTabTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutClosesEveryOpenSessionAndMissionChatBeforeSigningOut() {
-        openSessionRoute(width = 1280, under = listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))))
+        openSessionRoute(width = 1280, under = listOf(Screen.Missions, Screen.Mission(OpenSession(MachineId("box"), "m1", ""))))
         val missionChat = chats.open("box", "m1")
         cleanups += { chats.close("box", "m1") }
         val sessionChat = chat
@@ -2173,14 +2173,14 @@ class FilesTabTest {
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
-        val sessionScreen = Screen.Session(OpenSession("box", SESSION, "Title"))
+        val sessionScreen = Screen.Session(OpenSession(MachineId("box"), SESSION, "Title"))
         val initial = if (openedAfterHome) NavStack() else NavStack(under + sessionScreen)
         router = NavRouter(
             initial = initial,
             closeChat = { machineId, sessionId ->
                 events += "closed $sessionId"
                 if (sessionId == SESSION) closes++
-                chats.close(machineId, sessionId)
+                chats.close(machineId.value, sessionId)
             },
             onLogOut = { events += SIGNED_OUT },
         )
@@ -2195,8 +2195,8 @@ class FilesTabTest {
                             sidebar = {
                                 Column {
                                     BasicText(TAP_SETTINGS, Modifier.clickable { router.requestFromHome(Screen.Settings, sidebar) })
-                                    BasicText(TAP_S2, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession("box", "s2", "")), sidebar) })
-                                    BasicText(TAP_ROUTED, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession("box", SESSION, "Title")), sidebar) })
+                                    BasicText(TAP_S2, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(MachineId("box"), "s2", "")), sidebar) })
+                                    BasicText(TAP_ROUTED, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(MachineId("box"), SESSION, "Title")), sidebar) })
                                     BasicText(TAP_LOG_OUT, Modifier.clickable { router.requestLogOut(sidebar) })
                                 }
                             },
@@ -2235,7 +2235,7 @@ class FilesTabTest {
             return
         }
         key(session.machineId, session.sessionId) {
-            val controller = chats.open(session.machineId, session.sessionId)
+            val controller = chats.open(session.machineId.value, session.sessionId)
             chat = controller
             // The same ways out as MainActivity's.
             ChatScreen(
@@ -2246,7 +2246,7 @@ class FilesTabTest {
                 onArchived = { router.requestClose(screen) },
                 onSpecHandoff = { handoff -> router.requestShowSession(session.onSameMachine(handoff.sessionId)) },
                 onRewound = { rewound ->
-                    chats.rewound(session.machineId, session.sessionId, rewound)
+                    chats.rewound(session.machineId.value, session.sessionId, rewound)
                     router.requestShowSession(session.onSameMachine(rewound.sessionId))
                 },
                 rewindGate = rewindGate,
@@ -2279,7 +2279,7 @@ class FilesTabTest {
 
     /** A notification for [sessionId] tapped, as MainActivity hands it over. */
     private fun notifyFor(sessionId: String) {
-        compose.runOnUiThread { router.requestShowSession(OpenSession("box", sessionId, "")) }
+        compose.runOnUiThread { router.requestShowSession(OpenSession(MachineId("box"), sessionId, "")) }
         compose.waitForIdle()
     }
 
@@ -2399,7 +2399,7 @@ class FilesTabTest {
         const val TAP_S2 = "s2 in Home"
         const val TAP_ROUTED = "The routed session in Home"
         const val TAP_LOG_OUT = "Log out in Home"
-        val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val MACHINE = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val CLOSE_TITLE = "Save changes before closing the editor?"

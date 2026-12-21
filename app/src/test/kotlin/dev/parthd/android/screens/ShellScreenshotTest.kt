@@ -1,5 +1,6 @@
 package dev.parthd.android.screens
 
+import dev.parthd.android.MachineId
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -40,20 +41,20 @@ class ShellScreenshotTest {
     private val sessions = SessionsState.Loaded(
         listOf(
             ProjectGroup(
-                "box", null, "/work/app", "app",
+                MachineId("box"), null, "/work/app", "app",
                 listOf(
-                    SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
-                    SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Unread, "/work/app", now - 3_600),
-                    SessionSummary("s3", "box", "Tidy the settings store", SessionStatus.Idle, "/work/app", now - 86_400),
+                    SessionSummary("s2", MachineId("box"), "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
+                    SessionSummary("s1", MachineId("box"), "Add the Changes tab", SessionStatus.Unread, "/work/app", now - 3_600),
+                    SessionSummary("s3", MachineId("box"), "Tidy the settings store", SessionStatus.Idle, "/work/app", now - 86_400),
                 ),
             ),
             ProjectGroup(
-                "box", null, "/work/site", "site",
-                listOf(SessionSummary("s4", "box", "Ship the pricing page", SessionStatus.Idle, "/work/site", now - 172_800)),
+                MachineId("box"), null, "/work/site", "site",
+                listOf(SessionSummary("s4", MachineId("box"), "Ship the pricing page", SessionStatus.Idle, "/work/site", now - 172_800)),
             ),
         ),
     )
-    private val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val machine = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private fun shot(size: String, width: Int, height: Int, state: String, dark: Boolean, sidebar: SidebarState) =
         compose.screenshot("$size-$state-${if (dark) "dark" else "light"}", dark = dark, dir = File("build/screenshots/shell"), width = width.dp) {

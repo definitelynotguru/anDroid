@@ -15,7 +15,7 @@ import dev.parthd.protocol.ToolConfirmation
 
 /** A "Droid needs input" notification. [approve] and [deny] are option values, null when that button is not offered. */
 data class InputAlert(
-    val machineId: String,
+    val machineId: MachineId,
     val sessionId: String,
     val requestId: String,
     val sessionTitle: String,
@@ -23,7 +23,7 @@ data class InputAlert(
     val approve: String?,
     val deny: String?,
 ) {
-    val key: RequestKey get() = RequestKey(MachineId(machineId), requestId)
+    val key: RequestKey get() = RequestKey(machineId, requestId)
 
     /** One notification per request, so a second request in the same session gets its own buttons. */
     val tag: String get() = requestTag(key)

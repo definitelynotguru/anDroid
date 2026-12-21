@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.MachineId
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
@@ -56,7 +57,7 @@ fun resumeKey(mission: MissionSnapshot?): String? {
 
 data class MissionRow(
     val sessionId: String,
-    val machineId: String,
+    val machineId: MachineId,
     val machineName: String,
     /** "Mission" when neither the mission nor the session has a title, as desktop shows it. */
     val title: String,
@@ -117,7 +118,7 @@ internal fun missionRole(tags: List<SessionTag>): String? {
  * Orchestrators only, as desktop lists them: a session marked as one, or an unmarked session with
  * mission metadata and no tags at all. Workers, other tagged sessions, and archived ones are left out.
  */
-fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>, fetchedAtMs: Long? = null): List<MissionRow> = sessions
+fun missionRows(machineId: MachineId, machineName: String, sessions: List<AvailableSession>, fetchedAtMs: Long? = null): List<MissionRow> = sessions
     .filter { session ->
         val role = missionRole(session)
         session.archivedAt == null && (role == ROLE_ORCHESTRATOR || (role == null && session.mission != null && session.tags.isEmpty()))

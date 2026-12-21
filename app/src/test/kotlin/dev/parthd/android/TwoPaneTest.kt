@@ -119,10 +119,10 @@ class TwoPaneTest {
     private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
     private val search = SessionSearch(scope, connections)
-    private var router = NavRouter(closeChat = chats::close, clearSearch = search::clear)
+    private var router = NavRouter(closeChat = { m, s -> chats.close(m.value, s) }, clearSearch = search::clear)
 
     private fun seed(vararg screens: Screen) {
-        router = NavRouter(NavStack(screens.toList()), closeChat = chats::close, clearSearch = search::clear)
+        router = NavRouter(NavStack(screens.toList()), closeChat = { m, s -> chats.close(m.value, s) }, clearSearch = search::clear)
     }
 
     /** As MainActivity takes a sidebar tap: the drawer closes and the tap replaces what is open. */
@@ -359,7 +359,7 @@ class TwoPaneTest {
         show(realSidebar = true)
         openDrawer()
         compose.onNodeWithText("More").performClick()
-        compose.onNodeWithTag(projectTag(ProjectGroup("box", null, "/work/app", "app", emptyList()))).performClick()
+        compose.onNodeWithTag(projectTag(ProjectGroup(MachineId("box"), null, "/work/app", "app", emptyList()))).performClick()
         compose.onNodeWithText("Fix the login race").assertDoesNotExist()
 
         compose.runOnUiThread { sidebar.closeDrawer() }
@@ -437,7 +437,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theSidebarMarksTheOpenSessionAsSelected() {
-        seed(Screen.Session(OpenSession("box", "s2", "")))
+        seed(Screen.Session(OpenSession(MachineId("box"), "s2", "")))
         show(realSidebar = true)
         compose.onNodeWithText("Fix the login race").assert(isSelected())
         compose.onNodeWithText("Add the Changes tab").assert(!isSelected())
@@ -475,7 +475,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun crossingTo600dpKeepsTheSessionItsDraftAndItsScroll() {
         val chat = openChat()
-        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
+        seed(Screen.Session(OpenSession(MachineId("box"), SESSION, "Thread")))
         val content = show(chat = chat)
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
@@ -493,7 +493,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w600dp-h900dp")
     fun crossingTo1280dpKeepsTheSessionItsTabAndItsDraft() {
         val chat = openChat()
-        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
+        seed(Screen.Session(OpenSession(MachineId("box"), SESSION, "Thread")))
         val content = show(chat = chat)
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         compose.showPanel("Changes")
@@ -541,7 +541,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aResizeAcross840dpWithoutRecreationKeepsTheSessionAndItsDraft() {
         val chat = openChat()
-        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
+        seed(Screen.Session(OpenSession(MachineId("box"), SESSION, "Thread")))
         var width by mutableStateOf(1280)
         compose.setContent {
             val density = LocalDensity.current
@@ -590,7 +590,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w411dp-h900dp")
     fun anUnloadedMachineSheetDoesNotBlockBackOnDrawerOrScreen() {
-        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        val sheets = HomeSheets(HomeSheet.Machine(MachineId("box")))
         val machines = emptyList<MachineUi>()
         seed(Screen.Inbox)
         sidebar.toggle(WindowClass.Compact)
@@ -619,7 +619,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w411dp-h900dp")
     fun anUnloadedMachineSheetDoesNotReappearAfterBackLeavesItsScreen() {
-        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        val sheets = HomeSheets(HomeSheet.Machine(MachineId("box")))
         var machines by mutableStateOf(emptyList<MachineUi>())
         seed(Screen.Inbox)
         compose.setContent {
@@ -721,9 +721,9 @@ class TwoPaneTest {
         val id = sheets.machineId
         MachineSheet(
             machine = machines.firstOrNull { it.machine.id == id },
-            prefs = id?.let { prefs[it] } ?: MachinePrefs(),
+            prefs = id?.let { prefs[it.value] } ?: MachinePrefs(),
             endpoint = null,
-            onSave = { next -> id?.let { onSave(it, next) } },
+            onSave = { next -> id?.let { onSave(it.value, next) } },
             onDismiss = { id?.let { sheets.close(HomeSheet.Machine(it)) } },
         )
     }
@@ -803,7 +803,7 @@ class TwoPaneTest {
                         if (chat != null) {
                             ChatScreen(chat, screen.open.title, onBack = { router.requestBack() })
                         } else {
-                            chats.open(screen.open.machineId, screen.open.sessionId)
+                            chats.open(screen.open.machineId.value, screen.open.sessionId)
                             Column {
                                 ContentToggle()
                                 BasicText("Session ${screen.open.sessionId}")
@@ -842,7 +842,7 @@ class TwoPaneTest {
         Column {
             SidebarToggle(toggle)
             BasicText("Sidebar list")
-            BasicText("Open s2", Modifier.clickable { tap(Screen.Session(OpenSession("box", "s2", ""))) })
+            BasicText("Open s2", Modifier.clickable { tap(Screen.Session(OpenSession(MachineId("box"), "s2", ""))) })
         }
     }
 
@@ -850,11 +850,11 @@ class TwoPaneTest {
     private fun RealSidebar(toggle: () -> Unit, onAccount: () -> Unit) {
         val now = System.currentTimeMillis() / 1000
         val sessions = listOf(
-            SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
-            SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
+            SessionSummary("s2", MachineId("box"), "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
+            SessionSummary("s1", MachineId("box"), "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
         )
         Sidebar(
-            sessions = SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", sessions))),
+            sessions = SessionsState.Loaded(listOf(ProjectGroup(MachineId("box"), null, "/work/app", "app", sessions))),
             account = Account("parth@example.com"),
             connection = Connection.One("Workstation"),
             inboxCount = 0,
@@ -916,9 +916,9 @@ class TwoPaneTest {
     }
 
     private companion object {
-        val OPEN = OpenSession("box", "s1", "")
-        val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val LAPTOP = MachineUi(Machine("lap", "Laptop", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.DIRECT), MachineStatus.Online)
+        val OPEN = OpenSession(MachineId("box"), "s1", "")
+        val MACHINE = MachineUi(Machine(MachineId("box"), "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val LAPTOP = MachineUi(Machine(MachineId("lap"), "Laptop", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.DIRECT), MachineStatus.Online)
         const val HOME = "New session screen"
         const val CONTENT_TOGGLE = "content toggle"
     }

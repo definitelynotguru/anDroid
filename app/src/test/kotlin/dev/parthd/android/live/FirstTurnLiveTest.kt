@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +69,7 @@ class FirstTurnLiveTest {
         val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
         val settings = SessionSettings(LIVE_MODEL, "off", interactionMode = MODE_NORMAL, autonomyLevel = "off")
         val defaults = SessionDefaults(settings, listOf(ModelInfo(LIVE_MODEL, NonBlankString("Haiku"))))
-        val machine = MachineUi(Machine(LIVE_MACHINE, "Live", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId(LIVE_MACHINE), "Live", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
         var made: SessionKey? = null
         var loadedAtBack: ChatStatus? = null
         var reopened by mutableStateOf<SessionKey?>(null)
@@ -88,7 +89,7 @@ class FirstTurnLiveTest {
                 FactoryTheme {
                     val key = reopened
                     if (key == null) {
-                        NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), chats::create)
+                        NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { m, cwd, s, msg, r -> chats.create(m.value, cwd, s, msg, r) })
                     } else {
                         ChatScreen(remember(key) { chats.open(key.machineId.value, key.sessionId) }, "First turn", onBack = {})
                     }

@@ -193,7 +193,7 @@ class MissionScreensTest {
     fun theHeaderShowsAKnownActiveTimeEvenAtZeroAndLeavesTheLineOutWhenItIsUnknown() {
         showMission()
         assertEquals(0, compose.onAllNodesWithText("TIME").fetchSemanticsNodes().size)
-        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
+        listed = MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
         compose.onNodeWithText("TIME").assertIsDisplayed()
         compose.onNodeWithText("35m").assertIsDisplayed()
         listed = listed?.copy(elapsedMs = 0)
@@ -217,7 +217,7 @@ class MissionScreensTest {
     @Test
     fun theHeaderShowsTheListedTimeWhenTheLogOnlyStartedARun() {
         mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
-        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Completed, "shop", 0, 0, 0, 0, elapsedMs = 60_000L)
+        listed = MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Completed, "shop", 0, 0, 0, 0, elapsedMs = 60_000L)
         showMission()
         compose.onNodeWithText("1m").assertIsDisplayed()
     }
@@ -232,7 +232,7 @@ class MissionScreensTest {
     @Test
     fun theHeaderCountsTheListedTimeOnOnlyWhileTheMissionRuns() {
         mission = MissionSnapshot(MissionState.Running)
-        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
+        listed = MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
         showMission()
         compose.onNodeWithText("1m").assertIsDisplayed()
         mission = MissionSnapshot(MissionState.Paused)
@@ -241,7 +241,7 @@ class MissionScreensTest {
 
     @Test
     fun theLiveStateWinsOverTheListedOne() {
-        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
+        listed = MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()
         compose.onNodeWithText("Pause").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Paused", ignoreCase = true).fetchSemanticsNodes().size)
@@ -302,8 +302,8 @@ class MissionScreensTest {
     @Test
     fun theListFiltersByStateAndSaysWhenNothingMatches() {
         val rows = listOf(
-            MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 0, 0, null),
-            MissionRow("o2", "box", "Workstation", "Search", MissionState.Completed, "search", 4, 4, 0, 0, null),
+            MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 0, 0, null),
+            MissionRow("o2", MachineId("box"), "Workstation", "Search", MissionState.Completed, "search", 4, 4, 0, 0, null),
         )
         var state by mutableStateOf<MissionsState>(MissionsState.Loaded(emptyList()))
         val opened = mutableListOf<String>()
@@ -394,8 +394,8 @@ class MissionScreensTest {
     fun missionRowsRenderShortPathFormattedTimestampAndRelativeAgeFallback() {
         val realTimeSec = 1_700_000_500L
         val rows = listOf(
-            MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 1_700_000_000L, realTimeSec, null, workingDirectory = "/home/dev/projects/shop"),
-            MissionRow("o2", "box", "Workstation", "Fresh", MissionState.Paused, "app", 0, 0, 0L, 0L, null, workingDirectory = "/work/app"),
+            MissionRow("o1", MachineId("box"), "Workstation", "Checkout", MissionState.Running, "shop", 2, 5, 1_700_000_000L, realTimeSec, null, workingDirectory = "/home/dev/projects/shop"),
+            MissionRow("o2", MachineId("box"), "Workstation", "Fresh", MissionState.Paused, "app", 0, 0, 0L, 0L, null, workingDirectory = "/work/app"),
         )
         compose.setContent {
             FactoryTheme {

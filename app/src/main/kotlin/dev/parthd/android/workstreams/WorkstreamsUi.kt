@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.cloud.CloudFeed
 import dev.parthd.android.cloud.CloudState
@@ -17,7 +18,7 @@ internal const val WORKSTREAMS_SECTION_TAG = "workstreams section"
 
 /** Whether the app can open a workstream's session live now. */
 sealed interface Reach {
-    data class Ready(val machineId: String, val machine: String) : Reach
+    data class Ready(val machineId: MachineId, val machine: String) : Reach
 
     data class Connecting(val machine: String) : Reach
 
@@ -62,7 +63,7 @@ internal fun reachNote(reach: Reach): String? = when (reach) {
 /** The listed machine [session] runs on: its computer, or, for a session with none, the machine on its host. */
 internal fun machineOf(session: SessionRef, machines: List<MachineUi>): MachineUi? {
     val computerId = session.computerId
-    if (computerId != null) return machines.firstOrNull { it.machine.id == computerId }
+    if (computerId != null) return machines.firstOrNull { it.machine.id.value == computerId }
     val hostId = session.hostId ?: return null
     return machines.firstOrNull { it.machine.hostId == hostId }
 }

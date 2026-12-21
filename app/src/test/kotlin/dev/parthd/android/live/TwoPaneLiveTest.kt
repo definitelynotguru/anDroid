@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.android.MachineId
 import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
@@ -87,7 +88,7 @@ class TwoPaneLiveTest {
         val live = LiveDaemon().also { opened = it }
         val id = recorded(live, FIRST)
         val chats = mapOf(id to live.chat(id))
-        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live two panes")))))
+        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, "Live two panes")))))
         val content = show(chats, sidebarTaps = emptyMap())
         waitForText(FIRST)
         compose.onNodeWithTag(SIDEBAR_TAG).assertExists()
@@ -113,7 +114,7 @@ class TwoPaneLiveTest {
         val first = recorded(live, FIRST)
         val second = recorded(live, SECOND)
         val chats = mapOf(first to live.chat(first), second to live.chat(second))
-        router = NavRouter(NavStack(listOf(Screen.Inbox, Screen.Session(OpenSession(LIVE_MACHINE, first, "First")))))
+        router = NavRouter(NavStack(listOf(Screen.Inbox, Screen.Session(OpenSession(MachineId(LIVE_MACHINE), first, "First")))))
         show(chats, sidebarTaps = mapOf("Open second" to second))
         waitForText(FIRST)
         shot(live, "two-pane-sidebar-tap-before")
@@ -139,10 +140,10 @@ class TwoPaneLiveTest {
         cleanups += { chats.close(LIVE_MACHINE, id) }
         val events = CopyOnWriteArrayList<String>()
         router = NavRouter(
-            initial = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out")))),
+            initial = NavStack(listOf(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, "Live log out")))),
             closeChat = { machineId, sessionId ->
                 events += "closed $sessionId"
-                chats.close(machineId, sessionId)
+                chats.close(machineId.value, sessionId)
             },
             onLogOut = { events += SIGNED_OUT },
         )
@@ -207,7 +208,7 @@ class TwoPaneLiveTest {
                         Column {
                             BasicText("Sidebar")
                             sidebarTaps.forEach { (label, id) ->
-                                BasicText(label, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(LIVE_MACHINE, id, "")), sidebar) })
+                                BasicText(label, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, "")), sidebar) })
                             }
                         }
                     },

@@ -15,7 +15,7 @@ enum class ConnectionMode { RELAY, DIRECT, AUTO }
 data class DirectEndpoint(val url: String)
 
 data class Machine(
-    val id: String,
+    val id: MachineId,
     val name: String,
     val kind: Kind,
     val relayClientUrl: String,
@@ -35,9 +35,10 @@ data class MachinePrefs(val mode: ConnectionMode = ConnectionMode.RELAY, val dir
 private val machineOrder = compareBy<Machine>({ it.kind.ordinal }, { it.name.lowercase() }, { it.id })
 
 fun mergeMachines(computers: List<Computer>, prefs: Map<MachineId, MachinePrefs>): List<Machine> = computers.filter { it.id.isNotBlank() }.map { computer ->
-    val pref = prefs[MachineId(computer.id)] ?: MachinePrefs()
+    val id = MachineId(computer.id)
+    val pref = prefs[id] ?: MachinePrefs()
     Machine(
-        id = computer.id,
+        id = id,
         name = computer.name,
         kind = if (computer.providerType == "byom") Kind.BYOM else Kind.MANAGED,
         relayClientUrl = computer.relayUrl,

@@ -85,7 +85,7 @@ class SettingsScreenshotTest {
     @Test fun settingsDraculaDark() = settings("settings-dracula-dark", dracula, dark = true)
 
     private fun home(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
         Box(Modifier.size(400.dp, 800.dp)) {
             NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _, _ -> true })

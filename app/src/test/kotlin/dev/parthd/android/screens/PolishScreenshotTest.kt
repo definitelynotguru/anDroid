@@ -155,7 +155,7 @@ class PolishScreenshotTest {
     private var turn by mutableStateOf<FirstTurn?>(null)
 
     private fun newSession(name: String, pickOther: Boolean) {
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", NonBlankString("Model One"))))
         compose.screenshot(name, prepare = {
             onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
@@ -182,7 +182,7 @@ class PolishScreenshotTest {
 
     @Test
     fun missionControlAtTheTop() {
-        val rows = (1..12).map { MissionRow("o$it", "box", "Workstation", "Mission %02d".format(it), MissionState.Running, "shop", 0, 0, 1_000L - it, 0, null) }
+        val rows = (1..12).map { MissionRow("o$it", MachineId("box"), "Workstation", "Mission %02d".format(it), MissionState.Running, "shop", 0, 0, 1_000L - it, 0, null) }
         compose.screenshot("qa-c-mission-control-top") {
             Box(Modifier.size(400.dp, 800.dp)) { MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true) }
         }

@@ -19,7 +19,10 @@ import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import java.util.EnumSet
+import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
@@ -187,7 +190,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                 childCalls += ChildCallRecord(
                     callerId = id,
                     calleeId = calleeId,
-                    calleeName = node.methodName ?: resolved.name,
+                    calleeName = node.methodName ?: resolved.name.substringBefore('-'),
                     location = context.getLocation(node),
                     suppressed = context.driver.isSuppressed(context, ISSUE, node),
                     activeScopes = activeScopesAt(node, scopes),
@@ -202,8 +205,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
         methodsById[id] = ComposableMethod(
             id = id,
-            name = method.name,
-            isPrivate = context.evaluator.isPrivate(method),
+            name = method.name.substringBefore('-'),
+            isPrivate = isPrivateMethod(context, method),
             paramNames = method.uastParameters.map { it.name },
             inPlaceParamDeps = analyzeInPlaceParams(context, method, body),
             stateCalls = stateCalls,
@@ -397,7 +400,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         method.uAnnotations.any { it.qualifiedName == COMPOSABLE_FQN }
 
     private fun isComposablePsi(context: JavaContext, method: PsiMethod): Boolean =
-        context.evaluator.getAnnotation(method, COMPOSABLE_FQN) != null
+        context.evaluator.getAnnotation(method, COMPOSABLE_FQN) != null ||
+            (method.toUElement() as? UMethod)?.let(::isComposable) == true
 
     private fun isExternalPackage(context: JavaContext, method: PsiMethod): Boolean {
         val pkg = context.evaluator.getPackage(method)?.qualifiedName.orEmpty()
@@ -437,6 +441,9 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         }
 
         if (isNullableParam(param)) return null
+        if (isMachineIdParam(param)) {
+            return EntityScope(ScopeKey(name, index, listOf(name)), -1, null)
+        }
         val psiClass = (type as? PsiClassType)?.resolve() ?: return null
         val qname = psiClass.qualifiedName ?: return null
         if (!qname.startsWith(DOMAIN_PACKAGE_PREFIX)) return null
@@ -446,13 +453,36 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         return EntityScope(ScopeKey(name, index, parts), -1, null)
     }
 
+    private fun isMachineIdParam(param: UParameter): Boolean {
+        val resolvedQname = (param.type as? PsiClassType)?.resolve()?.qualifiedName
+        if (resolvedQname == MACHINE_ID_FQN) return true
+        val ktParam = param.sourcePsi as? KtParameter ?: return false
+        return analyze(ktParam) {
+            ktParam.returnType.expandedSymbol?.classId?.asFqNameString() == MACHINE_ID_FQN
+        }
+    }
+
+    private fun isPrivateMethod(context: JavaContext, method: UMethod): Boolean =
+        context.evaluator.isPrivate(method) ||
+            (method.sourcePsi as? KtModifierListOwner)?.hasModifier(KtTokens.PRIVATE_KEYWORD) == true
+
     private fun entityKeyPartsForClass(rootName: String, psiClass: PsiClass): List<String> {
         val hasMachineId = hasReadableProperty(psiClass, "machineId")
+        val hasRequestId = hasReadableProperty(psiClass, "requestId")
+        if (hasMachineId && hasRequestId) {
+            return listOf("$rootName.machineId", "$rootName.requestId")
+        }
         val hasSessionId = hasReadableProperty(psiClass, "sessionId")
         if (hasMachineId && hasSessionId) {
             return listOf("$rootName.machineId", "$rootName.sessionId")
         }
-        if (hasReadableProperty(psiClass, "requestId")) {
+        if (hasMachineId && hasReadableProperty(psiClass, "id")) {
+            return listOf("$rootName.machineId", "$rootName.id")
+        }
+        if (hasMachineId && hasReadableProperty(psiClass, "path")) {
+            return listOf("$rootName.machineId", "$rootName.path")
+        }
+        if (hasRequestId) {
             return listOf("$rootName.requestId")
         }
         for (prop in listOf("machineId", "sessionId", "orchestratorId")) {
@@ -473,12 +503,26 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     }
 
     private fun hasReadableProperty(psiClass: PsiClass, propertyName: String): Boolean =
-        findReadableGetter(psiClass, propertyName) != null
+        findReadableGetter(psiClass, propertyName) != null || hasKotlinReadableProperty(psiClass, propertyName, HashSet())
+
+    private fun hasKotlinReadableProperty(psiClass: PsiClass, propertyName: String, visited: MutableSet<PsiClass>): Boolean {
+        if (!visited.add(psiClass)) return false
+        val ktClass = psiClass.navigationElement as? KtClassOrObject
+        if (ktClass != null) {
+            if (ktClass.primaryConstructorParameters.any { it.hasValOrVar() && it.name == propertyName && !it.hasModifier(KtTokens.PRIVATE_KEYWORD) }) {
+                return true
+            }
+            if (ktClass.declarations.any { it is KtProperty && it.name == propertyName && !it.hasModifier(KtTokens.PRIVATE_KEYWORD) }) {
+                return true
+            }
+        }
+        return psiClass.supers.any { hasKotlinReadableProperty(it, propertyName, visited) }
+    }
 
     private fun findReadableGetter(psiClass: PsiClass, propertyName: String): PsiMethod? {
         val getter = "get${propertyName.replaceFirstChar(Char::uppercase)}"
         return psiClass.allMethods.firstOrNull { method ->
-            (method.name == getter || method.name.startsWith("$getter$")) &&
+            (method.name == getter || method.name.startsWith("$getter$") || method.name.startsWith("$getter-")) &&
                 method.parameterList.isEmpty &&
                 !method.hasModifierProperty(PsiModifier.PRIVATE) &&
                 !method.hasModifierProperty(PsiModifier.STATIC)
@@ -872,7 +916,10 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun isNullableParam(param: UParameter): Boolean {
         val ktParam = param.sourcePsi as? KtParameter
-        if (ktParam != null) return ktParam.typeReference?.typeElement is KtNullableType
+        if (ktParam != null) {
+            return ktParam.typeReference?.typeElement is KtNullableType ||
+                analyze(ktParam) { ktParam.returnType.isMarkedNullable }
+        }
         return param.uAnnotations.any { it.qualifiedName?.endsWith(".Nullable") == true }
     }
 
@@ -901,6 +948,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         private const val COMPOSE_TEXT_INPUT_PKG = "androidx.compose.foundation.text.input"
         private const val COMPOSE_LAZY_PKG = "androidx.compose.foundation.lazy"
         private const val DOMAIN_PACKAGE_PREFIX = "dev.parthd."
+        private const val MACHINE_ID_FQN = "dev.parthd.android.MachineId"
         private val EXTERNAL_PKG_PREFIXES = listOf("androidx", "kotlin", "kotlinx", "java", "android")
         private val KOTLIN_STDLIB_INLINE_PACKAGES = setOf(
             "kotlin",
@@ -987,9 +1035,15 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         private val ENTITY_TYPE_HINTS = setOf(
             "Workstream",
             "Machine",
+            "MachineId",
             "MachineUi",
             "Session",
+            "SessionKey",
             "SessionSummary",
+            "SearchMatch",
+            "OpenSession",
+            "RequestKey",
+            "FolderKey",
             "AskUserRequest",
             "PermissionRequest",
             "PendingRequest",

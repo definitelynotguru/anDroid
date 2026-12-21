@@ -44,7 +44,7 @@ import kotlin.time.toJavaDuration
 
 /** One session a search matched, with its first snippet and hit count. */
 data class SearchMatch(
-    val machineId: String,
+    val machineId: MachineId,
     val sessionId: String,
     val title: String?,
     /** Unix epoch milliseconds. */
@@ -53,7 +53,7 @@ data class SearchMatch(
     /** Exact occurrence count for this session when supplied by the backend, else null. */
     val matchCount: Int? = null,
 ) {
-    val key: SessionKey get() = SessionKey(MachineId(machineId), sessionId)
+    val key: SessionKey get() = SessionKey(machineId, sessionId)
 }
 
 /** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
@@ -171,7 +171,7 @@ class SessionSearch(
         val snippet: Snippet?,
     ) {
         fun on(machineId: MachineId, title: String? = this.title): SearchMatch = SearchMatch(
-            machineId = machineId.value,
+            machineId = machineId,
             sessionId = sessionId,
             title = title,
             updatedAt = updatedAt,
@@ -337,7 +337,7 @@ class SessionSearch(
         var startCloud = false
         searchTicket.commit { core ->
             val currentOnCloud = (core.state as? SearchState.Results)?.onCloud.orEmpty()
-            val uncovered = listed.map { MachineId(it.id) }.filter { it !in ready && it !in core.askedOn && it !in currentOnCloud && (machineIds == null || it in machineIds) }
+            val uncovered = listed.map { it.id }.filter { it !in ready && it !in core.askedOn && it !in currentOnCloud && (machineIds == null || it in machineIds) }
             if (uncovered.isEmpty()) return@commit core
             val first = core.cloud == Cloud.Off
             startCloud = first
@@ -415,12 +415,11 @@ class SessionSearch(
 
     /** The listed machine a session ran on: by its computer id, else by its host id. */
     private fun placed(host: SessionHost, listed: List<Machine>): MachineId? {
-        val id = listed.firstOrNull { it.id == host.computerId }?.id ?: host.hostId?.let { id -> listed.firstOrNull { it.hostId == id }?.id }
-        return id?.let(::MachineId)
+        return listed.firstOrNull { it.id.value == host.computerId }?.id ?: host.hostId?.let { id -> listed.firstOrNull { it.hostId == id }?.id }
     }
 
     private fun replaced(matches: List<SearchMatch>, machineId: MachineId, found: List<SearchMatch>): List<SearchMatch> =
-        (matches.filter { it.machineId != machineId.value } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
+        (matches.filter { it.machineId != machineId } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
 
     private suspend fun searchOne(machineId: MachineId, stretch: ReadyStretch, text: String): List<SearchMatch>? {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = LIMIT_HITS_PER_SESSION, contextChars = CONTEXT_CHARS)

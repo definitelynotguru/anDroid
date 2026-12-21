@@ -237,7 +237,7 @@ class UnreadLiveTest {
      */
     private fun showUnreadRow(lane: Lane, key: SessionKey, title: String, timeout: Long) {
         compose.waitUntil(timeout) { statusOf(lane, key) == SessionStatus.Unread }
-        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId.value, key.sessionId))
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId, key.sessionId))
         compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText(title) and isUnread).fetchSemanticsNodes().isNotEmpty() }
     }
 
@@ -301,11 +301,11 @@ class UnreadLiveTest {
             onSearch = { _, _ -> },
             onRetry = {},
             onBack = {},
-            onOpen = { machineId, sessionId, _ -> lane.unread.view(SessionKey(MachineId(machineId), sessionId)) },
+            onOpen = { machineId, sessionId, _ -> lane.unread.view(SessionKey(machineId, sessionId)) },
         )
     }
 
-    private fun machine() = MachineUi(Machine(LIVE_MACHINE, MACHINE_NAME, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private fun machine() = MachineUi(Machine(MachineId(LIVE_MACHINE), MACHINE_NAME, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private fun title() = "$TITLE ${UUID.randomUUID().toString().take(8)}"
 

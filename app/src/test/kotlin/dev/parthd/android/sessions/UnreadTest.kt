@@ -38,7 +38,7 @@ class UnreadTest {
     fun tearDown() = scope.cancel()
 
     private fun session(id: String = "s1", status: SessionStatus, machine: String = "box", updatedAt: Long = 100, title: String = "Fix the login bug") =
-        SessionSummary(id, machine, title, status, "/work/app", updatedAt)
+        SessionSummary(id, MachineId(machine), title, status, "/work/app", updatedAt)
 
     private val s1 = SessionKey(MachineId("box"), "s1")
 

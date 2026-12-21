@@ -102,7 +102,7 @@ class QaPolishLiveTest {
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Build a stopwatch", skipAgentLoop = true)) }
         val loadTitle = live.rawLoadSession(id)["session"]?.jsonObject?.get("title")?.jsonPrimitive?.content
         val sessions = runBlocking { live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions }
-        val listed = missionRows(LIVE_MACHINE, "Live", sessions).single { it.sessionId == id }
+        val listed = missionRows(MachineId(LIVE_MACHINE), "Live", sessions).single { it.sessionId == id }
         val raw = sessions.single { it.sessionId == id }
         println("LIVE load_session title=$loadTitle listed title=${listed.title} session title=${raw.title} mission title=${raw.mission?.title}")
         val chat = live.chat(id)

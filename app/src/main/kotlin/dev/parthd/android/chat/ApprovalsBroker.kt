@@ -22,18 +22,18 @@ import kotlinx.coroutines.launch
 
 /** A server request waiting on the user. [requestId] is the JSON-RPC id, unique per machine. */
 sealed interface PendingRequest {
-    val machineId: String
+    val machineId: MachineId
     val sessionId: String
     val requestId: String
-    val key: RequestKey get() = RequestKey(MachineId(machineId), requestId)
-    val sessionKey: SessionKey get() = SessionKey(MachineId(machineId), sessionId)
+    val key: RequestKey get() = RequestKey(machineId, requestId)
+    val sessionKey: SessionKey get() = SessionKey(machineId, sessionId)
 
-    data class Permission(override val machineId: String, val request: PermissionRequest) : PendingRequest {
+    data class Permission(override val machineId: MachineId, val request: PermissionRequest) : PendingRequest {
         override val sessionId get() = request.sessionId
         override val requestId get() = request.requestId
     }
 
-    data class Question(override val machineId: String, val request: AskUserRequest) : PendingRequest {
+    data class Question(override val machineId: MachineId, val request: AskUserRequest) : PendingRequest {
         override val sessionId get() = request.sessionId
         override val requestId get() = request.requestId
     }
@@ -78,10 +78,10 @@ class ApprovalsBroker : ServerRequestBroker {
 
     override fun handlersFor(machineId: MachineId): ServerRequestHandlers = object : ServerRequestHandlers {
         override suspend fun onPermission(request: PermissionRequest): PermissionAnswer =
-            await(PendingRequest.Permission(machineId.value, request)) as PermissionAnswer
+            await(PendingRequest.Permission(machineId, request)) as PermissionAnswer
 
         override suspend fun onAskUser(request: AskUserRequest): AskUserAnswer =
-            await(PendingRequest.Question(machineId.value, request)) as AskUserAnswer
+            await(PendingRequest.Question(machineId, request)) as AskUserAnswer
     }
 
     /** False when the request is gone: answered elsewhere, or its connection dropped. */

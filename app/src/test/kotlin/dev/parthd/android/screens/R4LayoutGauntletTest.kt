@@ -236,8 +236,8 @@ class R4LayoutGauntletTest {
 
     @Test
     fun machineProjectSheetPassesGauntlet() {
-        val local = MachineUi(Machine("m1", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val cloud = MachineUi(Machine("m2", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val local = MachineUi(Machine(MachineId("m1"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val cloud = MachineUi(Machine(MachineId("m2"), "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula"), null, ConnectionMode.RELAY), MachineStatus.Online)
         compose.runLayoutGauntlet(content = {
             Box(Modifier.fillMaxSize()) {
                 BottomSheet(visible = true, onDismiss = {}) {
@@ -259,7 +259,7 @@ class R4LayoutGauntletTest {
 
     @Test
     fun machineConnectionSheetPassesGauntlet() {
-        val local = MachineUi(Machine("m1", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val local = MachineUi(Machine(MachineId("m1"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid"), null, ConnectionMode.RELAY), MachineStatus.Online)
         compose.runLayoutGauntlet(content = {
             Box(Modifier.fillMaxSize()) {
                 MachineSheet(

@@ -105,7 +105,7 @@ class WorkstreamsUiLiveTest {
     private fun machines(): List<MachineUi> = runBlocking {
         val computers = rest().listComputers()
         mergeMachines(computers, emptyMap()).map { machine ->
-            MachineUi(machine, machineStatus(machine.kind, computers.first { it.id == machine.id }.status, null))
+            MachineUi(machine, machineStatus(machine.kind, computers.first { it.id == machine.id.value }.status, null))
         }
     }
 
@@ -195,7 +195,7 @@ class WorkstreamsUiLiveTest {
                 val chat = ChatController(computerId, workstream.id, MutableStateFlow(mapOf(MachineId(computerId) to checkNotNull(connection.readyStretch.value))), CredentialSource { Credential.ApiKey(key()) }, broker, scope)
                 cleanups += chat::close
                 shown = {
-                    WorkstreamScreen(state, workstream.id, "", { Reach.Ready(computerId, "relay") }, chatMachine = computerId, onBack = {}, onOpen = {}, orchestratorChat = {
+                    WorkstreamScreen(state, workstream.id, "", { Reach.Ready(MachineId(computerId), "relay") }, chatMachine = MachineId(computerId), onBack = {}, onOpen = {}, orchestratorChat = {
                         ChatScreen(chat, null, onBack = {}, embedded = true)
                     })
                 }

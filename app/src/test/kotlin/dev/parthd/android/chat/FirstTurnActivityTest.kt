@@ -78,7 +78,7 @@ class FirstTurnActivityTest {
     private val daemons = DaemonHarness(broker)
     private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val cleanups = mutableListOf<() -> Unit>()
-    private val harbor = MachineUi(Machine("box", "Harbor", Kind.BYOM, "", "", listOf("/home/dev/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val harbor = MachineUi(Machine(MachineId("box"), "Harbor", Kind.BYOM, "", "", listOf("/home/dev/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
         listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"))),
@@ -135,7 +135,7 @@ class FirstTurnActivityTest {
     @Composable
     private fun Shell(chats: ChatSessions, openSession: MutableStateFlow<OpenSession?> = MutableStateFlow(null)) {
         val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
-        SideEffect { router.bind(closeChat = chats::close) }
+        SideEffect { router.bind(closeChat = { m, s -> chats.close(m.value, s) }) }
         val sidebar = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
         val saved = rememberSaveableStateHolder()
         val turns by chats.turns.collectAsState()
@@ -144,7 +144,7 @@ class FirstTurnActivityTest {
         LaunchedEffect(started) {
             started?.let {
                 chats.acknowledge(it)
-                router.requestLandNewSession(OpenSession(it.machineId.value, it.sessionId, ""))
+                router.requestLandNewSession(OpenSession(it.machineId, it.sessionId, ""))
             }
         }
         LaunchedEffect(requested) {
@@ -166,7 +166,7 @@ class FirstTurnActivityTest {
                             defaults = { defaults },
                             onLoadDefaults = {},
                             turn = turns.onNewSession(),
-                            onStart = chats::create,
+                            onStart = { m, cwd, s, msg, r -> chats.create(m.value, cwd, s, msg, r) },
                             turns = turns,
                             onDiscardTurn = chats::discardTurn,
                         )
@@ -175,7 +175,7 @@ class FirstTurnActivityTest {
                 screen = { screen ->
                     when (screen) {
                         is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
-                            ChatScreen(chats.open(screen.open.machineId, screen.open.sessionId), null, onBack = { router.requestClose(screen) })
+                            ChatScreen(chats.open(screen.open.machineId.value, screen.open.sessionId), null, onBack = { router.requestClose(screen) })
                         }
                         else -> BasicText("Other")
                     }
@@ -228,7 +228,7 @@ class FirstTurnActivityTest {
         activeChats = secondChats
         secondChats.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
 
-        openRequest.value = OpenSession("box", sessionId, "")
+        openRequest.value = OpenSession(MachineId("box"), sessionId, "")
         compose.waitUntil(5_000) { runCatching { composer() == PROMPT }.getOrDefault(false) }
         compose.waitUntil(5_000) { secondChats.open("box", sessionId).status.value == ChatStatus.Ready }
         compose.onNode(hasContentDescription("Send")).performClick()
@@ -255,7 +255,7 @@ class FirstTurnActivityTest {
         FirstTurnStore(appContext).save(listOf(FirstTurn("a1", PROMPT, "box", "/home/dev/app", phase = FirstTurnPhase.Refused("s1", "busy"))))
 
         val chats = sessions()
-        val openRequest = MutableStateFlow<OpenSession?>(OpenSession("box", "s1", ""))
+        val openRequest = MutableStateFlow<OpenSession?>(OpenSession(MachineId("box"), "s1", ""))
         val content: @Composable () -> Unit = { Shell(chats, openRequest) }
         compose.setContent(content)
         compose.waitUntil(5_000) { runCatching { composer() == PROMPT }.getOrDefault(false) }

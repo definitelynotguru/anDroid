@@ -133,7 +133,7 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         val defaults = sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box"))
         assertEquals("m1", defaults.settings.modelId)
         assertEquals(listOf("m1", "m3"), defaults.models.map { it.id })
@@ -217,13 +217,13 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.list_models"))
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         daemon.awaitCalls("daemon.list_models", 1)
         delay(200)
         assertFalse(MachineId("box") in sessions.defaults.value)
 
         daemon.failing = emptySet()
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         assertEquals(listOf("m1", "m3"), sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box")).models.map { it.id })
     }
 
@@ -232,12 +232,12 @@ class ChatSessionsTest {
         val answer = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         assertEquals("high", sessions.defaults.await { MachineId("box") in it }.getValue(MachineId("box")).settings.autonomyLevel)
 
         daemon.defaultSettings = """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"off"}"""
         daemon.beforeAnswer = { method -> if (method == "daemon.get_default_settings") answer.await(5, TimeUnit.SECONDS) }
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         daemon.awaitCalls("daemon.get_default_settings", 2)
         assertEquals("high", sessions.defaults.value.getValue(MachineId("box")).settings.autonomyLevel)
         answer.countDown()
@@ -277,7 +277,7 @@ class ChatSessionsTest {
     fun signingOutForgetsEveryMachinesDefaults() = runBlocking<Unit> {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
-        sessions.loadDefaults("box")
+        sessions.loadDefaults(MachineId("box"))
         sessions.defaults.await { MachineId("box") in it }
 
         connections.value = emptyMap()

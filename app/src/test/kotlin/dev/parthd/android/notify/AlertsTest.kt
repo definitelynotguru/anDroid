@@ -76,11 +76,11 @@ class AlertsTest {
     @Test
     fun aQuestionShowsItsFirstQuestionWithNoButtons() {
         val question = AskUserRequest("s1", "q1", "tool-1", listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red")), AskUserQuestion(2, "Name", "Name it", emptyList())))
-        val alert = inputAlert(PendingRequest.Question("box", question), "Fix the build")
+        val alert = inputAlert(PendingRequest.Question(MachineId("box"), question), "Fix the build")
         assertEquals("Pick a color", alert.text)
         assertNull(alert.approve)
         assertNull(alert.deny)
-        assertEquals("", inputAlert(PendingRequest.Question("box", question.copy(questions = emptyList())), "Fix the build").text)
+        assertEquals("", inputAlert(PendingRequest.Question(MachineId("box"), question.copy(questions = emptyList())), "Fix the build").text)
     }
 
     @Test
@@ -91,7 +91,7 @@ class AlertsTest {
                 {"toolUse":{"id":"t2","name":"Edit","input":{"file_path":"a.kt"}},"confirmationType":"edit"}],
                 "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
         )
-        val alert = inputAlert(PendingRequest.Permission("box", request), "Fix the build")
+        val alert = inputAlert(PendingRequest.Permission(MachineId("box"), request), "Fix the build")
         assertEquals("Clean the build: rm -rf build (+1 more)", alert.text)
         assertEquals("Fix the build", alert.sessionTitle)
         assertEquals("3:box/r1", alert.tag)
@@ -155,7 +155,7 @@ class AlertsTest {
         assertNull(denyOption(blankDeny))
     }
 
-    private fun session(status: SessionStatus) = SessionSummary("s1", "box", "Fix the build", status, "/repo", 0)
+    private fun session(status: SessionStatus) = SessionSummary("s1", MachineId("box"), "Fix the build", status, "/repo", 0)
 
     private fun permission(type: String, options: String = """[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]""") = decode(
         """{"sessionId":"s1","requestId":"r1","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"$type"}],"options":$options}""",

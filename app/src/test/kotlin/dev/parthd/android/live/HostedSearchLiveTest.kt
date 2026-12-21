@@ -128,9 +128,9 @@ class HostedSearchLiveTest {
         live.screenshot(compose, "hosted-search-machine-ready", prepare = {
             onNode(hasSetTextAction()).performTextInput(token)
             awaitMatch(search, id)
-            ready.value = mapOf(MachineId(byom.id) to checkNotNull(live.connection.readyStretch.value))
+            ready.value = mapOf(byom.id to checkNotNull(live.connection.readyStretch.value))
             waitUntil(INDEX_MS) {
-                (search.state.value as SearchState.Results).let { it.searching.isEmpty() && MachineId(byom.id) in it.asked && it.matches.any { m -> m.sessionId == id } }
+                (search.state.value as SearchState.Results).let { it.searching.isEmpty() && byom.id in it.asked && it.matches.any { m -> m.sessionId == id } }
             }
             waitUntil(LOAD_MS) { count(title(token)) > 0 }
         }) { screen(search, machines) }
@@ -217,7 +217,7 @@ class HostedSearchLiveTest {
             onSearch = search::search,
             onRetry = search::retry,
             onBack = {},
-            onOpen = { machine, session, _ -> onOpen(machine, session) },
+            onOpen = { machine, session, _ -> onOpen(machine.value, session) },
         )
     }
 

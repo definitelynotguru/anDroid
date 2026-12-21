@@ -319,7 +319,7 @@ class Notifier(
             .setSubText(context.getString(R.string.notify_needs_input))
             .setStyle(Notification.BigTextStyle().bigText(alert.text))
             .setCategory(Notification.CATEGORY_REMINDER)
-            .setContentIntent(openIntent(context, alert.machineId, alert.sessionId))
+            .setContentIntent(openIntent(context, alert.machineId.value, alert.sessionId))
             .setAutoCancel(true)
         alert.deny?.let { builder.addAction(action(alert, it, R.string.notify_deny)) }
         alert.approve?.let { builder.addAction(action(alert, it, R.string.notify_approve)) }
@@ -329,8 +329,8 @@ class Notifier(
     private fun action(alert: InputAlert, option: String, label: Int): Notification.Action {
         val intent = Intent(context, AlertActionReceiver::class.java)
             // The request is part of the identity, so FLAG_UPDATE_CURRENT can never point an old button at a new request.
-            .setData("dev-parthd-answer://${Uri.encode(alert.machineId)}/${Uri.encode(alert.requestId)}/${Uri.encode(option)}".toUri())
-            .putExtra(EXTRA_MACHINE, alert.machineId)
+            .setData("dev-parthd-answer://${Uri.encode(alert.machineId.value)}/${Uri.encode(alert.requestId)}/${Uri.encode(option)}".toUri())
+            .putExtra(EXTRA_MACHINE, alert.machineId.value)
             .putExtra(EXTRA_REQUEST, alert.requestId)
             .putExtra(EXTRA_OPTION, option)
         val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -341,7 +341,7 @@ class Notifier(
         .setSmallIcon(R.drawable.ic_bot)
         .setContentTitle(context.getString(R.string.notify_finished))
         .setContentText(session.title)
-        .setContentIntent(openIntent(context, session.machineId, session.id))
+        .setContentIntent(openIntent(context, session.machineId.value, session.id))
         .setAutoCancel(true)
         .build()
 

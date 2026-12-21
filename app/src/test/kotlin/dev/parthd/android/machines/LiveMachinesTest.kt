@@ -83,9 +83,9 @@ class LiveMachinesTest {
         setForeground(true)
         val settled = withTimeout(60.seconds) {
             machines.first { list ->
-                list.any { it.machine.id == LIVE_CACHYOS && it.status in setOf(MachineStatus.Online, MachineStatus.Offline, MachineStatus.AuthRejected) }
+                list.any { it.machine.id == MachineId(LIVE_CACHYOS) && it.status in setOf(MachineStatus.Online, MachineStatus.Offline, MachineStatus.AuthRejected) }
             }
-        }.single { it.machine.id == LIVE_CACHYOS }
+        }.single { it.machine.id == MachineId(LIVE_CACHYOS) }
         if (settled.status != MachineStatus.Online) {
             debug.entries.filter { it.category != Category.Frame }.forEach { println(debug.redact("${it.category} ${it.machine} ${it.message} ${it.data}")) }
         }
@@ -99,9 +99,9 @@ class LiveMachinesTest {
         val machines = mergeMachines(FactoryRest(apiKey!!, OkHttpClient()).listComputers(), emptyMap())
 
         val byId = machines.associateBy { it.id }
-        assertEquals(Kind.MANAGED, byId.getValue("c013dca0-a744-4950-9eaa-e1665d0a4a50").kind)
-        assertEquals(Kind.BYOM, byId.getValue(LIVE_CACHYOS).kind)
-        assertTrue(machines.all { it.relayClientUrl == "wss://relay.factory.ai/v0/computer/${it.id}/client" })
+        assertEquals(Kind.MANAGED, byId.getValue(MachineId("c013dca0-a744-4950-9eaa-e1665d0a4a50")).kind)
+        assertEquals(Kind.BYOM, byId.getValue(MachineId(LIVE_CACHYOS)).kind)
+        assertTrue(machines.all { it.relayClientUrl == "wss://relay.factory.ai/v0/computer/${it.id.value}/client" })
     }
 
     /** A running aevum gets one real `/activity`; a paused one gets nothing and stays paused. cachyos never does. */
@@ -116,9 +116,9 @@ class LiveMachinesTest {
         try {
             machines.setForeground(true)
             val aevum = withTimeout(60.seconds) {
-                machines.machines.first { list -> list.any { it.machine.id == LIVE_AEVUM && it.status in setOf(MachineStatus.Online, MachineStatus.Paused) } }
-            }.single { it.machine.id == LIVE_AEVUM }
-            val stops = listOf(machines.keepAwake(LIVE_AEVUM), machines.keepAwake(LIVE_CACHYOS))
+                machines.machines.first { list -> list.any { it.machine.id == MachineId(LIVE_AEVUM) && it.status in setOf(MachineStatus.Online, MachineStatus.Paused) } }
+            }.single { it.machine.id == MachineId(LIVE_AEVUM) }
+            val stops = listOf(machines.keepAwake(MachineId(LIVE_AEVUM)), machines.keepAwake(MachineId(LIVE_CACHYOS)))
             try {
                 if (aevum.status == MachineStatus.Online) {
                     val started = System.currentTimeMillis()
@@ -133,7 +133,7 @@ class LiveMachinesTest {
                 } else {
                     delay(10.seconds)
                     assertEquals(emptyList<RecordingDebugLog.Entry>(), activity())
-                    assertEquals(MachineStatus.Paused, machines.machines.first().single { it.machine.id == LIVE_AEVUM }.status)
+                    assertEquals(MachineStatus.Paused, machines.machines.first().single { it.machine.id == MachineId(LIVE_AEVUM) }.status)
                 }
             } finally {
                 stops.forEach { it() }
@@ -158,7 +158,7 @@ class LiveMachinesTest {
         val sessions = SessionsRepository(
             scope = sessionsScope,
             connections = machines.readyConnections,
-            machineNames = machines.machines.map { list -> list.associate { MachineId(it.machine.id) to it.machine.name } },
+            machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } },
         )
         try {
             val started = System.nanoTime()
@@ -166,8 +166,8 @@ class LiveMachinesTest {
             val readyMs = (System.nanoTime() - started) / 1_000_000
 
             val groups = withTimeout(60.seconds) {
-                sessions.state.first { state -> state is SessionsState.Loaded && state.groups.any { it.machineId == LIVE_CACHYOS } } as SessionsState.Loaded
-            }.groups.filter { it.machineId == LIVE_CACHYOS }
+                sessions.state.first { state -> state is SessionsState.Loaded && state.groups.any { it.machineId == MachineId(LIVE_CACHYOS) } } as SessionsState.Loaded
+            }.groups.filter { it.machineId == MachineId(LIVE_CACHYOS) }
             val groupsMs = (System.nanoTime() - started) / 1_000_000
             val shown = groups.flatMap { it.sessions }
             assertTrue(groups.isNotEmpty())

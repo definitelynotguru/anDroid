@@ -161,8 +161,8 @@ class ChatController internal constructor(
     private val loadTimeout: Duration = LOAD_TIMEOUT,
     private val putBackRetry: Duration = PUT_BACK_RETRY,
 ) {
-    private val machineKey = MachineId(machineId)
-    private val key = SessionKey(machineKey, sessionId)
+    internal val machineKey = MachineId(machineId)
+    internal val key = SessionKey(machineKey, sessionId)
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
 
     /** The first message that waits in this session after the daemon did not take it. */
@@ -2075,20 +2075,18 @@ class ChatSessions(
         true
     }
 
-    fun keepLegacy(machineId: String, model: ModelInfo) {
+    fun keepLegacy(machineId: MachineId, model: ModelInfo) {
         if (synchronized(open) { closed }) return
-        val id = MachineId(machineId)
-        connections.value[id]?.let { legacy.keep(id, it, model.id) }
+        connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
     }
 
     /**
      * `daemon.get_default_settings` and `daemon.list_models`, fetched again on every call since they
      * can change between sheet opens. The cached ones stay in [defaults] until the answer replaces them.
      */
-    fun loadDefaults(machineId: String) {
+    fun loadDefaults(machineId: MachineId) {
         if (synchronized(open) { closed }) return
-        val id = MachineId(machineId)
-        val stretch = connections.value[id] ?: return
+        val stretch = connections.value[machineId] ?: return
         workScope.launch {
             val since = legacy.mark()
             val settings = when (val outcome = stretch.callOutcome(DaemonMethods.GetDefaultSettings, NoParams)) {
@@ -2098,7 +2096,7 @@ class ChatSessions(
                     return@launch
                 }
             }
-            legacy.loaded(id, settings.legacyModelOverrides, since)
+            legacy.loaded(machineId, settings.legacyModelOverrides, since)
             val modelId = settings.modelId ?: return@launch
             val models = listModels(stretch, debug) ?: return@launch
             val start = SessionSettings(
@@ -2109,7 +2107,7 @@ class ChatSessions(
                 availableAutonomyLevels = settings.availableAutonomyLevels,
             )
             synchronized(open) {
-                if (!closed) _defaults.update { it + (id to SessionDefaults(start, models)) }
+                if (!closed) _defaults.update { it + (machineId to SessionDefaults(start, models)) }
             }
         }
     }

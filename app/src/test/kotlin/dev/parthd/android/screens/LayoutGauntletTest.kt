@@ -177,15 +177,15 @@ class LayoutGauntletTest {
 
     private val machines = listOf(
         MachineUi(
-            Machine("box-1", "Production Build Workstation East-01", Kind.BYOM, "", "", recentFolders, null, ConnectionMode.RELAY),
+            Machine(MachineId("box-1"), "Production Build Workstation East-01", Kind.BYOM, "", "", recentFolders, null, ConnectionMode.RELAY),
             MachineStatus.Online,
         ),
         MachineUi(
-            Machine("box-2", "Cloud Runner Secondary West-02", Kind.MANAGED, "", "", listOf("/srv/app"), null, ConnectionMode.RELAY),
+            Machine(MachineId("box-2"), "Cloud Runner Secondary West-02", Kind.MANAGED, "", "", listOf("/srv/app"), null, ConnectionMode.RELAY),
             MachineStatus.Online,
         ),
         MachineUi(
-            Machine("box-3", "Staging Verification Laptop North-03", Kind.BYOM, "", "", listOf("/work/edge"), null, ConnectionMode.RELAY),
+            Machine(MachineId("box-3"), "Staging Verification Laptop North-03", Kind.BYOM, "", "", listOf("/work/edge"), null, ConnectionMode.RELAY),
             MachineStatus.Offline,
         ),
     )
@@ -300,22 +300,22 @@ class LayoutGauntletTest {
         val sessions = SessionsState.Loaded(
             listOf(
                 ProjectGroup(
-                    "box-1",
+                    MachineId("box-1"),
                     "Production Build Workstation East-01",
                     "/home/dev/workspace/service-alpha",
                     "service-alpha",
                     listOf(
-                        SessionSummary("s1", "box-1", "Fix responsive layout overflow on narrow phones", SessionStatus.Working, "/home/dev/workspace/service-alpha", now - 60),
-                        SessionSummary("s2", "box-1", "Add parameterized layout gauntlet", SessionStatus.WaitingForYou, "/home/dev/workspace/service-alpha", now - 600),
+                        SessionSummary("s1", MachineId("box-1"), "Fix responsive layout overflow on narrow phones", SessionStatus.Working, "/home/dev/workspace/service-alpha", now - 60),
+                        SessionSummary("s2", MachineId("box-1"), "Add parameterized layout gauntlet", SessionStatus.WaitingForYou, "/home/dev/workspace/service-alpha", now - 600),
                     ),
                 ),
                 ProjectGroup(
-                    "box-2",
+                    MachineId("box-2"),
                     "Cloud Runner Secondary West-02",
                     "/srv/app",
                     "app",
                     listOf(
-                        SessionSummary("s3", "box-2", "Verify release bundle shrinker rules", SessionStatus.Idle, "/srv/app", now - 3600),
+                        SessionSummary("s3", MachineId("box-2"), "Verify release bundle shrinker rules", SessionStatus.Idle, "/srv/app", now - 3600),
                     ),
                 ),
             ),
@@ -503,10 +503,10 @@ class LayoutGauntletTest {
     fun allSessionsScreenPassesGauntlet() {
         val now = System.currentTimeMillis() / 1000
         val summaries = listOf(
-            SessionSummary("s1", "box-1", "Investigate narrow phone chip overflow on session start", SessionStatus.Working, "/home/dev/workspace/service-alpha", now - 30),
-            SessionSummary("s2", "box-2", "Review database migration rollback steps", SessionStatus.WaitingForYou, "/srv/app", now - 3_600),
-            SessionSummary("s3", "box-1", "Update Gradle lint rules for Compose", SessionStatus.Unread, "/home/dev/workspace/service-alpha", now - 86_400),
-            SessionSummary("s4", "box-3", "Archive stale staging build artifacts", SessionStatus.Idle, "/work/edge", now - 900_000),
+            SessionSummary("s1", MachineId("box-1"), "Investigate narrow phone chip overflow on session start", SessionStatus.Working, "/home/dev/workspace/service-alpha", now - 30),
+            SessionSummary("s2", MachineId("box-2"), "Review database migration rollback steps", SessionStatus.WaitingForYou, "/srv/app", now - 3_600),
+            SessionSummary("s3", MachineId("box-1"), "Update Gradle lint rules for Compose", SessionStatus.Unread, "/home/dev/workspace/service-alpha", now - 86_400),
+            SessionSummary("s4", MachineId("box-3"), "Archive stale staging build artifacts", SessionStatus.Idle, "/work/edge", now - 900_000),
         )
         val loaded = SessionsState.Loaded(groupProjects(summaries, emptyMap()))
 
