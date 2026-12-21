@@ -96,8 +96,6 @@ class MissionControls(
     private var confirmed: MissionSettings? = null
     private var fromSession = false
     private var defaults: MissionSettings? = null
-
-    // Defaults from an earlier attachment may have changed while the machine was away.
     private var defaultsCurrent = false
     private var lossSeen: MissionSettingsLoss? = null
     private var lossAwaitsDefaults = false
@@ -178,7 +176,7 @@ class MissionControls(
                 sessionGone(connection, key).collectLatest { reason ->
                     synchronized(lock) {
                         gone = reason
-                        show(refused = _settings.value.refused)
+                        showLocked(refused = _settings.value.refused)
                     }
                     while (reason == null && !echoed.isCompleted) {
                         when (
@@ -203,7 +201,7 @@ class MissionControls(
         val seen = synchronized(lock) {
             if (confirmed == null || !fromSession) return false
             pending.addLast(patch)
-            show(refused = null)
+            showLocked(refused = null)
             lossSeen
         }
         // Undispatched, so each change queues on the mutex in tap order before this returns.
@@ -240,17 +238,15 @@ class MissionControls(
                     pending.removeFirst()
                     if (refusal == null) {
                         confirmed = confirmed?.overlaid(patch)
-                        // A give up this change first saw in its turn left the other fields on defaults the user never chose.
                         if (lossSeen === seen) notRestored = null
                     }
-                    show(refused = refusal ?: _settings.value.refused)
+                    showLocked(refused = refusal ?: _settings.value.refused)
                 }
             }
         }
         return true
     }
 
-    /** The defaults stand in only until the session's own values arrive. */
     private fun confirm(values: MissionSettings, session: Boolean) = synchronized(lock) {
         if (!session) {
             defaults = values
@@ -260,7 +256,7 @@ class MissionControls(
         fromSession = fromSession || session || lossAwaitsDefaults
         lossAwaitsDefaults = false
         confirmed = values
-        show(refused = _settings.value.refused)
+        showLocked(refused = _settings.value.refused)
     }
 
     /** A load's drop sends no echo, so a put back given up leaves the session on the user's defaults. */
@@ -277,11 +273,10 @@ class MissionControls(
                 fromSession = true
             }
         }
-        show(refused = _settings.value.refused)
+        showLocked(refused = _settings.value.refused)
     }
 
-    /** Call with [lock] held. */
-    private fun show(refused: String?) {
+    private fun showLocked(refused: String?) {
         val shown = confirmed?.let { pending.fold(it) { settings, patch -> settings.overlaid(patch) } }
         _settings.value = MissionSettingsState(shown, refused, fromSession, notRestored, gone)
     }
@@ -299,7 +294,6 @@ class MissionControls(
 private val READ_RETRY = 2.seconds
 private val STOP_SETTLE = 10.seconds
 
-/** Adds [item], true when it was not there yet. */
 private fun <T> MutableStateFlow<Set<T>>.getAndUpdateSet(item: T): Boolean {
     while (true) {
         val current = value

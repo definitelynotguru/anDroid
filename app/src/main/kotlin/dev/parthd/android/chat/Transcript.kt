@@ -140,7 +140,6 @@ internal fun planOf(name: String, input: JsonObject): List<PlanStep>? {
     }
 }
 
-/** An array of lines is read as one string; an entry object without content is dropped. */
 private fun stepsOf(todos: JsonArray): List<PlanStep> {
     if ((todos.firstOrNull() as? JsonPrimitive)?.isString == true) {
         return stepsOf(todos.joinToString("\n") { (it as? JsonPrimitive)?.contentOrNull.orEmpty() })
@@ -210,7 +209,6 @@ private val interruptedTexts = setOf("Request interrupted by user", "Request can
 private fun JsonObject.isInterrupt(): Boolean =
     string("role") == "system" && blocks().mapNotNull { it.string("text") }.joinToString(" ").trim() in interruptedTexts
 
-/** Desktop's tags that wrap text the droid adds to a user message for the model alone. */
 private val hiddenTags: List<Pair<String, String>> = listOf(
     "system-reminder",
     "system-notification",
@@ -220,11 +218,9 @@ private val hiddenTags: List<Pair<String, String>> = listOf(
     "slack-image-manifest",
 ).map { "<$it>" to "</$it>" }
 
-/** Cuts each [hiddenTags] pair and what it wraps from [text], as desktop does. An unclosed tag stays. */
 private fun stripHiddenTags(text: String): String {
     var rest = text
     for (i in hiddenTags.indices) {
-        // Most text has no tag, or none left after the first cut, so the other pairs are skipped.
         if (rest.indexOf('<') < 0) break
         val (open, close) = hiddenTags[i]
         rest = strip(rest, open, close)
@@ -232,7 +228,6 @@ private fun stripHiddenTags(text: String): String {
     return if (rest === text) text else rest.trim()
 }
 
-/** Returns [text] itself when it holds no [open], so a message without tags costs no copy. */
 private fun strip(text: String, open: String, close: String): String {
     var start = text.indexOf(open)
     if (start < 0) return text
@@ -241,7 +236,6 @@ private fun strip(text: String, open: String, close: String): String {
     while (start >= 0) {
         val end = text.indexOf(close, start + open.length)
         if (end < 0) break
-        // Desktop cuts from the opener nearest the closer, so an earlier unmatched opener stays visible.
         var next = text.indexOf(open, start + open.length)
         while (next in 0 until end) {
             start = next

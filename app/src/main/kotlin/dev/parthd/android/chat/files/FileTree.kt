@@ -19,7 +19,6 @@ class FileTree(paths: Collection<String>) {
             val parent = parentOf(path)
             files.getOrPut(parent) { mutableListOf() } += path
             var folder = parent
-            // A folder already registered under its parent has its ancestors registered too.
             while (folder.isNotEmpty() && folders.getOrPut(parentOf(folder)) { mutableSetOf() }.add(folder)) folder = parentOf(folder)
         }
         subfolders = folders.mapValues { (_, paths) -> paths.sortedWith(byName) }
@@ -48,7 +47,6 @@ private fun parentOf(path: String) = path.substringBeforeLast('/', "")
 
 private fun nameOf(path: String) = path.substringAfterLast('/')
 
-/** The folders to open so [path], a file or a folder search result such as `src/deep/`, shows in the tree. */
 internal fun foldersTo(path: String): Set<String> {
     val folder = if (path.endsWith('/')) path.trimEnd('/') else parentOf(path)
     return generateSequence(folder.takeIf { it.isNotEmpty() }) { parentOf(it).takeIf { up -> up.isNotEmpty() } }.toSet()

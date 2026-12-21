@@ -40,11 +40,6 @@ sealed interface Refusal {
     data class Disconnected(override val field: DefaultField) : Refusal
 }
 
-/**
- * One connection to a computer, for one stretch of that connection being ready inside its account session. Only the source
- * that read the values on screen may change them, and only while the session is open and its connection is still the computer's
- * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
- */
 internal data class DefaultsCore(
     val entries: Map<MachineId, MachineDefaults> = emptyMap(),
     val reading: Map<MachineId, Source> = emptyMap(),
@@ -52,6 +47,11 @@ internal data class DefaultsCore(
     val closed: Boolean = false,
 )
 
+/**
+ * One connection to a computer, for one stretch of that connection being ready inside its account session. Only the source
+ * that read the values on screen may change them, and only while the session is open and its connection is still the computer's
+ * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
+ */
 class Source internal constructor(
     internal val machineId: MachineId,
     internal val stretch: ReadyStretch?,
@@ -133,7 +133,6 @@ class SessionDefaultsEditor(
         if (current.closed) return
         val initialStretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive)
         val shown = current.entries[machineId]
-        // A write that is out answers with the defaults itself.
         if (shown is MachineDefaults.Loaded && shown.saving != null) return
         if (current.reading[machineId]?.let { holds(it, closed = false) } == true) return
         if (!refreshLive && (initialStretch == null || !needsAutoReload(current, machineId, initialStretch))) return
@@ -264,7 +263,6 @@ class SessionDefaultsEditor(
                 }
                 val saved = defaults
                 val why = refusal
-                // Stale values from a replaced stretch are dropped for the reload, while a failed write's refusal stays on this source.
                 finish(
                     source,
                     gone = { shown ->
@@ -294,10 +292,6 @@ class SessionDefaultsEditor(
             }
         }
 
-    /**
-     * Shows what [source]'s call came to, through [held] while the source still holds and [gone] once it does not, then reads
-     * through the connection that replaced it, if one did. A changed account already cleared everything this could show.
-     */
     private fun finish(
         source: Source,
         completed: Boolean = true,
@@ -329,7 +323,6 @@ class SessionDefaultsEditor(
         if (replaced) startLoad(source.machineId, refreshLive = false)
     }
 
-    /** Marks each computer's values live or not, and reads again through a connection that replaced the one that read them. */
     private fun reconnected() {
         val replaced = mutableListOf<MachineId>()
         holder.updateIf({ !it.closed }) { core ->
@@ -367,7 +360,6 @@ class SessionDefaultsEditor(
     private fun holds(source: Source, closed: Boolean): Boolean =
         !closed && source.stretch != null && connections.value[source.machineId] === source.stretch && source.stretch.isActive
 
-    /** Goes out only while this source holds; null when the source has gone so nothing reaches a replaced stretch. */
     private suspend fun <P, R> Source.callOutcome(method: DaemonMethod<P, R>, params: P): RpcOutcome<R>? {
         val active = stretch ?: return null
         val t = ticket ?: return null

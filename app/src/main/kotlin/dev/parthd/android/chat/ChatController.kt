@@ -359,11 +359,9 @@ class ChatController internal constructor(
 
     private fun take(resolve: () -> List<PickedFile>) {
         val added = mutableListOf<Attachment>()
-        // Pick positions, so a file the message limits drop at the end still takes its place in the notice.
-        val addedAt = mutableListOf<Int>()
+        val addedPickIndices = mutableListOf<Int>()
         val skips = mutableListOf<IndexedValue<SkippedFile>>()
         try {
-            // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
             for ((index, file) in resolve().withIndex()) {
                 fun skip(reason: SkipReason) {
                     skips += IndexedValue(index, SkippedFile(file.name, reason))
@@ -399,7 +397,7 @@ class ChatController internal constructor(
                     skip(SkipReason.Unsupported)
                 } else {
                     added += attachment
-                    addedAt += index
+                    addedPickIndices += index
                 }
             }
         } finally {
@@ -409,7 +407,7 @@ class ChatController internal constructor(
                     val all = it.items + added
                     val (kept, over) = fitted(all)
                     val dropped = all.filterNot { item -> item in kept }
-                    val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
+                    val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedPickIndices.getOrElse(added.indexOf(item)) { -1 }, file) }
                     val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
                     changed = kept != it.items
                     it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none })
@@ -618,7 +616,6 @@ class ChatController internal constructor(
         return Submitted.NotSent
     }
 
-    /** False while an earlier `/compress` runs or its count has not been shown yet. */
     private fun compress(stretch: ReadyStretch, instructions: String): Boolean {
         if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
         onTurnStarted()
@@ -767,7 +764,6 @@ class ChatController internal constructor(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean =
         post(text, attachments, onRefused = { unsent, reason, _ -> onRefused(unsent, reason) }) != null
 
-    /** As [send], but null when nothing went out, else how the daemon answered. [messageId] names a durable first turn. */
     private fun post(
         text: String,
         attachments: List<Attachment>,
@@ -794,7 +790,6 @@ class ChatController internal constructor(
                     )
                 }
             }
-            // Durable sends confirm delivery only from the daemon, never from local state.
             if (!durable && session.value.let { state ->
                 state.items.any { it.key == id && (it !is TranscriptItem.UserMessage || !it.pending) } || state.queued.any { it.id == id }
             }) {
@@ -899,7 +894,6 @@ class ChatController internal constructor(
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
 
-    // A Stop from this phone gives back every message it drained, matching the CLI rule for a remote session.
     private fun applyQueuedDiscard(event: SessionEvent.QueuedMessagesDiscarded) {
         giveBack(event.drained, if (interrupts.isNotEmpty()) event.handedBack else emptyList())
         session.update { reduce(it, event) }
@@ -1036,10 +1030,6 @@ class ChatController internal constructor(
         _restoredDrafts.update { it + draft }
     }
 
-    /**
-     * Takes the next waiting restored draft and restores its attachments into [draft],
-     * or returns null when none wait or attachments are already present or being picked.
-     */
     internal fun takeRestoredDraft(): RestoredDraft? = synchronized(restoredLock) {
         val next = _restoredDrafts.value.firstOrNull() ?: return null
         var applied = false
@@ -1081,7 +1071,6 @@ class ChatController internal constructor(
 
     fun close() {
         scope.cancel()
-        // Releases the picks still queued; one being read releases when its read ends.
         picks.cancel()
     }
 
@@ -1096,7 +1085,7 @@ class ChatController internal constructor(
             val active = readyStretch()
             if (confirmedSettings == null || active == null) return
             pendingSettings.addLast(params)
-            showSettings()
+            showSettingsLocked()
             active
         }
         settingsUpdates.trySend(stretch to params)
@@ -1177,18 +1166,14 @@ class ChatController internal constructor(
         activeStretch?.takeIf { it.isActive && connections.value[machineKey] === it && desiredStatus == ChatStatus.Ready }
     }
 
-    // What the daemon has accepted: load_session, settings_updated, and answered taps.
     private var confirmedSettings: SessionSettings? = null
 
-    // The single sender answers taps in order, so the head is always the one in flight.
     private val pendingSettings = ArrayDeque<UpdateSessionSettingsParams>()
 
-    /** Call with [settingsLock] held. */
     private fun shownSettingsLocked(): SessionSettings? =
         pendingSettings.fold(confirmedSettings) { settings, params -> settings?.applying(params) }
 
-    /** Call with [settingsLock] held. */
-    private fun showSettings() {
+    private fun showSettingsLocked() {
         val shown = shownSettingsLocked()
         session.update { it.copy(settings = shown) }
     }
@@ -1196,15 +1181,14 @@ class ChatController internal constructor(
     private fun answered(accepted: Boolean) = synchronized(settingsLock) {
         val params = pendingSettings.removeFirst()
         if (accepted) confirmedSettings = confirmedSettings?.applying(params)
-        showSettings()
+        showSettingsLocked()
     }
 
     private fun confirmSettings(patch: SessionEvent.SettingsPatch) = synchronized(settingsLock) {
         confirmedSettings = confirmedSettings?.let { merge(it, patch) }
-        showSettings()
+        showSettingsLocked()
     }
 
-    // One sender, so quick taps reach the daemon in the order they were made and the last one wins.
     private val settingsUpdates = Channel<Pair<ReadyStretch, UpdateSessionSettingsParams>>(Channel.UNLIMITED).also { updates ->
         scope.launch {
             for ((stretch, params) in updates) {
@@ -1225,7 +1209,6 @@ class ChatController internal constructor(
 
     private fun stretch(): ReadyStretch = connections.value[machineKey] ?: throw IOException("The machine is not connected.")
 
-    /** [keep] carries the error row over later reloads. False when [block] failed. */
     private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit): Boolean {
         try {
             block()
@@ -1260,12 +1243,9 @@ class ChatController internal constructor(
     ) = coroutineScope {
         val connection = stretch.connection
         publishStatus(stretch = null, active = false, ChatStatus.Loading)
-        // The model list does not depend on the session, and a long session can take a minute to
-        // load, so it is fetched alongside and the model chip has its name when the settings arrive.
         if (_models.value.isEmpty()) {
             launch { _models.value = listModels(stretch, debug) ?: return@launch }
         }
-        // Desktop may have kept a legacy model while this phone was away.
         launch { legacy.load(machineKey, stretch) }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
@@ -1318,16 +1298,14 @@ class ChatController internal constructor(
         val loaded = marked.result
         val fresh = initialState(loaded)
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
-        // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
-        // A send whose answer was lost and that the reload shows went through, so its error goes.
-        val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
+        val deliveredErrorKeys = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
         val handle = synchronized(settingsLock) {
             if (!stretch.isActive || connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                 throw CancellationException("connection left ready stretch")
             }
             confirmedSettings = loaded.settings
-            val kept = failedSends.filterNot { it.key in through }
+            val kept = failedSends.filterNot { it.key in deliveredErrorKeys }
             val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
             failedSends = kept.filter { it in items }
             val shown = shownSettingsLocked()
@@ -1394,7 +1372,6 @@ class ChatController internal constructor(
         var missionSettings: MissionSettings? = null
         while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) {}
         ownSends.keys.removeAll(settled)
-        // Only a handoff already pending when this load started can have been lost with the old socket.
         if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(key, handoffBeforeLoad)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
@@ -1494,7 +1471,6 @@ class ChatController internal constructor(
         -> Unit
     }
 
-    /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
     private suspend fun olderPlan(stretch: ReadyStretch, loaded: List<JsonObject>): List<PlanStep>? {
         var cursor = loaded.firstOrNull()?.string("id") ?: return null
         val (errors, successes) = loaded.flatMap(::toolResults).partition { it.third }
@@ -1558,7 +1534,6 @@ class ChatController internal constructor(
             val shown = connections.map { it[machineKey] }.distinctUntilChanged()
             shown.mapNotNull { it?.connection }.distinctUntilChanged().collectLatest { connection ->
                 coroutineScope {
-                    // The marks of interrupts sent on another connection come on its events, which no one reads now.
                     interrupts.clear()
                     // Kept across drops, so a drain one attachment did not get to reaches the next. Subscribed before any
                     // load_session goes out, so no event after its answer is lost.
@@ -1576,7 +1551,6 @@ class ChatController internal constructor(
                 }
             }
         }
-        // A turn that ends may have changed the working tree, so the Changes panel and its chip catch up.
         scope.launch {
             combine(_status, session.map { it.working to it.turnsEnded }) { status, (working, ended) -> (status == ChatStatus.Ready && !working) to ended }
                 .distinctUntilChanged()
@@ -1627,7 +1601,6 @@ class ChatController internal constructor(
     }
 }
 
-/** What a load learned about its mission settings: whether it dropped them, and the last echo before its answer. */
 private class LoadOutcome(val dropped: Boolean, val echoed: MissionSettings?)
 
 private fun recordOutcomeFailure(what: String, debug: DebugLog, outcome: RpcOutcome<Nothing>) {
@@ -1673,7 +1646,6 @@ data class Rewound(val sessionId: String, val text: String)
 
 private const val REWIND_PREVIEW_LENGTH = 160
 
-/** Desktop's preview of the message a rewind goes back to: whitespace collapsed, cut at 160 characters. */
 internal fun rewindPreview(text: String): String =
     text.replace(Regex("\\s+"), " ").trim().truncateCodePoints(REWIND_PREVIEW_LENGTH)
 
@@ -1688,7 +1660,6 @@ data class RestoredDraft(
     val retry: RetryAttempt? = null,
 )
 
-/** How the daemon answered a send. */
 internal sealed interface SendOutcome {
     data object Delivered : SendOutcome
 
@@ -1898,7 +1869,6 @@ class ChatSessions(
     private val onArchived: (SessionKey, archivedAt: String) -> Unit = { _, _ -> },
     private val onForked: (SessionKey, title: String, cwd: String?) -> Unit = { _, _, _ -> },
     private val firstTurns: FirstTurnStorage = FirstTurnStorage.Memory(),
-    /** How long a first message waits for its new session to load before it goes to that session's composer instead. */
     private val firstTurnWait: Duration = FIRST_TURN_WAIT,
     private val reconcileRetry: Duration = RECONCILE_RETRY,
     private val accountId: String? = null,
@@ -1907,7 +1877,6 @@ class ChatSessions(
 ) {
     private val open = mutableMapOf<SessionKey, ChatController>()
 
-    /** Chats a screen opened and has not closed since, by task id. */
     private val shown = mutableMapOf<SessionKey, MutableSet<Int>>()
 
     /** How many app sends hold each chat open, so a screen that closes it meanwhile cannot cancel them. */
@@ -2049,7 +2018,6 @@ class ChatSessions(
         _turns.value = visibleTurnsLocked()
     }
 
-    /** Called under [open]. Starts reconciliation for every Unknown turn not already being checked. */
     private fun reconcileUnknownLocked() {
         _turns.value.forEach { turn ->
             val unknown = turn.phase as? FirstTurnPhase.Unknown ?: return@forEach
@@ -2057,7 +2025,6 @@ class ChatSessions(
         }
     }
 
-    /** Called under [open]. Starts reconciliation for [turn] if not already running. */
     private fun startReconcileLocked(turn: FirstTurn, unknown: FirstTurnPhase.Unknown) {
         if (closed || turn.attempt in reconciling) return
         reconcile(turn, unknown)?.let { reconciling[turn.attempt] = it }
@@ -2197,7 +2164,6 @@ class ChatSessions(
         return HeldChat(controller(key), Hold.once { unhold(key, close = shouldClose()) })
     }
 
-    /** Ends a [hold], closing the chat when [close] and nothing else keeps it. */
     private fun unhold(key: SessionKey, close: Boolean = true) {
         val chat = synchronized(open) {
             if (closed) return
@@ -2213,7 +2179,6 @@ class ChatSessions(
         chat?.let { closed(key, it) }
     }
 
-    // A refused handoff message waits in the chat's channel for its screen, so that chat stays open.
     private fun sendHandoffMessage(key: SessionKey, text: String) {
         val closeOnRelease = AtomicBoolean(true)
         val held = synchronized(open) {
@@ -2771,13 +2736,11 @@ class ChatSessions(
         !closed && allTurns.any { it.attempt == attempt && it.phase is FirstTurnPhase.Unknown }
     }
 
-    /** Moves [attempt] to the phase [next] gives, or drops it on null, holding the outcome in memory and retrying only disk commit on failure. */
     private fun settleTurn(attempt: String, next: (FirstTurn) -> FirstTurnPhase?) = synchronized(open) {
         if (closed) return@synchronized
         settleTurnLocked(attempt, next)
     }
 
-    /** Called under [open]. Updates in memory immediately so settled outcomes are never stranded, and schedules a disk-only retry if save fails. */
     private fun settleTurnLocked(attempt: String, next: (FirstTurn) -> FirstTurnPhase?) {
         if (allTurns.none { it.attempt == attempt }) return
         val updated = allTurns.mapNotNull { turn -> if (turn.attempt == attempt) next(turn)?.let { turn.copy(phase = it) } else turn }
@@ -2785,7 +2748,6 @@ class ChatSessions(
         settleLocked(updated)
     }
 
-    /** Called under [open]. Applies [next] in memory and flushes to disk, scheduling bounded disk-only retries if save fails. */
     private fun settleLocked(next: List<FirstTurn>) {
         allTurns = next
         if (firstTurns.save(next)) {
@@ -2800,7 +2762,6 @@ class ChatSessions(
         if (!closed) _turns.value = visibleTurnsLocked()
     }
 
-    /** Called under [open]. Strict transition used before starting a send; returns false if [attempt] is gone or disk commit fails. */
     private fun updateTurnStrictLocked(attempt: String, next: (FirstTurn) -> FirstTurnPhase?): Boolean {
         if (allTurns.none { it.attempt == attempt }) return false
         val updated = allTurns.mapNotNull { turn -> if (turn.attempt == attempt) next(turn)?.let { turn.copy(phase = it) } else turn }
@@ -2808,7 +2769,6 @@ class ChatSessions(
         return persistStrictLocked(updated)
     }
 
-    /** Called under [open]. Persists [next] before exposing it. Returns false without mutating on disk write failure. */
     private fun persistStrictLocked(next: List<FirstTurn>): Boolean {
         if (!firstTurns.save(next)) {
             storeDirty = true
@@ -2823,7 +2783,6 @@ class ChatSessions(
         return true
     }
 
-    /** Called under [open]. Retries only the disk write of [allTurns] with bounded backoff, never repeating any RPC. */
     private fun scheduleFlushLocked() {
         if (closed || flushJob?.isActive == true) return
         flushJob = workScope.launch {

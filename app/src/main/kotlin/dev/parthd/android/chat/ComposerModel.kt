@@ -15,14 +15,12 @@ internal const val MODE_SPEC = "spec"
 
 internal val AUTONOMY_LEVELS = listOf("off", "low", "medium", "high")
 
-/** Desktop's tap order for the reasoning meter: the model's efforts, led by none when it offers none. */
 internal fun effortCycle(supported: List<String>): List<String> {
     if (supported == listOf(EFFORT_NONE)) return emptyList()
     val efforts = supported.filter { it != EFFORT_NONE }
     return if (EFFORT_NONE in supported) listOf(EFFORT_NONE) + efforts else efforts
 }
 
-/** The effort a tap on the meter moves to, or null when the model has nothing to cycle. */
 internal fun nextEffort(current: String, supported: List<String>): String? {
     val cycle = effortCycle(supported)
     if (cycle.isEmpty()) return null
@@ -31,10 +29,6 @@ internal fun nextEffort(current: String, supported: List<String>): String? {
 
 data class Meter(val active: Int, val total: Int)
 
-/**
- * Desktop's bars for [current]: one per effort except none, and except off when it leads the list,
- * since off and none read as zero bars. Null when the model reports no efforts.
- */
 internal fun reasoningMeter(current: String, supported: List<String>): Meter? {
     if (supported == listOf(EFFORT_NONE)) return Meter(0, 1)
     val efforts = supported.filter { it != EFFORT_NONE }
@@ -47,7 +41,6 @@ internal fun reasoningMeter(current: String, supported: List<String>): Meter? {
     return Meter((if (leadsWithOff) index else index + 1).coerceIn(0, total), total)
 }
 
-/** The effort the meter names: none when the model cannot reason at all. */
 internal fun shownEffort(current: String, supported: List<String>): String =
     if (supported == listOf(EFFORT_NONE) || current == EFFORT_NONE) EFFORT_NONE else current
 
@@ -58,7 +51,6 @@ internal fun nextAutonomy(current: String?, available: List<String>): String {
     return levels[(levels.indexOf(current) + 1) % levels.size]
 }
 
-/** Off is no bars and High all three, as on desktop. */
 internal fun autonomyBars(level: String?): Int = AUTONOMY_LEVELS.indexOf(level).coerceAtLeast(0)
 
 /** Desktop's provider headers, in its order. */
@@ -73,7 +65,6 @@ internal fun providerGroup(provider: String?): ProviderGroup = when (provider) {
     else -> ProviderGroup.Other
 }
 
-/** Desktop's default favorites, which join Factory's routers at the top of the list. */
 internal val FAVORITE_MODELS = listOf("claude-opus-5-5", "gpt-6.1-sol", "kimi-k3", "glm-5.3")
 
 data class ModelGroups(
@@ -86,10 +77,6 @@ data class ModelGroups(
     val all: List<ModelInfo> get() = top + providers.flatMap { it.second } + custom + legacy
 }
 
-/**
- * Desktop's grouping. A legacy model that is not a top model leaves its provider group for Legacy.
- * Models are matched by id, since comparing whole models costs more than the legacy lookups.
- */
 internal fun groupModels(models: List<ModelInfo>): ModelGroups {
     val available = HashMap<String, ModelInfo>(models.size * 2)
     val top = ArrayList<ModelInfo>()
@@ -133,12 +120,10 @@ internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && mo
 internal fun multiplierText(model: ModelInfo): String? {
     if (isRouter(model)) return null
     val multiplier = model.tokenMultiplier ?: return null
-    // Desktop prints the JavaScript number, so 2.0 reads "2".
     val number = if (multiplier % 1.0 == 0.0) multiplier.toLong().toString() else multiplier.toString()
     return listOfNotNull("${number}x", model.promoLabel?.value).joinToString(" ")
 }
 
-/** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
 internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
     val model = models.firstOrNull { it.id == modelId }
     return model?.shortDisplayName?.value
@@ -148,7 +133,6 @@ internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
 
 private const val CUSTOM_PREFIX = "custom:"
 
-/** Desktop puts a router's variant badge in parentheses after its name. */
 internal fun modelRowLabel(model: ModelInfo): String {
     val name = model.displayName?.value ?: model.id
     val badge = if (isRouter(model)) model.variantBadge?.value else null
@@ -157,7 +141,6 @@ internal fun modelRowLabel(model: ModelInfo): String {
 
 private fun searchKey(text: String) = text.lowercase().replace(Regex("[^a-z0-9]+"), "")
 
-/** Desktop's match: every word of [query], stripped to letters and digits, appears in the model's names, id, or variant badge. */
 internal fun matchesModel(query: String, model: ModelInfo): Boolean {
     val words = query.trim().split(Regex("\\s+")).map(::searchKey).filter { it.isNotEmpty() }
     if (words.isEmpty()) return true
@@ -176,7 +159,6 @@ internal fun statusMode(workingState: String, waitingOnUser: Boolean): StatusMod
     else -> StatusMode.Idle
 }
 
-/** The rotation never repeats the phrase on screen. */
 internal fun nextPhrase(count: Int, current: Int, random: kotlin.random.Random): Int {
     if (count <= 1) return 0
     var next: Int
@@ -198,7 +180,6 @@ internal fun composerPrompt(ready: Boolean, empty: Boolean, working: Boolean, pe
 /** Why Send is dimmed, or null when it can send. */
 enum class SendBlock { NotReady, PendingPermission, PendingQuestion, Empty, NoImageSupport, NoPdfSupport, Attaching, TooLong }
 
-/** [noImages] when an image is attached and the model cannot read images, [noPdfs] the same for a PDF; [tooLong] when the message would not fit one frame. */
 internal fun sendBlock(
     ready: Boolean,
     hasText: Boolean,
@@ -226,10 +207,8 @@ internal fun isPdf(attachment: Attachment) = attachment is Attachment.Document &
 
 internal fun isSpec(settings: SessionSettings?) = settings?.interactionMode == MODE_SPEC
 
-/** A mission orchestrator stays in Mission mode, as desktop locks it there. */
 internal fun isMission(settings: SessionSettings?) = settings?.interactionMode == MODE_MISSION
 
-/** Keeps the reasoning effort when [model] supports it, else takes the model's default. */
 internal fun modelChange(settings: SessionSettings, model: ModelInfo): String? {
     val keep = model.supportedReasoningEfforts.isEmpty() || settings.reasoningEffort in model.supportedReasoningEfforts
     return if (keep) null else model.defaultReasoningEffort

@@ -93,7 +93,6 @@ internal const val TABLETOP_CHANGES_TAG = "tabletop changes"
 
 internal val LocalTabletopClock = compositionLocalOf<() -> Long> { System::currentTimeMillis }
 
-/** The active surface in the top half of a tabletop chat (Fold-C and Fold-D). */
 internal enum class TabletopView { Chat, Changes, Files, Terminal }
 
 internal fun tabletopViewFor(openTab: PanelTab?): TabletopView = when (openTab) {
@@ -114,11 +113,6 @@ private val SwitchOuterRadius = 8.dp
 private val SwitchInnerShape = RoundedCornerShape(6.dp)
 private val SwitchVisualHeight = 36.dp
 
-/**
- * Splits an active session across a horizontal fold hinge (artboards Fold-C and Fold-D):
- * top half holds the header bar, segmented Chat / Changes / Files / Terminal switch, and active surface;
- * bottom half holds quick-action chips (Stop, Plan, Changes) and the centered Composer or prompt.
- */
 @Composable
 internal fun TabletopChatLayout(
     posture: FoldPosture.Tabletop,
@@ -566,10 +560,6 @@ private fun TabletopHeader(
     }
 }
 
-/**
- * Keeps title, view switch, and trailing status + menu on one row at standard Fold sizes (matching Fold-C/Fold-D),
- * and wraps the switch onto a clean second row under narrow widths or large font scales so nothing clips or overlaps.
- */
 @Composable
 private fun TabletopHeaderRow(
     modifier: Modifier,
@@ -863,11 +853,6 @@ private fun TabletopQuickActions(
     }
 }
 
-/**
- * Keeps quick actions on strictly one horizontal row (~44dp tall): Stop and Plan flush-left with
- * Changes flush-right when everything fits within [viewportWidth], and horizontally scrollable
- * left-to-right on narrow widths or large font scales so chips never wrap into a second vertical row.
- */
 @Composable
 private fun TabletopQuickActionsLayout(
     hasPlan: Boolean,

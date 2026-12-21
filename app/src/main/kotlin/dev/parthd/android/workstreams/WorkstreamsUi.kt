@@ -37,10 +37,8 @@ internal val Reach.machineName: String?
         Reach.NotListed -> null
     }
 
-/** The REST list's `droidStatus` while a turn runs. */
 internal val SessionRef.working: Boolean get() = droidStatus == "running"
 
-/** [SessionRef.droidStatus] in the app's words, or as the list spells it when the app has none. */
 @Composable
 internal fun statusText(session: SessionRef): String? = when (val status = session.droidStatus) {
     null -> null
@@ -49,7 +47,6 @@ internal fun statusText(session: SessionRef): String? = when (val status = sessi
     else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
-/** The drawable for a workstream's Lucide symbol. Only `terminal` has its own; the rest share the bot. */
 internal fun symbolIcon(symbol: String?): Int = if (symbol == "terminal") R.drawable.ic_terminal else R.drawable.ic_bot
 
 @Composable
@@ -60,7 +57,6 @@ internal fun reachNote(reach: Reach): String? = when (reach) {
     Reach.NotListed -> stringResource(R.string.workstream_not_listed)
 }
 
-/** The listed machine [session] runs on: its computer, or, for a session with none, the machine on its host. */
 internal fun machineOf(session: SessionRef, machines: List<MachineUi>): MachineUi? {
     val computerId = session.computerId
     if (computerId != null) return machines.firstOrNull { it.machine.id.value == computerId }
@@ -77,7 +73,6 @@ internal fun reachOf(session: SessionRef, machines: List<MachineUi>): Reach {
     }
 }
 
-/** This feed's state, asked for while the caller is composed and started. The first frame reads [CloudFeed.value]. */
 @Composable
 internal fun <T> CloudFeed<T>.collectShown(): CloudState<T> {
     LifecycleStartEffect(this) {
@@ -88,7 +83,6 @@ internal fun <T> CloudFeed<T>.collectShown(): CloudState<T> {
     return current
 }
 
-/** The sidebar's workstreams, or null when no account session is open, which hides the section and asks for nothing. */
 @Composable
 internal fun sidebarWorkstreams(feed: CloudFeed<List<Workstream>>?): CloudState<List<Workstream>>? =
     feed?.collectShown()

@@ -22,7 +22,6 @@ val GeistMono = FontFamily(
     Font(R.font.geist_mono_medium, FontWeight.Medium),
 )
 
-// Desktop sizes are scaled up for a phone held in hand (SPEC.md, "Design tokens").
 @Immutable
 data class FactoryType(
     val title: TextStyle,

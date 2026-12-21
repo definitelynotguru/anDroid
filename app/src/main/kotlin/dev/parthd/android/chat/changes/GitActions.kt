@@ -141,7 +141,6 @@ internal fun trustedRequestUrl(url: String?, remote: Remote): String? {
 private val linkPattern = Regex("""https://(?:github\.com|gitlab\.com)/[^\s)\]"'<>`]+""", RegexOption.IGNORE_CASE)
 private val linkTail = Regex("[.,;:!?*_~]+$")
 
-/** Desktop's PR and MR links in [text] (`GVr`, `XVr`, `ZDt`): https on GitHub or GitLab, to a PR or MR path. */
 internal fun pullRequestLinks(text: String): Set<String> = linkPattern.findAll(text).mapNotNull { match ->
     val url = match.value.replace(linkTail, "")
     val uri = runCatching { URI(url) }.getOrNull() ?: return@mapNotNull null

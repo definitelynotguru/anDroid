@@ -63,7 +63,6 @@ fun InboxScreen(
 ) {
     val colors = FactoryTheme.colors
     val parentFocus = LocalSurfaceFocus.current
-    // The question whose Cancel opened "Exit AskUser?", by machine and request id.
     var exiting by rememberSaveable(stateSaver = RequestKeySaver) { mutableStateOf<RequestKey?>(null) }
     val question = exiting
         ?.let { key -> pending.firstOrNull { it.key == key } }
@@ -98,8 +97,6 @@ fun InboxScreen(
             }
         }
         }
-        // A question answered elsewhere, or whose machine went offline, closes the sheet for good, as in
-        // the chat, so a later request with the same ids cannot reopen it.
         LaunchedEffect(exiting, question) { if (exiting != null && question == null) exiting = null }
         AskUserExitSheet(
             visible = question != null,
@@ -125,7 +122,6 @@ private fun InboxItem(
 ) {
     val colors = FactoryTheme.colors
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
-        // The text button's inner padding is pulled into the end margin, so its label lines up with the prompt's edge.
         Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 BasicText(

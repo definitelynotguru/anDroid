@@ -112,7 +112,6 @@ class TurnWatch(private val minTurnMillis: Long = MIN_TURN_MILLIS) {
                 SessionStatus.Offline -> {}
             }
         }
-        // A session gone from the list or offline has no known end.
         since.keys.retainAll(seen)
         return finished
     }

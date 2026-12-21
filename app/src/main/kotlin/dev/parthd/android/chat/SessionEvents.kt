@@ -24,7 +24,6 @@ internal class SessionEvents {
     suspend fun next(): SessionEvent = undelivered?.also { undelivered = null } ?: channel.receive()
 }
 
-/** How [ChatController] handles an event arriving before the `load_session` response mark. */
 internal sealed interface BeforeLoad {
     data object Skip : BeforeLoad
     data class Mark(val requestId: String) : BeforeLoad

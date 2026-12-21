@@ -37,7 +37,6 @@ sealed interface ComposerToken {
     data class Mention(override val query: String, override val range: IntRange) : ComposerToken
 }
 
-/** The token [cursor] is in, or null when it is in none. */
 internal fun composerToken(text: CharSequence, cursor: Int): ComposerToken? = slashToken(text, cursor) ?: mentionToken(text, cursor)
 
 private fun slashToken(text: CharSequence, cursor: Int): ComposerToken.Slash? {
@@ -57,7 +56,6 @@ private fun mentionToken(text: CharSequence, cursor: Int): ComposerToken.Mention
     return ComposerToken.Mention(text.substring(start + 1, end), start until end)
 }
 
-/** [text] with [token] replaced by [replacement] and one space, and the cursor placed after that space. */
 internal fun replaceToken(text: String, token: ComposerToken, replacement: String): Pair<String, Int> {
     val before = text.substring(0, token.range.first)
     val after = text.substring(token.range.last + 1)
@@ -97,7 +95,6 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
             latest.cancel { null }
             return
         }
-        // The last list stays under the line until the new answer, so the rows do not blink on each keystroke.
         latest.run(onStart = { FileMatches(query, it?.files.orEmpty(), searching = true) }) { ticket ->
             val outcome = runRpcOutcome {
                 if (query.isEmpty()) {
@@ -116,7 +113,6 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
     }
 }
 
-/** The file list while the cursor is in an `@` token; it reports that token's query to [onQuery]. */
 @Composable
 internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onEdit: () -> Unit = {}, onQuery: (String?) -> Unit) {
     val selection = draft.selection
@@ -125,7 +121,6 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onEdit: (
     if (token == null) return
     val current = matches?.takeIf { it.query == token.query }
     val list = rememberLazyListState()
-    // The last list stays while a search runs, so its answer resets the scroll too.
     LaunchedEffect(token.query, matches?.files) { list.scrollToItem(0) }
     MenuFrame {
         when {

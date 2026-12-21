@@ -75,7 +75,6 @@ class HttpEventListener(private val debug: DebugLog) : EventListener.Factory {
         }
 
         override fun connectionAcquired(call: Call, connection: Connection) {
-            // No connect start on this call means the pool handed us a live connection.
             record("connection acquired") { put("reused", connectStartedAt == 0L) }
         }
 

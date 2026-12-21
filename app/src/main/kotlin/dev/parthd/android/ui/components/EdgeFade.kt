@@ -15,10 +15,6 @@ import androidx.compose.ui.unit.dp
 
 private val EdgeFadeWidth = 24.dp
 
-/**
- * Fades the content out at each edge that has more to scroll, so a row wider than the phone shows that
- * it scrolls. What is behind shows through the fade, so it suits any background.
- */
 internal fun Modifier.edgeFade(scroll: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
     val fade = EdgeFadeWidth.toPx()

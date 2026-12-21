@@ -46,12 +46,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Desktop caps blocks over 10 lines at 180px, and at 500px once expanded. */
 private const val COLLAPSE_LINES = 10
 private val CollapsedHeight = 180.dp
 private val ExpandedHeight = 500.dp
 
-/** How long the copy button shows its check after a copy. */
 private const val COPIED_MS = 2_000L
 
 /** Copies [text] and reports whether the check should show. */
@@ -122,7 +120,6 @@ fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            // While a block streams, the last pass's colors carry over onto the appended text.
             val shown = when {
                 highlighted.text == code -> highlighted
                 code.startsWith(highlighted.text) -> AnnotatedString(code, highlighted.spanStyles)

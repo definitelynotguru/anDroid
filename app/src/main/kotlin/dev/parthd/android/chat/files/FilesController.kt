@@ -415,7 +415,6 @@ class FilesController(
         }
     }
 
-    /** Restores an edited file from a spill loaded off the main thread when no file is open yet. */
     internal fun restoreSpill(path: String, load: suspend () -> SavedOpenFile?, onFinished: () -> Unit) {
         val ticket = open.beginIf({ it == null }) { OpenFile(path, editing = true) }
         if (ticket == null) {
@@ -472,7 +471,6 @@ class FilesController(
         settleLeave()
     }
 
-    /** After a reconnect, a file shown but not edited is read again when its read never landed. */
     private fun readAgain() {
         val current = open.value ?: return
         if (!current.editing && (current.view == FileView.Unreadable || current.view == FileView.Loading)) {
@@ -486,7 +484,6 @@ class FilesController(
             val view = fetch(path)
             if (!ticket.isCurrent) return@launch
             if (keepEditing && view !is FileView.Text) {
-                // The edit keeps its last text view, so Overwrite can still write it.
                 ticket.commit {
                     if (it != null && it.path == path && it.editing) it.copy(reloading = false, reloadFound = view) else it
                 }
@@ -514,7 +511,6 @@ class FilesController(
         openJob.start(ticket, job)
     }
 
-    /** The size comes first, so a file too large to show is never downloaded. */
     private suspend fun fetch(path: String): FileView {
         val meta = when (val outcome = callOutcome(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path, metadataOnly = true))) {
             is RpcOutcome.Ok -> outcome.value
@@ -534,7 +530,6 @@ class FilesController(
         }
         return when {
             file.isBinary -> FileView.Binary
-            // The file may have grown since the size was asked.
             maxOf(file.byteLength, file.content.length.toLong()) > MAX_PREVIEW_BYTES -> FileView.TooLarge
             else -> FileView.Text(file.content, file.fingerprint)
         }
@@ -628,7 +623,6 @@ class FilesController(
         }
     }
 
-    /** Lets a held way out go once nothing is left to save. */
     private fun settleLeave(saveFailed: Boolean = false) {
         val clean = !hasUnsavedEdit() && open.value?.restoring != true
         var exitEditor = false
@@ -664,7 +658,6 @@ class FilesController(
         read(current.path, keepEditing = true, ticket = ticket)
     }
 
-    /** False when the edit cannot be written now. A held way out learns whether the write landed, whichever Save started it. */
     private fun write(withBase: Boolean): Boolean {
         val current = open.value ?: return false
         val view = current.view as? FileView.Text ?: return false

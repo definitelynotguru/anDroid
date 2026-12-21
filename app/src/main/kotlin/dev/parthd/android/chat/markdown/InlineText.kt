@@ -16,12 +16,10 @@ import androidx.compose.ui.text.withStyle
 /** The span styles inline markdown maps onto. */
 class InlineStyles(val code: SpanStyle, val link: Color)
 
-/** Inline math becomes inline content with this id prefix and its index in [MathText.math]. */
 internal const val MATH_ID = "math:"
 
 class MathText(val text: AnnotatedString, val math: List<String>)
 
-/** Model and user text can hold any URL; only web links become tappable. */
 internal fun isWebLink(url: String): Boolean {
     val scheme = url.substringBefore(':', "").lowercase()
     return (scheme == "http" || scheme == "https") && url.length > scheme.length + 3
@@ -39,7 +37,6 @@ fun inlineText(inlines: List<MdInline>, styles: InlineStyles): MathText {
                     is MdInline.Text -> append(node.text)
                     is MdInline.Code -> withStyle(styles.code) { append(node.text) }
                     is MdInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(node.children) }
-                    // Desktop draws strong at 800; Geist Bold is the nearest shipped weight.
                     is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { walk(node.children) }
                     is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { walk(node.children) }
                     is MdInline.Link -> link(node.url) { walk(node.children.ifEmpty { listOf(MdInline.Text(node.url)) }) }

@@ -90,10 +90,8 @@ import kotlinx.coroutines.launch
 
 internal const val ROW_STATUS_TAG = "row status"
 
-/** Desktop's disclosure curve: 280ms open, 200ms close. */
 private val disclosureEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-/** Desktop's lucide icon per tool (`Ahs`). Anything else gets "file". */
 @DrawableRes
 internal fun toolIcon(name: String): Int = when (name) {
     "Execute" -> R.drawable.ic_terminal
@@ -157,10 +155,6 @@ fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null) {
 
 private val UserBubbleShape = RoundedCornerShape(8.dp)
 
-/**
- * Right-aligned user bubble in [FactoryColors.userBubble] with an outline and 8dp radius.
- * Long press offers "Copy message", and [rewind] once the daemon has echoed the message.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) {
@@ -271,7 +265,6 @@ private fun MenuItem(@DrawableRes icon: Int, label: String, blocked: String? = n
     }
 }
 
-/** The thinking row: "Thinking for 4s" with a live count and shimmer while streaming, then "Thought for 12s". */
 @Composable
 private fun ThinkingRow(item: TranscriptItem.Thinking) {
     val colors = FactoryTheme.colors
@@ -359,7 +352,6 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
     }
 }
 
-/** Desktop's 2s linear sweep over a running label. */
 @Composable
 private fun shimmer(base: Color, running: Boolean): Brush? {
     if (!running || !LocalAnimate.current) return null
@@ -374,10 +366,6 @@ private fun shimmer(base: Color, running: Boolean): Brush? {
     return Brush.linearGradient(listOf(base, bright, base), start = Offset(x, 0f), end = Offset(x + 200f, 0f))
 }
 
-/**
- * Compact 28dp tool row in mono 12 with subtle icon, single-line summary, and status indicator.
- * Tap expands the content with desktop's curve.
- */
 @Composable
 private fun Disclosure(
     label: androidx.compose.ui.text.AnnotatedString,

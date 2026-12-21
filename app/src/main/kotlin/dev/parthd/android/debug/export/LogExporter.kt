@@ -76,7 +76,6 @@ class LogExporter(
         try {
             debug.record(Category.Export, "Log export started")
             try {
-                // A failed flush still leaves everything written before it, which is worth exporting.
                 val flushOutcome = try {
                     journal.flush()
                     "ok"
@@ -130,7 +129,6 @@ class LogExporter(
                 }
                 zip.closeEntry()
 
-                // These skip the journal, so they get its redaction here instead.
                 zip.putNextEntry(ZipEntry("snapshot.json"))
                 zip.write(debug.redact(json.encodeToString(snapshot())).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()

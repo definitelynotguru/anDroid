@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
 
 /**
  * The full token set for [preset] in one mode, derived from its five values as desktop 0.195.0
- * does (`zoe`, `zKr`, `GKr`, `HKr`). Desktop only overrides what differs from Midnight, so Midnight
+ * does. Desktop only overrides what differs from Midnight, so Midnight
  * keeps the raw v2 tokens, and success, warning, error, and link colors never change.
  */
 fun presetColors(preset: AppearancePreset, dark: Boolean): FactoryColors {
@@ -61,7 +61,6 @@ internal fun bubbleBorder(bubble: Color, text: Color) = lerp(bubble, text, 0.08f
 private const val MIN_CONTRAST = 4.5
 private const val ACCENT_TEXT_MIX = 70.0
 
-/** Desktop's contrast scaling (`UKr`): fills move toward the background below 50 and away above it, text by up to 20 points. */
 private fun scaled(contrast: Int, amount: Double, text: Boolean): Double {
     val o = contrast / 50.0
     return if (!text) (amount * (0.4 + 0.6 * o)).coerceIn(0.0, 100.0)
@@ -69,9 +68,8 @@ private fun scaled(contrast: Int, amount: Double, text: Boolean): Double {
     else (amount + (o - 1) * 20).coerceIn(0.0, 100.0)
 }
 
-/** CSS `color-mix(in oklab, color amount%, base)`, with desktop's own oklab math (`BKr`). */
 private fun mix(amount: Double, base: Color, color: Color): Color {
-    // Desktop's `nyt(amount, 1)` uses JavaScript's Math.round, which rounds halves up.
+    // Rounds halves up to match JavaScript Math.round.
     val percent = floor(amount * 10 + 0.5) / 10
     if (percent <= 0) return base
     if (percent >= 100) return color
@@ -120,7 +118,6 @@ private fun fromOklab(lab: DoubleArray): Color {
     )
 }
 
-/** WCAG relative luminance, as desktop's `ayt`. */
 private fun luminance(color: Color): Double {
     val (r, g, b) = channels(color).map {
         val s = it / 255.0
@@ -135,7 +132,6 @@ private fun contrastRatio(a: Color, b: Color): Double {
     return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 }
 
-/** Desktop's APCA-style lightness contrast (`eln`), used to pick black or white text. */
 private fun lightnessContrast(background: Color, text: Color): Double {
     fun y(color: Color): Double {
         val (r, g, b) = channels(color).map { (it / 255.0).pow(2.4) }
@@ -152,7 +148,6 @@ private fun lightnessContrast(background: Color, text: Color): Double {
 private fun blackOrWhite(background: Color): Color =
     if (lightnessContrast(background, Color.Black) > lightnessContrast(background, Color.White)) Color.Black else Color.White
 
-/** Desktop's accent text (`$Kr`): the accent mixed 70% into the foreground, or the nearest accent shade that reads at 4.5:1. */
 private fun accentText(p: Palette): Color {
     val mixed = mix(ACCENT_TEXT_MIX, base = p.foreground, color = p.accent)
     return if (contrastRatio(mixed, p.background) >= MIN_CONTRAST) mixed else readableAccent(p.accent, p.background)

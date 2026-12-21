@@ -74,11 +74,6 @@ internal fun agentCardTag(id: String) = "agent card $id"
 private val CardShape = RoundedCornerShape(8.dp)
 private const val AGE_TICK_MILLIS = 30_000L
 
-/**
- * Desktop's Workstream view (AA) for the workstream whose orchestrator is [id], read from [state]. The Orchestrator tab is the
- * orchestrator's live chat through [orchestratorChat] while [reachOf] finds it online on [chatMachine], the machine the route
- * closes its chat on. Otherwise it is what the list says of every session. Each agent's tab is its card, whose Open goes to [onOpen].
- */
 @Composable
 internal fun WorkstreamScreen(
     state: CloudState<List<Workstream>>,
@@ -104,7 +99,6 @@ internal fun WorkstreamScreen(
         var tab by rememberSaveable { mutableStateOf(id) }
         var sheetOpen by rememberSaveable { mutableStateOf(false) }
         val parentFocus = LocalSurfaceFocus.current
-        // Keeps the orchestrator's chat, its draft included, while an agent's tab shows.
         val chats = rememberSaveableStateHolder()
         Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(
@@ -119,7 +113,6 @@ internal fun WorkstreamScreen(
                     )
                     when {
                         workstream != null -> {
-                            // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
                             val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
                             key(workstream.id) { Tabs(workstream, selected.id) { tab = it } }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -251,7 +244,6 @@ private fun Cards(sessions: List<SessionRef>, workstream: Workstream, reachOf: (
     }
 }
 
-/** A session's title, status, last activity and model, then Open when [reach] is ready, else why the app can't reach it. */
 @Composable
 private fun SessionCard(session: SessionRef, model: String?, reach: Reach, nowMs: Long, onOpen: (OpenSession) -> Unit) {
     val colors = FactoryTheme.colors
@@ -303,10 +295,6 @@ private fun Message(text: String) {
     }
 }
 
-/**
- * Desktop's "This Workstream" pane (AB) as a sheet: what the orchestrator's tag and each session's usage say. A row the list
- * has no data for is left out, and so is a section left with no rows. [orchestratorMachine] names its listed machine.
- */
 @Composable
 internal fun ThisWorkstreamSheet(visible: Boolean, workstream: Workstream, orchestratorMachine: String?, nowMs: Long, onDismiss: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -375,10 +363,6 @@ private fun ColumnScope.Section(title: String, rows: List<Pair<String, String>>)
     }
 }
 
-/**
- * Each session's share of the usage the list reports for the workstream, largest first. A session it reports no usage for has
- * no row, and the section is left out when it reports none.
- */
 @Composable
 private fun ColumnScope.UsageShare(workstream: Workstream) {
     val sessions = listOf(workstream.orchestrator) + workstream.agents

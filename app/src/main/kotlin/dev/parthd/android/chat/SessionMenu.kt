@@ -41,7 +41,6 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.truncateCodePoints
 
-/** The session top bar's overflow menu (artboard Q), grouped into session actions and copy/details. */
 internal enum class SessionAction(val label: Int, val icon: Int, val group: Int) {
     Rename(R.string.session_rename, R.drawable.ic_pen_line, 0),
     Fork(R.string.session_fork, R.drawable.ic_git_fork, 0),
@@ -53,10 +52,6 @@ internal enum class SessionAction(val label: Int, val icon: Int, val group: Int)
     Details(R.string.session_details, R.drawable.ic_info, 1),
 }
 
-/**
- * Why [action] cannot run now, or null. Rename, Fork, and Archive need the session loaded; Copy
- * Working Directory needs a known folder.
- */
 internal fun transcriptHasText(items: List<TranscriptItem>): Boolean = items.any { item ->
     when (item) {
         is TranscriptItem.UserMessage -> item.text.isNotBlank()
@@ -87,7 +82,6 @@ internal fun clipSafeText(text: String, maxChars: Int = MAX_CLIPBOARD_CHARS): St
     return text.truncateCodePoints(keep, CLIPBOARD_TRUNCATED_SUFFIX)
 }
 
-/** Renders the loaded transcript as plain Markdown for Copy as Markdown. */
 internal fun transcriptAsMarkdown(title: String?, items: List<TranscriptItem>): String {
     if (!transcriptHasText(items)) return ""
     return buildString {
@@ -150,7 +144,6 @@ internal fun ColumnScope.RenameSession(title: TextFieldState, current: String?, 
     TitleSheet(R.string.session_rename_title, title, R.string.save, trimmed.isNotEmpty() && trimmed != current?.trim(), onSave, onCancel)
 }
 
-/** Desktop's "Fork Session" modal: the copy's title, which starts as [ChatController.forkTitle]. */
 @Composable
 internal fun ColumnScope.ForkSession(title: TextFieldState, onFork: (String) -> Unit, onCancel: () -> Unit) {
     TitleSheet(R.string.session_fork_title, title, R.string.session_fork, title.text.isNotBlank(), onFork, onCancel)
@@ -176,7 +169,6 @@ private fun TitleSheet(heading: Int, title: TextFieldState, action: Int, canSubm
     }
 }
 
-/** Asked before Archive leaves the session, since the phone has no way to unarchive it. */
 @Composable
 internal fun ColumnScope.ArchiveConfirm(onArchive: () -> Unit, onCancel: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -198,7 +190,6 @@ internal data class SessionFacts(
     val model: String?,
 )
 
-/** Session panel sheet (artboard P): title + rename, Environment rows, context usage, and session facts. */
 @Composable
 internal fun ColumnScope.SessionDetails(
     facts: SessionFacts,

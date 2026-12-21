@@ -33,7 +33,6 @@ import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionState
 
-/** Desktop's status label in a bordered chip, tinted by how much the state needs the user. */
 @Composable
 internal fun StateChip(state: MissionState, modifier: Modifier = Modifier) {
     val label = stateLabel(state) ?: return
@@ -54,7 +53,6 @@ internal fun StateChip(state: MissionState, modifier: Modifier = Modifier) {
     )
 }
 
-/** Segmented feature progress bar matching Factory Desktop Mission Control rows. */
 @Composable
 internal fun SegmentedFeatureProgress(completed: Int, total: Int, modifier: Modifier = Modifier) {
     val colors = FactoryTheme.colors
@@ -85,7 +83,6 @@ internal fun SegmentedFeatureProgress(completed: Int, total: Int, modifier: Modi
     }
 }
 
-/** Continuous feature progress bar for the Mission detail status strip. */
 @Composable
 internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Modifier) {
     val colors = FactoryTheme.colors
@@ -96,7 +93,6 @@ internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Mo
     }
 }
 
-/** High-contrast filter pill for Mission Control (inverted solid fill when selected). */
 @Composable
 internal fun MissionFilterPill(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -123,7 +119,6 @@ internal fun MissionFilterPill(text: String, selected: Boolean, enabled: Boolean
     }
 }
 
-/** Dot + uppercase mono status label for Mission Detail's status strip. */
 @Composable
 internal fun MissionStatusBadge(state: MissionState, resuming: Boolean, modifier: Modifier = Modifier) {
     val colors = FactoryTheme.colors
@@ -172,7 +167,6 @@ internal fun FilterChip(text: String, selected: Boolean, enabled: Boolean = true
     }
 }
 
-/** Back, a one-line title, and room for actions on the right. */
 @Composable
 internal fun MissionTopBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
     val colors = FactoryTheme.colors

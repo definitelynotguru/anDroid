@@ -58,7 +58,6 @@ internal data class SurfaceFocus(
 
 internal val LocalSurfaceFocus = compositionLocalOf { SurfaceFocus() }
 
-/** Desktop's sheet and panel curve, 220ms. */
 private val sheetEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 /**

@@ -74,15 +74,12 @@ fun List<FirstTurn>.failedOnNewSession(): List<FirstTurn> = filter { it.phase is
 /** Every unverified first message waiting for reconciliation, oldest first. */
 fun List<FirstTurn>.unknownTurns(): List<FirstTurn> = filter { it.phase is FirstTurnPhase.Unknown }
 
-/** The oldest refused first message waiting in [sessionId]'s composer. */
 internal fun List<FirstTurn>.waitingIn(machineId: String, sessionId: String): FirstTurn? =
     firstOrNull { it.machineId == machineId && (it.phase as? FirstTurnPhase.Refused)?.sessionId == sessionId }
 
-/** The oldest unverified first message for [sessionId]. */
 internal fun List<FirstTurn>.unknownIn(machineId: String, sessionId: String): FirstTurn? =
     firstOrNull { it.machineId == machineId && (it.phase as? FirstTurnPhase.Unknown)?.sessionId == sessionId }
 
-/** A step that may not have finished when the process died is not known to have happened. */
 internal fun FirstTurn.afterRestart(): FirstTurn = when (val step = phase) {
     is FirstTurnPhase.Creating -> copy(phase = FirstTurnPhase.Unknown(step.sessionId, created = false))
     is FirstTurnPhase.Created -> copy(phase = FirstTurnPhase.Unknown(step.sessionId, created = true))

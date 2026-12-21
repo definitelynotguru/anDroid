@@ -81,16 +81,14 @@ private val HOME_PREFIX = Regex("^/(?:home|Users)/[^/]+(?=/|$)")
 
 internal fun shortHomePath(path: String): String = HOME_PREFIX.replace(path.trim(), "~")
 
-/** The Terminal tab (artboard T): compact status header with overflow/tabs, emulator viewport, and extra keys. */
+/** The Terminal tab: compact status header with overflow/tabs, emulator viewport, and extra keys. */
 @Composable
 fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { controller.show() }
-    // Ctrl and Alt are one-shot, as on Termux's extra keys: each applies to the next key, then lets go.
     var ctrl by rememberSaveable { mutableStateOf(false) }
     var alt by rememberSaveable { mutableStateOf(false) }
-    // The view the extra keys type into. Not state: nothing redraws when it changes.
     val viewRef = remember { arrayOfNulls<TerminalView>(1) }
     Column(modifier.background(colors.page)) {
         TerminalHeader(state, onSelect = controller::select, onClose = controller::close, onCreate = controller::create)
@@ -118,7 +116,6 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
                 ctrl = { ctrl.also { ctrl = false } },
                 alt = { alt.also { alt = false } },
                 ref = viewRef,
-                // The inset shows the page color, which is also the terminal's background.
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
             )
             if (state.offline) {
@@ -486,10 +483,6 @@ private fun ExtraKeys(
     }
 }
 
-/**
- * Distributes keys evenly across the bar when their natural widths fit, and falls back to natural
- * widths inside the horizontal scroller on narrow or large-font viewports so no key clips.
- */
 @Composable
 private fun ExtraKeyStripLayout(
     minTotalWidthPx: Int,
@@ -538,7 +531,6 @@ private fun ExtraKeyStripLayout(
     }
 }
 
-/** Arrows repeat while held, as Gboard's keys do. */
 @Composable
 private fun Key(
     label: String,
@@ -550,7 +542,6 @@ private fun Key(
     onPress: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    // The gesture block is keyed on what cannot change mid-press, and reads the action through this.
     val press by rememberUpdatedState(onPress)
     val scope = rememberCoroutineScope()
     val modifierState = if (toggleable) {

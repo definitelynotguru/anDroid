@@ -85,10 +85,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-/** Files past this many diff lines stay plain, so one huge file does not stall highlighting. */
 private const val HIGHLIGHT_LINE_LIMIT = 3_000
 
-/** Long diffs show this many lines initially under a "Show N more lines" expansion band. */
 private const val FILE_PREVIEW_LINES = 20
 
 private val SplitButtonShape = RoundedCornerShape(6.dp)
@@ -113,7 +111,6 @@ internal fun gitActionLabel(action: GitAction, abbreviation: String): String = w
     GitAction.ViewPullRequest -> stringResource(R.string.git_action_view_request, abbreviation)
 }
 
-/** The transcript row title desktop shows for a git action message. */
 @Composable
 internal fun gitMessageTitle(action: GitAction): String = when (action) {
     GitAction.Commit -> stringResource(R.string.git_message_commit)
@@ -138,7 +135,6 @@ internal fun gitMessageBody(action: GitAction): String = when (action) {
     GitAction.ViewPullRequest -> ""
 }
 
-/** Desktop's tooltip for a disabled action, or null when [action] can run. */
 @Composable
 internal fun disabledReason(action: GitAction, availability: GitAvailability, working: Boolean): String? {
     if (availability.allows(action) && !(working && action.mutates)) return null
@@ -201,7 +197,7 @@ private fun unavailableText(unavailable: DiffContent.Unavailable): String = unav
 }
 
 /**
- * The Changes tab (artboard R / Tablet D): branch row with the accented git action split button,
+ * The Changes tab: branch row with the accented git action split button,
  * scope and summary bar with overflow and file filter, optional direct commit box, and file diff
  * accordions.
  */
@@ -219,7 +215,6 @@ fun ChangesPane(
 ) {
     val colors = FactoryTheme.colors
     var picked by pickedScope
-    // Above the lazy list, so the draft outlives the commit row while another scope is shown or the panel closes.
     val commitMessage = rememberTextFieldState()
     var showCommitBox by rememberSaveable { mutableStateOf(false) }
     var commitRevealTick by remember { mutableIntStateOf(0) }
@@ -339,7 +334,6 @@ fun ChangesPane(
     }
 }
 
-/** Top row of R and Tablet D: branch name at the start, accented git split button at the end. */
 @Composable
 private fun BranchActionBar(
     branch: String,
@@ -436,10 +430,6 @@ private fun BranchActionBar(
     }
 }
 
-/**
- * Gives the split button up to 62% of the row width and the branch name the remainder, so long branch
- * names and 2x font scale never starve or clip either side.
- */
 @Composable
 private fun BranchActionLayout(
     branch: @Composable () -> Unit,
@@ -742,7 +732,6 @@ private fun Notice(title: String, body: String, onRetry: (() -> Unit)? = null) {
     }
 }
 
-/** Each file's lines highlighted on their own, off the main thread, keyed by path. */
 @Composable
 private fun rememberHighlights(files: List<FileDiff>): Map<String, List<AnnotatedString>> {
     val colors = FactoryTheme.colors

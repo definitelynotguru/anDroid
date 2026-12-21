@@ -144,7 +144,6 @@ class AnDroidApp : Application() {
             cacheDir = cacheDir,
             facts = facts,
         )
-        // In the background the sockets close, unless SessionsService holds them for working or waiting sessions.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

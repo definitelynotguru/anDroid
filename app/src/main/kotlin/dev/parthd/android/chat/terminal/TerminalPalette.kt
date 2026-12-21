@@ -5,10 +5,6 @@ import com.termux.terminal.TerminalSession
 import java.util.Properties
 import java.util.WeakHashMap
 
-/**
- * Desktop's xterm palettes (`T7s` dark and `k7s` light in Factory Desktop 0.191.0), ANSI 0 to 15.
- * The background is the page color, as Core UI v2 sets it on desktop.
- */
 internal object TerminalPalette {
     private val DARK_ANSI = listOf(
         "#282523", "#d9363e", "#5b8e63", "#e3992a", "#378bc8", "#d56a26", "#50acf2", "#f2f0f0",

@@ -108,7 +108,6 @@ import dev.parthd.protocol.SkillInfo
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
-/** Desktop rotates the status phrase every 10 s with a 400 ms fade. */
 private const val PHRASE_MILLIS = 10_000L
 private const val PHRASE_FADE_MILLIS = 400
 
@@ -121,13 +120,6 @@ internal val LocalComposerSoftMaxHeight = compositionLocalOf { Constraints.Infin
 
 enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
 
-/**
- * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
- * without double borders. [controls] share one row with the mic, Stop, and Send. [answer], set
- * while a permission or question waits on the user, takes the input's place and hides Send and
- * the mic. [onPasteImages], when set, takes pictures pasted into the input: from the keyboard's
- * clipboard strip, a long-press Paste, or a keyboard's image picker. Stop takes no taps unless [ready].
- */
 @Composable
 internal fun Composer(
     draft: TextFieldState,
@@ -258,7 +250,6 @@ private fun placeholder(prompt: ComposerPrompt) = stringResource(
     },
 )
 
-/** Grows with the text up to desktop's 250, then scrolls inside. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InputSegment(
@@ -293,7 +284,6 @@ private fun InputSegment(
     )
 }
 
-/** The static phrase first, then desktop's whimsical ones for the same mode. */
 @Composable
 private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
     val colors = FactoryTheme.colors
@@ -339,7 +329,6 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
     }
 }
 
-/** 24dp accent square with chevron-up; dimmed to half with the reason read out when it cannot send. */
 @Composable
 private fun SendButton(block: SendBlock?, noImagesModel: String?, noPdfsModel: String?, onSend: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -403,7 +392,6 @@ private fun StopButton(enabled: Boolean, onStop: () -> Unit) {
     }
 }
 
-/** Hands dictation to the system recognizer; hidden when the phone has none. */
 @Composable
 private fun VoiceButton(onText: (String) -> Unit) {
     val context = LocalContext.current
@@ -432,7 +420,6 @@ private fun VoiceButton(onText: (String) -> Unit) {
     }
 }
 
-/** Desktop's chip outline, drawn [height] tall inside a taller touch target, growing when large text needs more height. */
 internal fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBehind {
     val h = maxOf(height.toPx(), minOf(size.height - 4.dp.toPx(), 12.sp.toPx() + 10.dp.toPx()))
     val top = (size.height - h) / 2
@@ -442,7 +429,6 @@ internal fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawB
     drawRoundRect(border, Offset(stroke / 2, top + stroke / 2), Size(size.width - stroke, h - stroke), radius, style = Stroke(stroke))
 }
 
-/** Spec and Mission mark the chip with the theme's accent, so the label keeps the text color on every preset. */
 @Composable
 internal fun Modifier.modeChipFrame(active: Boolean): Modifier {
     val colors = FactoryTheme.colors
@@ -461,10 +447,6 @@ internal fun Bars(active: Int, total: Int, muted: Boolean = false) {
     }
 }
 
-/**
- * Desktop's loading state for the model and session settings chips, at their usual size: a blank
- * label that gives way on a narrow row and three muted bars, then three muted bars alone.
- */
 @Composable
 internal fun RowScope.LoadingChips() {
     val colors = FactoryTheme.colors
@@ -501,10 +483,6 @@ private fun TextChip(text: String, active: Boolean, onClick: (() -> Unit)?) {
     }
 }
 
-/**
- * The model's name opens the model sheet; the bars beside it cycle the effort in place, as a click
- * on desktop's meter does. Given less room than it needs, the name gives way and the bars stay.
- */
 @Composable
 internal fun ModelChip(
     settings: SessionSettings,
@@ -559,10 +537,6 @@ internal fun ModelChip(
     }
 }
 
-/**
- * The model, autonomy, and mode chips of the New session screen. The Autonomy label opens its sheet;
- * the bars beside it cycle the value in place. Chips wrap onto additional lines when narrow or at large font scales.
- */
 @Composable
 internal fun SettingsChips(
     settings: SessionSettings,
@@ -611,7 +585,6 @@ internal fun SettingsChips(
     }
 }
 
-/** Vertically centers a text inside its 40dp touch height, which large text does not grow. */
 private fun Modifier.wrapCenter() = this.then(Modifier.wrapContentHeight(Alignment.CenterVertically))
 
 @Composable
@@ -658,10 +631,8 @@ private fun providerLabel(group: ProviderGroup) = stringResource(
     },
 )
 
-/** The model sheet scrolls its own list under a pinned search, so its sheet must not scroll too. */
 internal fun pickerScrolls(picker: ComposerPicker?) = picker != ComposerPicker.Model
 
-/** The body of a picker sheet, shared by the chat and the New session screen. */
 @Composable
 internal fun ColumnScope.PickerContent(
     picker: ComposerPicker,
@@ -690,7 +661,6 @@ internal fun ColumnScope.PickerContent(
                 Choice(MODE_NORMAL, stringResource(R.string.mode_normal), stringResource(R.string.mode_normal_body)),
                 Choice(MODE_SPEC, stringResource(R.string.mode_spec), stringResource(R.string.mode_spec_body)),
             ) + listOfNotNull(
-                // Desktop switches the open session into Mission mode in place; here it starts a new mission instead.
                 onStartMission?.let { Choice(MODE_MISSION, stringResource(R.string.mode_start_mission), stringResource(R.string.mode_mission_body)) },
             ),
             if (isSpec(settings)) MODE_SPEC else MODE_NORMAL,
@@ -700,11 +670,6 @@ internal fun ColumnScope.PickerContent(
     }
 }
 
-/**
- * Desktop's model menu: search, then the top models, provider groups, custom models, and the
- * collapsed Legacy group, with an Effort selector bar when the current model supports effort.
- * The current model is marked, cannot be picked again, and is scrolled into view on open.
- */
 @Composable
 private fun ColumnScope.ModelPicker(
     models: List<ModelInfo>,
@@ -1009,7 +974,6 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
         val trailing = if (isRouter(model)) stringResource(R.string.effort_dynamic) else multiplierText(model)
         // Tertiary measures under 3:1 on the light sheet.
         trailing?.let { BasicText(it, style = FactoryTheme.type.mono.copy(color = colors.textSecondary), maxLines = 1) }
-        // Custom models come with no multiplier, so the tag says the gap is meant.
         if (trailing == null && model.isCustom) CustomTag()
         Box(Modifier.width(16.dp)) {
             if (selected) Check()
@@ -1091,7 +1055,6 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
         Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
     )
-    // Desktop has no tooltip on the badge; its meaning is that the slash command list leaves these skills out.
     if (skills.any { it.userInvocable == false }) {
         BasicText(
             stringResource(R.string.skills_model_only_body),
@@ -1100,7 +1063,6 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
         )
     }
     if (skills.isEmpty()) Empty(stringResource(R.string.skills_empty))
-    // Desktop's browser shows one skill's details at a time; here they open under its row.
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     skills.forEach { skill ->
         val expanded = open == skill.name

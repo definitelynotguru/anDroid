@@ -38,7 +38,6 @@ import dev.parthd.android.ui.theme.FactoryTheme
 
 internal fun statusDotTag(session: SessionSummary) = "status dot ${session.machineId.value} ${session.id}"
 
-/** All sessions' row: the title, the status spelled out, the machine when asked, and the age. */
 @Composable
 internal fun SessionRow(
     session: SessionSummary,
@@ -123,7 +122,6 @@ fun statusText(status: MachineStatus) = stringResource(
     },
 )
 
-/** A machine with its online dot and kind, and Wake while a managed one sleeps. A tap opens its sheet. */
 @Composable
 internal fun MachineRow(ui: MachineUi, onClick: () -> Unit, onWake: () -> Unit) {
     val colors = FactoryTheme.colors

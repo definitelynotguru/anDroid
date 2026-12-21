@@ -37,7 +37,6 @@ import kotlin.concurrent.thread
  */
 class DebugJournal(
     private val directory: File,
-    /** Stamped once as the first entry's data, so every journal opens with the device context. */
     private val header: () -> JsonObject,
     private val maxQueuedEntries: Int = 4096,
     private val maxFileBytes: Long = 1_000_000,
@@ -138,7 +137,7 @@ class DebugJournal(
     private fun enqueue(item: JournalItem) {
         while (!queue.offer(item)) {
             when (val dropped = queue.poll()) {
-                null -> continue // the writer drained between offer and poll; retry
+                null -> continue
                 is JournalItem.Entry -> droppedEntries.incrementAndGet()
                 is JournalItem.Barrier -> evictedBarriers += dropped
             }
@@ -163,7 +162,6 @@ class DebugJournal(
         }
     }
 
-    /** Writes [batch]; an empty batch is an idle tick that only flushes. Never throws. */
     private fun writeBatch(batch: List<JournalItem>) {
         // Taken before writing: a barrier evicted later may wait on entries of the next batch.
         val evicted = generateSequence { evictedBarriers.poll() }.toList()
@@ -187,7 +185,6 @@ class DebugJournal(
             }
             null
         } catch (t: Throwable) {
-            // A failed writer drops its batch; the journal degrades, the app does not.
             failedEntries.addAndGet(batch.count { it is JournalItem.Entry }.toLong())
             synchronized(fileLock) {
                 runCatching { out?.close() }
@@ -214,7 +211,6 @@ class DebugJournal(
         )
     }
 
-    /** Appends one line, rotating first when the current file has passed the cap. */
     private fun writeLine(line: String) {
         var writer = openWriter() ?: throw java.io.IOException("journal unavailable")
         if (currentBytes > maxFileBytes) {
@@ -226,7 +222,6 @@ class DebugJournal(
         currentBytes += line.toByteArray(Charsets.UTF_8).size + 1
     }
 
-    /** Opens the append writer for [SECOND], rotating first when a leftover file is over the cap. */
     private fun openWriter(): BufferedWriter? {
         out?.let { return it }
         return runCatching {
@@ -239,7 +234,6 @@ class DebugJournal(
         }.getOrNull()
     }
 
-    // Keeps exactly two files: the old SECOND becomes FIRST, and SECOND starts over.
     private fun rotateLocked() {
         runCatching { out?.close() }
         out = null
@@ -248,7 +242,6 @@ class DebugJournal(
         currentBytes = 0
     }
 
-    // Redaction runs before anything is queued, so a secret never reaches the writer or disk.
 
     override fun redact(text: String): String {
         var result = text
@@ -266,7 +259,6 @@ class DebugJournal(
 
     private fun redactJson(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> JsonObject(element.mapValues { (key, value) ->
-            // A structured value under a credential key never reaches disk, whatever its content.
             if (isSensitiveKey(key) && value is JsonPrimitive && value.isString) JsonPrimitive("***") else redactJson(value)
         })
         is JsonArray -> JsonArray(element.map(::redactJson))
@@ -292,13 +284,11 @@ class DebugJournal(
         // The closing quote is optional: a decoder error often cuts the body preview mid-value.
         private val JSON_FIELD = Regex("\"([A-Za-z0-9_-]+)\"\\s*:\\s*\"[^\"\\n]*\"?")
 
-        /** `key=value` in query strings and form bodies. */
         private val PARAM = Regex("([A-Za-z0-9_-]+)=([^&\\s\"',;]+)")
 
         private val SENSITIVE_KEYS = setOf("authorization", "devicecode", "password", "secret")
         private val SENSITIVE_SUFFIXES = listOf("token", "apikey", "secret", "password")
 
-        /** Matches `refresh_token`, `refreshToken`, and `refresh-token` alike. */
         private fun isSensitiveKey(key: String): Boolean {
             val normalized = key.lowercase().replace("_", "").replace("-", "")
             return normalized in SENSITIVE_KEYS || SENSITIVE_SUFFIXES.any(normalized::endsWith)

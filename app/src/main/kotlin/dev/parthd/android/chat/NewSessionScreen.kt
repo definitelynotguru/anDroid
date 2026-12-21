@@ -105,9 +105,8 @@ fun NewSessionScreen(
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
-    // The machine a message that came back was written for, so it goes nowhere else until the user picks another.
-    var intended by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
-    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()?.takeIf { intended == null }
+    var failedTurnMachine by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
+    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()?.takeIf { failedTurnMachine == null }
     val machineId = machine?.machine?.id
     val suggestions = machine?.let(folders).orEmpty()
     @Suppress("UnkeyedEntityState")
@@ -120,7 +119,6 @@ fun NewSessionScreen(
         }
     }
     val loaded = machineId?.let(defaults)
-    // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
     @Suppress("UnkeyedEntityState")
     var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<MachineId, SettingPicks>()) }
     val machinePicks = machineId?.let(picks::get)
@@ -130,17 +128,12 @@ fun NewSessionScreen(
     }
     @Suppress("UnkeyedEntityState")
     val draft = rememberTextFieldState()
-    // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
-    // itself while the start runs keeps the reason beside the message it gave back.
     @Suppress("UnkeyedEntityState")
     var attempted by rememberSaveable(stateSaver = FolderKeySaver) { mutableStateOf<FolderKey?>(null) }
-    // The try whose failure was handled once, and the try whose text the composer holds. They differ once an older failure
-    // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
     @Suppress("UnkeyedEntityState")
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
     @Suppress("UnkeyedEntityState")
     var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
-    // Emptying the composer lets go of its try at once, so the try shows as its own row while the user types something else.
     LaunchedEffect(draft) {
         snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) recoveredInComposer = null }
     }
@@ -163,7 +156,7 @@ fun NewSessionScreen(
             draft.setTextAndPlaceCursorAtEnd(failed.text)
             recoveredInComposer = failed.attempt
             picked = failedMachine
-            intended = failedMachine
+            failedTurnMachine = failedMachine
             placeFolder.place(failedMachine, failed.cwd)
         }
         attempted = FolderKey(failedMachine, failed.cwd)
@@ -187,7 +180,7 @@ fun NewSessionScreen(
             if (onStart(it.machine.id, folder.text.toString(), machinePicks?.forStart(loaded), text, retiring)) {
                 saveFailed = false
                 attempted = FolderKey(it.machine.id, folder.text.toString())
-                intended = null
+                failedTurnMachine = null
                 recoveredInComposer = null
                 draft.clearText()
             } else {
@@ -201,7 +194,6 @@ fun NewSessionScreen(
             LocalSidebarToggle.current?.let { SidebarToggle(it) }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            // Anchor the hero and editor to viewport height alone so wrapping chips grow downward without shifting the editor.
             val topOffset = ((maxHeight - 460.dp) / 2).coerceAtLeast(0.dp)
             @Suppress("UnkeyedEntityState")
             val scroll = rememberScrollState()
@@ -330,7 +322,7 @@ fun NewSessionScreen(
                                 Modifier.weight(1f, fill = false),
                                 NEW_SESSION_FOLDER_TAG,
                             ) { picker = StartPicker.Place }
-                        } else if (intended != null && machines.isNotEmpty()) {
+                        } else if (failedTurnMachine != null && machines.isNotEmpty()) {
                             PlaceChip(
                                 R.drawable.ic_monitor,
                                 stringResource(R.string.new_session_machine_offline),
@@ -390,7 +382,7 @@ fun NewSessionScreen(
                                             recoveredInComposer = null
                                         }
                                         attempted = null
-                                        intended = null
+                                        failedTurnMachine = null
                                     } else {
                                         saveFailed = true
                                     }
@@ -459,7 +451,6 @@ fun NewSessionScreen(
 
     val settings = chosen
     val shown = picker ?: lastPicker
-    // Hosts StartPicker.Machine itself, so switching machines cannot tear down the sheet's exit animation.
     BottomSheet(
         picker != null,
         onDismiss = { picker = null },
@@ -482,7 +473,7 @@ fun NewSessionScreen(
                 onSelectMachine = { ui ->
                     if (ui.machine.id != machineId && attempted != null) attempted = null
                     picked = ui.machine.id
-                    intended = null
+                    failedTurnMachine = null
                 },
                 onSelectProject = { path ->
                     folder.setTextAndPlaceCursorAtEnd(path)
@@ -531,7 +522,6 @@ fun NewSessionScreen(
     }
 }
 
-/** A machine or folder under the composer: its icon, its name, and a chevron that says it opens a list. */
 @Composable
 private fun PlaceChip(icon: Int, label: String, description: String, modifier: Modifier, tag: String, onClick: () -> Unit) {
     val colors = FactoryTheme.colors

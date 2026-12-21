@@ -184,7 +184,6 @@ internal fun fenceDisplayMath(text: String): String {
         }
         val rest = open?.let { trimmed.removePrefix(it).trimEnd() }.orEmpty()
         val oneLine = close != null && rest.length > close.length && rest.endsWith(close) && rest.removeSuffix(close).isNotBlank()
-        // Only a bare delimiter line opens a block; "$$5 off" or indented code stays text.
         val opens = close != null && !line.startsWith("    ") && !line.startsWith("\t") && (rest.isEmpty() || oneLine)
         if (!opens) {
             out.append(line).append('\n')
@@ -344,7 +343,6 @@ private fun inlinesOf(parent: Node): List<MdInline> {
             is HtmlInline -> MdInline.Text(node.literal)
             else -> null
         } ?: continue
-        // Adjacent text nodes come from escapes and entities; one run keeps spans simple.
         val last = out.lastOrNull()
         if (inline is MdInline.Text && last is MdInline.Text) out[out.lastIndex] = MdInline.Text(last.text + inline.text) else out += inline
     }

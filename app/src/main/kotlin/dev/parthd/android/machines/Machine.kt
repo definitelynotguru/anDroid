@@ -31,7 +31,6 @@ data class Machine(
 /** Saved per machine id. Not secret. */
 data class MachinePrefs(val mode: ConnectionMode = ConnectionMode.RELAY, val directUrl: String? = null)
 
-/** Your own machines first, then Droid Computers, as desktop's machine picker lists them. Each group by name. */
 private val machineOrder = compareBy<Machine>({ it.kind.ordinal }, { it.name.lowercase() }, { it.id })
 
 fun mergeMachines(computers: List<Computer>, prefs: Map<MachineId, MachinePrefs>): List<Machine> = computers.filter { it.id.isNotBlank() }.map { computer ->

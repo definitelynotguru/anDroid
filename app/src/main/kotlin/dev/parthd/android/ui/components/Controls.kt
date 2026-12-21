@@ -42,7 +42,6 @@ import kotlinx.coroutines.delay
 
 enum class ButtonStyle { Primary, Secondary, Text }
 
-/** Desktop's 100ms ease-out for hover, press, and color changes. */
 private val colorChange = tween<Color>(durationMillis = 100)
 
 /** 40dp visible, 48dp to the touch. */

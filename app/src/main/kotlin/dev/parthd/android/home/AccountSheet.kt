@@ -43,10 +43,6 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 
-/**
- * The account menu from the sidebar's footer: Settings, the machines with their sheets and Wake, the log export, Share
- * diagnostics, and Log out, which asks in place before it signs out.
- */
 @Composable
 internal fun AccountSheet(
     visible: Boolean,
@@ -152,7 +148,6 @@ internal fun ExportRows(
     onDismissExport: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    // The banner's five seconds run only while it is on screen, so a result that lands with it out of sight waits for it.
     LaunchedEffect(exportState, exportOpenUnhandled, shown) {
         if ((exportState is ExportState.Done || exportState is ExportState.Failed) && shown) {
             delay(EXPORT_BANNER_MILLIS)

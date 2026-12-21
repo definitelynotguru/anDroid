@@ -17,7 +17,6 @@ import kotlinx.serialization.json.put
 class NetworkMonitor(context: Context, private val debug: DebugLog, private val onSwitched: () -> Unit = {}) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
 
-    /** The last reported (transport, validated, metered), so capability spam dedupes. */
     @Volatile
     private var lastShape: Triple<String, Boolean, Boolean>? = null
 

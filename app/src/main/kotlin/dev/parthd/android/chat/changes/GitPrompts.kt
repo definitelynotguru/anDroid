@@ -16,7 +16,6 @@ private val unsafeRef = Regex("[~^:]|@\\{")
 private val shellSafe = Regex("^[\\w@%+=:,./-]+$")
 private val backticks = Regex("`+")
 
-/** Inline code that survives backticks inside [text]. */
 internal fun code(text: String): String {
     val value = text.replace(Regex("\\s+"), " ")
     val longest = backticks.findAll(value).maxOfOrNull { it.value.length } ?: 0
@@ -28,7 +27,6 @@ internal fun code(text: String): String {
 internal fun shortBranch(ref: String): String =
     ref.removePrefix("refs/heads/").removePrefix("refs/remotes/origin/").removePrefix("origin/")
 
-/** The branch and base for the comparison label. The base keeps its remote, as on desktop, so a branch compared with its own upstream does not read as main to main. */
 internal fun comparedBranches(diff: GitDiff): Pair<String, String> =
     shortBranch(diff.branch) to diff.baseBranch.removePrefix("refs/heads/").removePrefix("refs/remotes/")
 
@@ -192,7 +190,6 @@ private fun requestPrompt(diff: GitDiff, branch: String, detached: Boolean, onDe
     val defaultBlocked = !detached && onDefault
     val sameAsBase = !detached && usableBase(base) && branch == base
     val baseOnRemote = diff.baseBranchExistsOnRemote != false
-    // Desktop passes the checked-out branch as the base when it would otherwise open a request onto itself.
     val baseArg = when {
         defaultBlocked || sameAsBase -> if (baseOnRemote) branch else null
         usableBase(base) && baseOnRemote -> base

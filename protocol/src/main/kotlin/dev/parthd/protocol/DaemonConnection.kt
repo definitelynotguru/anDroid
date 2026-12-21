@@ -218,7 +218,6 @@ class DaemonConnection(
     private val _events = MutableSharedFlow<SessionEvent>()
     val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
 
-    /** The `daemon.connection_status` the daemon sends once after connecting. */
     private val _connectionStatus = MutableStateFlow<ConnectionStatus?>(null)
     val connectionStatus: StateFlow<ConnectionStatus?> = _connectionStatus.asStateFlow()
 
@@ -235,7 +234,6 @@ class DaemonConnection(
 
     private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
 
-    /** Request id to the session whose [SessionEvent.ResponseMark] its response publishes. */
     private val marks = mutableMapOf<String, String>()
 
     fun connect() = dispatch(ConnectionInput.Connect)
@@ -663,7 +661,6 @@ class DaemonConnection(
         null
     }
 
-    /** What a socket delivered, in the order it delivered it. */
     private sealed interface Inbound {
         class Text(val text: String) : Inbound
         class Closed(val code: Int, val reason: String) : Inbound
@@ -679,7 +676,6 @@ class DaemonConnection(
         private val queued = Channel<QueuedEvent>(Channel.UNLIMITED)
         private val characters = AtomicInteger()
 
-        /** How many times the backlog was dropped. An event queued before the last drop is skipped, unless it is a mark. */
         @Volatile
         private var drops = 0
         private val publisher = scope.launch {
@@ -716,10 +712,6 @@ class DaemonConnection(
 
     private class QueuedEvent(val event: SessionEvent, val size: Int, val drops: Int)
 
-    /**
-     * One per socket. Its reader handles that socket's frames, then its close or failure, in
-     * order, and it dies with the socket along with any server requests still waiting on the user.
-     */
     private inner class Listener(private val gen: Int) : WebSocketListener() {
         val requests = SupervisorJob(scope.coroutineContext[Job])
 

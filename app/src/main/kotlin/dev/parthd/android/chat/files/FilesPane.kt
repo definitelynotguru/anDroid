@@ -98,7 +98,7 @@ internal fun projectFolderName(cwd: String?, fallback: String): String {
     return last.ifEmpty { fallback }
 }
 
-/** The Files tab (artboard S): project header, rounded search, tree with git marks, or open file viewer/editor. */
+/** The Files tab: project header, rounded search, tree with git marks, or open file viewer/editor. */
 @Composable
 fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
@@ -276,7 +276,6 @@ private fun FileSearchField(controller: FilesController) {
     )
 }
 
-/** Desktop's "File visibility options" menu, which holds "Show hidden files". */
 @Composable
 private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
     val colors = FactoryTheme.colors
@@ -327,7 +326,6 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
     val state by controller.state.collectAsStateWithLifecycle()
     val saving = state.open?.saving == true
     val leave = state.leave
-    // The prompt keeps its title while it slides away, after the leave it asked about is gone.
     val last = remember { mutableStateOf(leave) }
     SideEffect { if (leave != null) last.value = leave }
     val asked = leave ?: last.value
@@ -406,10 +404,6 @@ private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
     }
 }
 
-/**
- * The letters `git status` uses, for the statuses `get_git_diff` names. Another status reads as modified.
- * A deleted file has no letter, since the tree lists only files on disk.
- */
 private enum class FileMark(val status: String, val letter: String, val label: Int) {
     Added("added", "A", R.string.files_git_added),
     Modified("modified", "M", R.string.files_git_modified),
@@ -479,7 +473,6 @@ private fun Message(text: String) {
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
     val locked = offline || open.saving || open.reloading || open.restoring
-    // Outlives the editor, so Cancel and Save come back to the lines in view.
     val lines = rememberSaveable(open.path, saver = LazyListState.Saver) { LazyListState() }
     ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }
     (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
@@ -596,7 +589,6 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
 /** The widest a tab can draw, so a line counted with it is never thought shorter than it is. */
 private const val TAB_COLUMNS = 8
 
-/** The indents of the lines in [text] wider than [columns]. */
 private fun wrappingLeads(text: CharSequence, columns: Int): Set<String> {
     val leads = HashSet<String>()
     var start = 0
@@ -649,7 +641,6 @@ private fun rememberHangingIndent(): HangingIndent {
     return remember(measurer, mono, density) { HangingIndent(measurer, mono, density) }
 }
 
-/** The file's lines, numbered, highlighted once the highlighter answers. */
 @Composable
 private fun Lines(path: String, content: String, state: LazyListState) {
     val colors = FactoryTheme.colors

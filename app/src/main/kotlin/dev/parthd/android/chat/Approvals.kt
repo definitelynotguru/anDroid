@@ -104,12 +104,8 @@ private const val RECOMMEND_MISSION = "recommend_mission"
 
 private val RISK_LEVELS = setOf("low", "medium", "high")
 
-/** Tools whose row shows a path rather than a command, as on desktop. */
 private val FILE_TOOLS = setOf("Create", "Edit", "MultiEdit", "Read", "ApplyPatch")
 
-/**
- * A missing label would leave its row empty, so it is named from its value instead, as in "Proceed always".
- */
 internal fun answerableOptions(request: PermissionRequest): List<PermissionOption> =
     request.options
         .filter { it.value.value != PROCEED_EDIT }
@@ -141,7 +137,6 @@ internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = 
     }.ifEmpty { listOf(tool) }
 }
 
-/** `low`, `medium`, or `high`, from the confirmation first and the model's own guess second. */
 internal fun riskLevel(tool: ToolConfirmation): String? =
     (tool.details?.impactLevel ?: tool.toolUse.input.text("riskLevel"))?.lowercase()?.takeIf { it in RISK_LEVELS }
 
@@ -167,16 +162,11 @@ internal fun toolCommand(tool: ToolConfirmation): String? {
     return command?.takeIf { it.isNotBlank() }
 }
 
-/** The markdown a spec or mission review shows in full. */
 internal fun reviewMarkdown(tool: ToolConfirmation): String? = when (tool.confirmationType) {
     PROPOSE_MISSION -> tool.details?.proposal?.value
     else -> tool.details?.plan?.value
 }
 
-/**
- * Desktop's autonomy choices for carrying out an approved spec, in its order, with the value each
- * sends in this chat and in a new one.
- */
 internal enum class SpecAutonomy(val value: String, val newChatValue: String, @param:StringRes val label: Int) {
     Off("proceed_once", "proceed_new_session", R.string.chat_spec_auto_off),
     Low("proceed_auto_run_low", "proceed_new_session_low", R.string.chat_spec_auto_low),
@@ -187,7 +177,6 @@ internal enum class SpecAutonomy(val value: String, val newChatValue: String, @p
     fun valueFor(target: SpecTarget): String = if (target == SpecTarget.NewChat) newChatValue else value
 }
 
-/** Desktop 0.202's "Continue in": this chat, or a new chat that starts with only the approved spec. */
 internal enum class SpecTarget { ThisChat, NewChat }
 
 /**
@@ -217,32 +206,25 @@ internal fun specOffer(request: PermissionRequest, newChatAllowed: Boolean): Spe
     return SpecOffer(thisChat, newChat, spec.details?.contextSavingsPercent?.let { Math.round(it).toInt() })
 }
 
-/** Medium, as on desktop, unless the daemon left it out; then the first choice. */
 internal fun defaultSpecChoice(choices: List<SpecAutonomy>): SpecAutonomy = choices.firstOrNull { it == SpecAutonomy.Medium } ?: choices.first()
 
-/** What Confirm sends: a new chat asks the daemon to leave starting the session to this client. */
 internal fun specAnswer(level: SpecAutonomy, target: SpecTarget): PermissionAnswer =
     PermissionAnswer(level.valueFor(target), clientStartsHandoffSession = if (target == SpecTarget.NewChat) true else null)
 
-/** Why the agent suggests a mission, which desktop shows as plain text under the title. */
 internal fun recommendReason(tool: ToolConfirmation): String? =
     if (tool.confirmationType != RECOMMEND_MISSION) null else tool.details?.reason?.value ?: tool.toolUse.input.text("reason")
 
-/** How many other missions already run on the machine, for `start_mission_run`; null when none. */
 internal fun otherRunningMissions(tool: ToolConfirmation): Int? =
     if (tool.confirmationType != START_MISSION_RUN) null else tool.details?.runningMissionCount?.takeIf { it > 0 }
 
 internal fun isDroidShield(tool: ToolConfirmation) = tool.confirmationType == ToolConfirmation.DROID_SHIELD
 
-/** Picked options in the question's order, then the typed answer. Empty when unanswered. */
 internal fun answerText(question: AskUserQuestion, picked: Set<String>, typed: String): String =
     (question.options.filter { it in picked } + listOfNotNull(typed.trim().takeIf { it.isNotEmpty() })).joinToString(", ")
 
-/** The position after [from], wrapping, of the first question not in [answered]; null when all are. */
 internal fun nextUnanswered(questions: List<AskUserQuestion>, answered: Set<Int>, from: Int): Int? =
     (1..questions.size).map { (from + it) % questions.size }.firstOrNull { questions[it].index !in answered }
 
-/** Question index to picked options, flattened for a Bundle. */
 internal val PickedAnswersSaver: Saver<SnapshotStateMap<Int, Set<String>>, Any> = listSaver(
     save = { picked -> picked.flatMap { (index, options) -> listOf(index, ArrayList(options)) } },
     restore = { saved ->
@@ -252,13 +234,11 @@ internal val PickedAnswersSaver: Saver<SnapshotStateMap<Int, Set<String>>, Any> 
     },
 )
 
-/** Question index to typed answer. Only the text is kept, not the selection. */
 internal val TypedAnswersSaver: Saver<Map<Int, TextFieldState>, Any> = listSaver(
     save = { typed -> typed.flatMap { (index, state) -> listOf(index, state.text.toString()) } },
     restore = { saved -> saved.chunked(2).associate { (index, text) -> index as Int to TextFieldState(text as String) } },
 )
 
-/** Question index to the answer committed for it. */
 internal val CommittedAnswersSaver: Saver<SnapshotStateMap<Int, String>, Any> = listSaver(
     save = { answers -> answers.flatMap { (index, answer) -> listOf(index, answer) } },
     restore = { saved -> mutableStateMapOf<Int, String>().apply { saved.chunked(2).forEach { (index, answer) -> put(index as Int, answer as String) } } },
@@ -299,7 +279,6 @@ private fun ApprovalButton(
 
 private val OptionRowShape = RoundedCornerShape(6.dp)
 
-/** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
 @Composable
 private fun OptionRow(
     number: Int,
@@ -336,10 +315,6 @@ private fun OptionRow(
     }
 }
 
-/**
- * Replaces the composer's input while a permission is pending: the tools waiting on it, then the
- * daemon's options as a numbered list. [position] and [total] count queued requests.
- */
 @Composable
 internal fun PermissionPrompt(
     request: PermissionRequest,
@@ -412,7 +387,6 @@ internal fun PermissionPrompt(
                         onAnswer = send,
                     )
                 } else {
-                    // One bounded scroll holds both tool previews and choices so short screens never squeeze out details or clip options.
                     Column(
                         (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
                             .fillMaxWidth()
@@ -450,13 +424,6 @@ internal fun PermissionPrompt(
 private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
 private val SPEC_PINNED_MIN_HEIGHT = 220.dp
 
-/**
- * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
- * Spec", where an autonomy level for carrying out the plan is picked (Medium unless the daemon
- * does not offer it) and Confirm sends it. Where a new chat is offered, "Continue in" picks this
- * chat or a new one first, and the levels follow what the daemon offers there. Keep iterating
- * sends `cancel`, which keeps the session in spec mode.
- */
 @Composable
 private fun SpecApprovalBar(
     offer: SpecOffer,
@@ -473,7 +440,6 @@ private fun SpecApprovalBar(
 ) {
     val colors = FactoryTheme.colors
     val levels = offer.levels(target)
-    // A level missing from the new target falls back as desktop does, without forgetting the pick.
     val picked = if (wanted in levels) wanted else defaultSpecChoice(levels)
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (!approving) {
@@ -487,7 +453,6 @@ private fun SpecApprovalBar(
                 Modifier.padding(vertical = 8.dp),
                 style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             )
-            // The choices scroll, so the title and Confirm stay on screen above the plan panel on a short phone.
             Column(
                 (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
                     .fillMaxWidth()
@@ -558,7 +523,6 @@ private fun EditUnsupportedNote() {
     )
 }
 
-/** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */
 @Composable
 private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
@@ -648,7 +612,6 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
     }
 }
 
-/** Desktop's pending-commands panel. Spec plans and mission proposals render in full, since a phone has no other place to read them. */
 @Composable
 private fun PendingToolsPanel(request: PermissionRequest, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
@@ -677,7 +640,6 @@ private fun riskText(level: String) = when (level) {
     else -> stringResource(R.string.chat_risk_high) to FactoryTheme.colors.errorText
 }
 
-/** Title, then risk and command on one wrapping line, capped at three lines until tapped. */
 @Composable
 private fun PendingToolRow(tool: ToolConfirmation) {
     val colors = FactoryTheme.colors
@@ -758,11 +720,6 @@ private fun PendingToolRow(tool: ToolConfirmation) {
     }
 }
 
-/**
- * Replaces the composer's input while an AskUser is pending: one question at a time behind topic
- * tabs. A single-select pick answers its question at once; the request goes out once every
- * question has an answer.
- */
 @Composable
 internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
     key(request.requestId) { AskUserQuestions(request, online, onCancel, onAnswer) }
@@ -876,7 +833,6 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
     }
 }
 
-/** Desktop's "Exit AskUser?" dialog. Stay, Back, and the scrim keep the question and its drafts. */
 @Composable
 internal fun AskUserExitSheet(visible: Boolean, onStay: () -> Unit, onAbort: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -933,7 +889,6 @@ private fun Checkbox(checked: Boolean) {
     }
 }
 
-/** The last numbered row, a free-text answer. Done commits it like the primary button. */
 @Composable
 private fun FreeTextRow(number: Int, state: TextFieldState, enabled: Boolean, onDone: () -> Unit) {
     val colors = FactoryTheme.colors

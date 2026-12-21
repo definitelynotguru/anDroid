@@ -56,7 +56,6 @@ import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 
-/** A screen over the New session screen. The sidebar's sheets are not screens; they draw over whatever is open. */
 internal sealed interface Screen {
     data object Settings : Screen
     data object SettingsGeneral : Screen
@@ -72,7 +71,6 @@ internal sealed interface Screen {
     data class Workstream(val id: String, val title: String, val machineId: MachineId?) : Screen
 }
 
-/** The same screen, whatever title it has learned since it opened. */
 private fun Screen.sameAs(other: Screen): Boolean = when (this) {
     is Screen.Session -> other is Screen.Session && open.sameSession(other.open)
     is Screen.Mission -> other is Screen.Mission && open.sameSession(other.open)
@@ -124,7 +122,6 @@ private fun NavStack.pop(): NavStack = NavStack(screens.dropLast(1))
 
 private fun NavStack.learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
 
-// A callback can land after its screen left the top, and must not close what replaced it.
 private fun NavStack.close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
 
 private fun NavStack.showSession(open: OpenSession): NavStack {
@@ -142,7 +139,6 @@ private fun NavStack.landMission(created: OpenSession): NavStack {
 private fun NavStack.closedBy(next: NavStack): List<Screen> = screens.filter { old -> next.screens.none { it.sameAs(old) } }
 
 private fun NavStack.moveTo(next: NavStack, closeChat: (machineId: MachineId, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
-    // A mission and a session screen for one session share its chat, so the chat ends only when neither stays.
     val kept = next.screens.mapNotNull { it.chat }.toSet()
     for (gone in closedBy(next)) {
         val chat = gone.chat
@@ -168,7 +164,6 @@ internal fun interface LeaveGuard {
     fun requestLeave(): Boolean
 }
 
-/** A navigation transition held while the leaving screen's [LeaveGuard] confirms with the user. */
 internal sealed interface PendingMove {
     data object Back : PendingMove
     data class Push(val screen: Screen) : PendingMove
@@ -446,7 +441,6 @@ internal class ScreenLeaveHost(
 
 internal val LocalLeaveHost = compositionLocalOf<ScreenLeaveHost?> { null }
 
-/** One of the sheets the sidebar opens over what is open. */
 internal sealed interface HomeSheet {
     data object Account : HomeSheet
     data class Machine(val id: MachineId) : HomeSheet
@@ -516,7 +510,6 @@ internal class HomeSheets(open: HomeSheet? = null) {
     }
 }
 
-/** Where a session's panel goes: in place of the chat, over its right side, or beside it. */
 internal enum class PanelPlacement { Page, Overlay, Beside }
 
 /**
@@ -569,7 +562,6 @@ internal class SidebarState(drawerOpen: Boolean = false, collapsed: Boolean = fa
     }
 }
 
-/** The class of the app window, which decides where the sidebar and a session's panel go. */
 @Composable
 internal fun currentWindowClass(): WindowClass = WindowClass.of(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() })
 
@@ -600,7 +592,6 @@ internal fun AdaptiveNav(
     val top = router.top
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val window = WindowClass.of(width)
-    // Not saved: the screen reports its panel again as it composes after a recreation.
     var panelOpen by remember { mutableStateOf(false) }
     val reportPanel = remember { { open: Boolean -> panelOpen = open } }
     val tabletopSession = LocalFoldPosture.current is FoldPosture.Tabletop && top is Screen.Session
@@ -678,7 +669,6 @@ internal fun AdaptiveNav(
     }
 }
 
-/** Dims what is under a drawer or an overlay, and closes it on a tap. */
 @Composable
 internal fun Scrim(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
@@ -691,15 +681,12 @@ internal fun Scrim(onClick: () -> Unit, modifier: Modifier = Modifier) {
 
 internal val PaneBorder = 1.dp
 
-/** Material's drawer leaves at least this much of the content showing beside it. */
 private val DRAWER_GAP = 56.dp
 private const val DRAWER_MILLIS = 220
 
-// The pane on each side of the border keeps only the system insets on its own outer edge.
 private val endInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
 private val startInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
 
-/** The sidebar's open and close button, lucide's panel-left. */
 @Composable
 internal fun SidebarToggle(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val label = stringResource(R.string.sidebar_toggle)

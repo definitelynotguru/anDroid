@@ -20,7 +20,6 @@ import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-/** The fold posture of the current window. Defaults to [Flat] on non-foldables and in tests. */
 @Immutable
 internal sealed interface FoldPosture {
     data object Flat : FoldPosture
@@ -36,7 +35,6 @@ internal sealed interface FoldPosture {
 
 internal val LocalFoldPosture = compositionLocalOf<FoldPosture> { FoldPosture.Flat }
 
-/** Minimum usable height on each side of a horizontal fold before falling back to [FoldPosture.Flat]. */
 internal val TabletopMinHalfHeight = 220.dp
 
 /**
@@ -70,7 +68,6 @@ internal fun tabletopPostureOf(
     return FoldPosture.Tabletop(hingeTopPx = bounds.top, hingeBottomPx = bounds.bottom)
 }
 
-/** Collects [WindowInfoTracker.windowLayoutInfo] for [activity] and maps it to [FoldPosture]. */
 @Composable
 internal fun rememberFoldPosture(
     activity: Activity,

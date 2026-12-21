@@ -119,7 +119,6 @@ class TerminalController(
     private val lock = Any()
     private val opened = MutableStateFlow(false)
 
-    /** Where the session's connection stands since the tab opened. Only the collector in `init` moves it. */
     private sealed interface Link {
         /** The session has not loaded since the tab opened. */
         data object Unloaded : Link
@@ -137,23 +136,17 @@ class TerminalController(
 
     private val link = MutableStateFlow<Link>(Link.Unloaded)
 
-    /** One `sync` at a time, in the order the session came back. */
     private val syncs = Mutex()
     private var counter = 0
 
-    /** Closed here. Their output and list entries can trail the close, and must not bring the tab back. */
     private val dismissed = mutableSetOf<String>()
 
-    /** Remote terminal id saved before process death, applied once discovery finds it. Guarded by [lock]. */
     private var pendingSelected: String? = null
 
-    /** The session's events and the list answers, read in one place so a redraw keeps its place among the output. */
     private val inbox = Channel<Any>(Channel.UNLIMITED)
 
-    /** One `daemon.list_terminals` at a time, so each holds the output alone while it waits for its mark. */
     private val listing = Mutex()
 
-    /** The connection whose events reach [inbox], once they do. */
     private val reading = MutableStateFlow<DaemonConnection?>(null)
 
     init {
@@ -186,7 +179,6 @@ class TerminalController(
                         }
                         previous is Link.Offline && socket !== previous.last && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true)
                     }
-                    // The socket can move before the readiness built on it does, which starts no new stretch.
                     previous is Link.Online && previous.stretch === stretch -> Unit
                     open -> {
                         val reconnected = when (previous) {
@@ -265,7 +257,6 @@ class TerminalController(
 
     private fun remote(id: String): DaemonTerminal? = synchronized(lock) { remotes[id] }
 
-    /** A terminal this phone did not start, unless it closed it. */
     private fun discover(id: String) {
         synchronized(lock) { if (id in dismissed || id in remotes) return }
         add(id, existing = true)
@@ -299,7 +290,6 @@ class TerminalController(
                 if (pendingSelected == targetBeforeSync) pendingSelected = null
                 remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
             }
-            // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
             for (id in leftover) closeScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) { closeTerminal(id) { stretch } }
             }
@@ -342,7 +332,6 @@ class TerminalController(
 
     private fun deliver(event: SessionEvent) {
         when (event) {
-            // One started elsewhere after the last list: its start fetches the screen so far.
             is SessionEvent.TerminalData -> remote(event.terminalId)?.output(event.data) ?: run { if (opened.value) discover(event.terminalId) }
             is SessionEvent.TerminalExit -> remote(event.terminalId)?.closed(event.exitCode)
             else -> Unit
@@ -379,7 +368,6 @@ class TerminalController(
         }
     }
 
-    /** Delivers the events, holding them while a list is out until its mark shows where its answer goes. */
     private suspend fun readInbox() {
         var open: Listing? = null
         var answer: Listing.Answer? = null
@@ -428,7 +416,6 @@ class TerminalController(
         class End(val list: Listing)
     }
 
-    /** One daemon PTY as Termux's emulator sees it. */
     private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
         private val sinkLock = Any()
         @Volatile private var sink: RemoteIO.Sink? = null
@@ -448,7 +435,6 @@ class TerminalController(
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
         private val chars = CharBuffer.allocate(4096)
 
-        /** The start of a character the last piece ended inside, kept for the next one. */
         private var carry = ByteArray(0)
 
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
@@ -467,16 +453,13 @@ class TerminalController(
                 return
             }
             val launched = scope.launch {
-                // A tab can lay out before the session loads, and its PTY then waits for the load.
                 link.first { it is Link.Online }
                 if (existing) {
-                    // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = listed()
                     if (info == null) {
                         closed(-1)
                         return@launch
                     }
-                    // A resize during the fetch is newer than the size the start was called with.
                     sizes.compareAndSet(null, columns to rows)
                 } else {
                     if (!gate.beginCreate()) return@launch
@@ -507,7 +490,6 @@ class TerminalController(
                     if (!keepOpen) return@launch
                 }
                 launch {
-                    // Keys typed while a write is out go together in the next one, so typing waits one round trip, not one per key.
                     for (first in writes) {
                         val text = buildString {
                             append(first)
@@ -520,7 +502,6 @@ class TerminalController(
                         }
                     }
                 }
-                // A resize that failed while offline is not sent again by itself, so each return sends the size.
                 combine(sizes.filterNotNull(), link.filterIsInstance<Link.Online>()) { size, _ -> size }.collect { (cols, rows) ->
                     when (val outcome = callOutcome(::stretch, DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows))) {
                         is RpcOutcome.Ok -> Unit
@@ -548,7 +529,6 @@ class TerminalController(
                 carry = ByteArray(input.remaining()).also { input.get(it) }
                 out.toString()
             }
-            // Not kept for later. It would land on whatever screen the reconnect brings back.
             if (text.isNotEmpty() && !_state.value.offline) writes.trySend(text)
         }
 
@@ -560,7 +540,6 @@ class TerminalController(
 
         fun stop() {
             writes.close()
-            // Ends the session on the phone too, which stops its writer thread and lets the transcript go.
             terminateSink(-1)
             if (gate.close()) job?.cancel()
         }
@@ -602,7 +581,6 @@ class TerminalController(
             markExited(id)
         }
 
-        /** Draws the daemon's screen and returns this PTY's entry, null once it is not listed. A failed fetch waits for the next connection. */
         private suspend fun listed(): TerminalInfo? {
             while (true) {
                 val online = link.filterIsInstance<Link.Online>().first()

@@ -26,7 +26,6 @@ class PastedImages(val images: List<PastedImage>, internal val grant: InputConte
 /** Compose puts a keyboard's [InputContentInfo] here; dropping it lets its finalizer revoke the read grant. */
 private const val EXTRA_INPUT_CONTENT_INFO = "EXTRA_INPUT_CONTENT_INFO"
 
-/** Takes the pictures out of [content] for [onPasteImages] and returns what is left to type. */
 @OptIn(ExperimentalFoundationApi::class)
 internal fun takeImages(content: TransferableContent, onPasteImages: (PastedImages) -> Unit): TransferableContent? {
     if (!content.hasMediaType(MediaType.Image)) return content

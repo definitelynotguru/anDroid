@@ -25,7 +25,6 @@ private fun joined(vararg parts: String?): String = parts.filterNotNull().filter
 
 private fun quoted(value: String?): String? = value?.let { "\"$it\"" }
 
-/** Desktop strips the shell wrapper from Execute headers. */
 private val shellWrapper = Regex("""^(?:/bin/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$""", RegexOption.DOT_MATCHES_ALL)
 
 internal fun stripShell(command: String): String = shellWrapper.matchEntire(command.trim())?.groupValues?.get(2) ?: command.trim()

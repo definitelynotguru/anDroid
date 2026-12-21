@@ -5,7 +5,6 @@ import dev.parthd.android.chat.markdown.MAX_HIGHLIGHT_LINES
 import dev.parthd.android.chat.markdown.highlight
 import dev.parthd.android.ui.theme.FactoryColors
 
-/** A file's lines, without the empty one after a final newline. */
 internal fun fileLines(content: String): List<String> {
     val lines = content.split('\n')
     return if (lines.size > 1 && lines.last().isEmpty()) lines.dropLast(1) else lines
