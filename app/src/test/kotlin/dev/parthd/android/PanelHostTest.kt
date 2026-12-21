@@ -2000,6 +2000,40 @@ class PanelHostTest {
     }
 
     @Test
+    fun activitySpillTrackerDistinguishesNullAndColonSessionKeysAcrossRestore() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-key-encoding-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val keyNullA = SessionKey(MachineId("m\u0000n"), "s")
+        val keyNullB = SessionKey(MachineId("m"), "n\u0000s")
+        val keyColon = SessionKey(MachineId("m:1"), "s:2")
+
+        val first = Robolectric.buildActivity(TaskSpillTestActivity::class.java).create()
+        val firstTracker = ActivitySpillTracker.forActivity(first.get(), spillDir)
+        firstTracker.register(keyNullA, SessionPanelSaved(spillDir = spillDir, session = keyNullA, pendingTerminal = "term-null-a"))
+        firstTracker.register(keyNullB, SessionPanelSaved(spillDir = spillDir, session = keyNullB, pendingTerminal = "term-null-b"))
+        firstTracker.register(keyColon, SessionPanelSaved(spillDir = spillDir, session = keyColon, pendingTerminal = "term-colon"))
+
+        val savedState = Bundle()
+        first.saveInstanceState(savedState)
+        first.destroy()
+
+        val restored = Robolectric.buildActivity(TaskSpillTestActivity::class.java).create(savedState)
+        cleanups += {
+            restored.get().finish()
+            restored.destroy()
+        }
+        val restoredTracker = ActivitySpillTracker.forActivity(restored.get(), spillDir)
+
+        assertEquals("term-null-a", restoredTracker.peek(keyNullA)?.firstOrNull())
+        assertEquals("term-null-b", restoredTracker.peek(keyNullB)?.firstOrNull())
+        assertEquals("term-colon", restoredTracker.peek(keyColon)?.firstOrNull())
+    }
+
+    @Test
     fun reapUnreferencedSpillsSkipsInFlightWrites() {
         val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-reap-inflight-test")
         spillDir.mkdirs()

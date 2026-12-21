@@ -1604,7 +1604,7 @@ class EntityKeyDetectorTest {
             src/dev/parthd/android/chat/test.kt:29: Error: rememberSaveable holds state while open.machineId, open.sessionId is in scope without key(open.machineId, open.sessionId). Wrap it in key(open.machineId, open.sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
                     var draft by rememberSaveable { mutableStateOf("") }
                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            src/dev/parthd/android/chat/test.kt:49: Error: rememberSaveable holds state while summary.machineId is in scope without key(summary.machineId). Wrap it in key(summary.machineId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+            src/dev/parthd/android/chat/test.kt:49: Error: rememberSaveable holds state while summary.machineId, summary.id is in scope without key(summary.machineId, summary.id). Wrap it in key(summary.machineId, summary.id) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
                 var expanded by rememberSaveable { mutableStateOf(false) }
                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             3 errors, 0 warnings
@@ -1666,6 +1666,99 @@ class EntityKeyDetectorTest {
                     var picked by rememberSaveable { mutableStateOf("") }
                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsIncompleteCompositeKeysForPendingRequestSessionSummaryAndFolderKey() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                @JvmInline
+                value class MachineId(val value: String)
+
+                sealed interface PendingRequest {
+                    val machineId: MachineId
+                    val sessionId: String
+                    val requestId: String
+                }
+
+                data class SessionSummary(val id: String, val machineId: MachineId)
+                data class FolderKey(val machineId: MachineId, val path: String)
+                """,
+            ).indented(),
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.FolderKey
+                import dev.parthd.android.PendingRequest
+                import dev.parthd.android.SessionSummary
+
+                @Composable
+                fun PartialPendingRequest(request: PendingRequest) {
+                    key(request.machineId, request.sessionId) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun KeyedPendingRequest(request: PendingRequest) {
+                    key(request.machineId, request.requestId) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun PartialSessionSummary(session: SessionSummary) {
+                    key(session.machineId) {
+                        var expanded by rememberSaveable { mutableStateOf(false) }
+                    }
+                }
+
+                @Composable
+                fun KeyedSessionSummary(session: SessionSummary) {
+                    key(session.machineId, session.id) {
+                        var expanded by rememberSaveable { mutableStateOf(false) }
+                    }
+                }
+
+                @Composable
+                fun PartialFolderKey(folder: FolderKey) {
+                    key(folder.machineId) {
+                        var open by rememberSaveable { mutableStateOf(false) }
+                    }
+                }
+
+                @Composable
+                fun KeyedFolderKey(folder: FolderKey) {
+                    key(folder.machineId, folder.path) {
+                        var open by rememberSaveable { mutableStateOf(false) }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:16: Error: rememberSaveable holds state while request.machineId, request.requestId is in scope without key(request.machineId, request.requestId). Wrap it in key(request.machineId, request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    var picked by rememberSaveable { mutableStateOf("") }
+                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:30: Error: rememberSaveable holds state while session.machineId, session.id is in scope without key(session.machineId, session.id). Wrap it in key(session.machineId, session.id) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:44: Error: rememberSaveable holds state while folder.machineId, folder.path is in scope without key(folder.machineId, folder.path). Wrap it in key(folder.machineId, folder.path) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    var open by rememberSaveable { mutableStateOf(false) }
+                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            3 errors, 0 warnings
             """.trimIndent(),
         )
     }
