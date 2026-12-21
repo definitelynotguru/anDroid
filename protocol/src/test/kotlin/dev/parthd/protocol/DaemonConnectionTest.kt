@@ -51,7 +51,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -243,6 +242,7 @@ class DaemonConnectionTest {
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
         maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
         timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
+        webSocketFactory: ((WebSocket.Factory) -> WebSocket.Factory)? = null,
         trace: ((ConnectionTrace) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
@@ -262,6 +262,7 @@ class DaemonConnectionTest {
             trace = trace,
             timeSource = timeSource,
         )
+        connection.webSocketFactoryForTest = webSocketFactory
         connection.connect()
         return connection
     }
@@ -810,17 +811,6 @@ class DaemonConnectionTest {
         assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.value)
     }
 
-    private fun pendingCount(connection: DaemonConnection): Int {
-        val field = DaemonConnection::class.java.getDeclaredField("pending").apply { isAccessible = true }
-        val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
-        return synchronized(lock) { (field.get(connection) as Map<*, *>).size }
-    }
-
-    private fun listener(connection: DaemonConnection): WebSocketListener {
-        val field = DaemonConnection::class.java.getDeclaredField("listener").apply { isAccessible = true }
-        return field.get(connection) as WebSocketListener
-    }
-
     @Test
     fun cancelledAndTimedOutCallsRemovePendingEntriesAndIgnoreLateResponses() = runBlocking {
         val socket = ServerSocket()
@@ -828,9 +818,9 @@ class DaemonConnectionTest {
         authenticate(connection, socket)
         val cancelled = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
         val cancelledId = socket.take()["id"]!!.jsonPrimitive.content
-        assertEquals(1, pendingCount(connection))
+        assertEquals(1, connection.pendingCount)
         cancelled.cancelAndJoin()
-        assertEquals(0, pendingCount(connection))
+        assertEquals(0, connection.pendingCount)
         val timedOut = scope.async {
             connection.call(DaemonMethods.GetDefaultSettings, NoParams, timeout = 100.milliseconds)
         }
@@ -839,7 +829,7 @@ class DaemonConnectionTest {
             timedOut.await()
             throw AssertionError("expected CallTimeoutException")
         } catch (_: CallTimeoutException) {
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
         }
         val next = scope.async {
             connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"))
@@ -849,7 +839,7 @@ class DaemonConnectionTest {
         socket.send(divergenceResponse(timedOutId, 98, 98))
         socket.send(divergenceResponse(nextId, 2, 3))
         assertEquals(BranchDivergence("tracked", 2, 3), withTimeout(10_000) { next.await() })
-        assertEquals(0, pendingCount(connection))
+        assertEquals(0, connection.pendingCount)
         connection.close()
     }
 
@@ -863,7 +853,7 @@ class DaemonConnectionTest {
             throw AssertionError("expected CallTimeoutException")
         } catch (_: CallTimeoutException) {
             assertEquals(ConnectionState.RelayAuth(), connection.state.value)
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
             assertEquals(0, socket.received.size)
         }
         connection.close()
@@ -881,7 +871,7 @@ class DaemonConnectionTest {
             throw AssertionError("expected CallTimeoutException")
         } catch (_: CallTimeoutException) {
             assertTrue(connection.state.value is ConnectionState.Backoff)
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
             assertEquals(0, socket.received.size)
         }
         connection.close()
@@ -903,7 +893,7 @@ class DaemonConnectionTest {
         assertEquals(false, result.isCompleted)
         socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = 7, behind = 3))
         assertEquals(BranchDivergence("tracked", ahead = 7, behind = 3), withTimeout(10_000) { result.await() })
-        assertEquals(0, pendingCount(connection))
+        assertEquals(0, connection.pendingCount)
         connection.close()
     }
 
@@ -1181,7 +1171,7 @@ class DaemonConnectionTest {
             while (scope.coroutineContext.job.children.any { it.isActive }) delay(10)
         }
         assertTrue("all socket children must be cancelled", children.all { it.isCancelled })
-        assertEquals(0, pendingCount(connection))
+        assertEquals(0, connection.pendingCount)
         assertEquals(ConnectionState.Idle, connection.state.value)
     }
 
@@ -1194,7 +1184,7 @@ class DaemonConnectionTest {
             val socket = ServerSocket()
             val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope)
             withTimeout(10_000) { connection.state.first { it is ConnectionState.Authenticating } }
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
             val children = connectionScope.coroutineContext.job.children.toList()
             connection.close()
             assertTrue("close must cancel even a deadline that has not started", children.all { it.isCancelled })
@@ -1283,7 +1273,7 @@ class DaemonConnectionTest {
             throw AssertionError("expected ConnectionLostException")
         } catch (e: ConnectionLostException) {
             assertEquals("session event inbox character limit exceeded", e.message)
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
         }
         collector.cancelAndJoin()
         connection.close()
@@ -1292,9 +1282,16 @@ class DaemonConnectionTest {
     @Test
     fun oldListenerCannotPublishOrCompleteANewCallAfterReconnect() = runBlocking {
         val first = ServerSocket()
-        val connection = connect(Endpoint.Direct(""), first)
+        val listeners = CopyOnWriteArrayList<WebSocketListener>()
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val connection = connect(Endpoint.Direct(""), first, webSocketFactory = { delegate ->
+            WebSocket.Factory { request, listener ->
+                listeners += listener
+                delegate.newWebSocket(request, listener).also { sockets += it }
+            }
+        })
         authenticate(connection, first)
-        val oldListener = listener(connection)
+        val oldListener = listeners[0]
         connection.close()
         val second = ServerSocket()
         upgrade(second)
@@ -1310,8 +1307,7 @@ class DaemonConnectionTest {
             connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"))
         }
         val id = second.take()["id"]!!.jsonPrimitive.content
-        val socketField = DaemonConnection::class.java.getDeclaredField("socket").apply { isAccessible = true }
-        val currentSocket = socketField.get(connection) as WebSocket
+        val currentSocket = sockets[1]
         oldListener.onMessage(currentSocket, sessionNotification("s-old").toString())
         oldListener.onMessage(currentSocket, divergenceResponse(id, 99, 99).toString())
         second.send(sessionNotification("s-new"))
@@ -1497,19 +1493,13 @@ class DaemonConnectionTest {
         val registering = CountDownLatch(1)
         val release = CountDownLatch(1)
         val clearing = CountDownLatch(1)
-        val pending = object : ConcurrentHashMap<String, CompletableDeferred<Frame.Response>>() {
-            override fun put(key: String, value: CompletableDeferred<Frame.Response>): CompletableDeferred<Frame.Response>? {
-                registering.countDown()
-                assertTrue(release.await(10, TimeUnit.SECONDS))
-                return super.put(key, value)
-            }
-            override fun clear() {
-                clearing.countDown()
-                super.clear()
-            }
+        connection.onPendingRegisterForTest = {
+            registering.countDown()
+            assertTrue(release.await(10, TimeUnit.SECONDS))
         }
-        val field = DaemonConnection::class.java.getDeclaredField("pending").apply { isAccessible = true }
-        field.set(connection, pending)
+        connection.onPendingClearForTest = {
+            clearing.countDown()
+        }
         val call = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
         var closing: kotlinx.coroutines.Deferred<Unit>? = null
         try {
@@ -1529,7 +1519,7 @@ class DaemonConnectionTest {
             withTimeout(1_000) { call.await() }
             throw AssertionError("expected ConnectionLostException")
         } catch (_: ConnectionLostException) {
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
         }
     }
 
@@ -1564,7 +1554,7 @@ class DaemonConnectionTest {
                 withTimeout(1_000) { call.await() }
                 throw AssertionError("expected ConnectionLostException")
             } catch (_: ConnectionLostException) {
-                assertEquals(0, pendingCount(connection))
+                assertEquals(0, connection.pendingCount)
             }
             delay(100)
             assertEquals(0, second.received.size)
@@ -1620,9 +1610,7 @@ class DaemonConnectionTest {
                     delay(10)
                 }
             }
-            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
-            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
-            synchronized(lock) { }
+            connection.awaitDispatchIdle()
             runCurrent()
         }
         val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
@@ -1654,7 +1642,7 @@ class DaemonConnectionTest {
             advanceTimeBy(20_000)
             runCurrent()
             assertEquals("daemon.authenticate timed out", (connection.state.value as ConnectionState.Backoff).cause)
-            assertEquals(0, pendingCount(connection))
+            assertEquals(0, connection.pendingCount)
             connection.close()
 
             val ready = ServerSocket()
@@ -1690,9 +1678,7 @@ class DaemonConnectionTest {
                     delay(10)
                 }
             }
-            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
-            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
-            synchronized(lock) { }
+            connection.awaitDispatchIdle()
             runCurrent()
         }
         val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))

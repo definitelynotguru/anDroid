@@ -257,6 +257,8 @@ class TerminalController(
 
     private fun remote(id: String): DaemonTerminal? = synchronized(lock) { remotes[id] }
 
+    internal fun remoteIo(id: String): RemoteIO? = remote(id)
+
     private fun discover(id: String) {
         synchronized(lock) { if (id in dismissed || id in remotes) return }
         add(id, existing = true)

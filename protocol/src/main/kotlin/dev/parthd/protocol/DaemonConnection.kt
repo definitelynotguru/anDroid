@@ -337,6 +337,7 @@ class DaemonConnection(
                     throw ConnectionLostException("connection changed before sending")
                 }
                 pending[id] = deferred
+                onPendingRegisterForTest?.invoke()
                 if (!send(text)) {
                     if (preSendNotConnected) throw NotConnectedException(currentState, "socket is not open")
                     throw ConnectionLostException("socket is not open")
@@ -357,6 +358,21 @@ class DaemonConnection(
     }
 
     internal var beforeCompleteResponseForTest: (() -> Unit)? = null
+    internal var onPendingRegisterForTest: (() -> Unit)? = null
+    internal var onPendingClearForTest: (() -> Unit)? = null
+    internal var webSocketFactoryForTest: ((WebSocket.Factory) -> WebSocket.Factory)? = null
+    internal val pendingCount: Int
+        get() = synchronized(lock) { pending.size }
+
+    internal fun awaitDispatchIdle() {
+        val current = Thread.currentThread()
+        synchronized(lock) {
+            if (dispatchingThread === current) return
+            while (dispatchingThread != null || pendingInputs.isNotEmpty()) {
+                (lock as Object).wait()
+            }
+        }
+    }
 
     private class PendingPublish(
         val state: ConnectionState,
@@ -437,6 +453,7 @@ class DaemonConnection(
                         when (effect) {
                             is ConnectionEffect.FailPending -> {
                                 failedCalls = pending.values.toList()
+                                onPendingClearForTest?.invoke()
                                 pending.clear()
                                 failReason = effect.reason
                             }
@@ -483,7 +500,8 @@ class DaemonConnection(
                 val listener = Listener(++generation)
                 this.listener?.stop()
                 this.listener = listener
-                socket = socketClient.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
+                val factory = webSocketFactoryForTest?.invoke(socketClient) ?: socketClient
+                socket = factory.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
             }
             ConnectionEffect.SendRelayAuth -> {
                 val relay = endpoint as Endpoint.Relay

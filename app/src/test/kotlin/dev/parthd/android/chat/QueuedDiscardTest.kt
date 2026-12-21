@@ -536,44 +536,26 @@ class QueuedDiscardTest {
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { state -> state.queued.any { it.requestId == "r-desk" } }
 
-        // Hold DaemonConnection.lock so chat.stop() passes readyStretch(), adds requestId to interrupts,
-        // and blocks at callOnStretch's synchronized(lock) right before mark registration.
-        val connLock = dev.parthd.protocol.DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(first.connection)!!
-        @Suppress("UNCHECKED_CAST")
-        val interruptsSet = ChatController::class.java.getDeclaredField("interrupts").apply { isAccessible = true }.get(chat) as MutableSet<String>
-        val dispatch = dev.parthd.protocol.DaemonConnection::class.java
-            .getDeclaredMethod("dispatch", dev.parthd.protocol.ConnectionInput::class.java)
-            .apply { isAccessible = true }
-        val lockHeld = CountDownLatch(1)
-        val readyToDrop = CountDownLatch(1)
-        val holder = Thread {
-            synchronized(connLock) {
-                lockHeld.countDown()
-                if (readyToDrop.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
-                    // Re-enter dispatch on this thread while still holding connLock, so currentStretch is
-                    // cleared and socket 1 is closed strictly before callOnStretch acquires connLock.
-                    dispatch.invoke(first.connection, dev.parthd.protocol.ConnectionInput.SocketFailed("drop-before-mark"))
-                }
-            }
-        }.also { it.start() }
+        val stopEntered = CountDownLatch(1)
+        val releaseStop = CountDownLatch(1)
+        chat.beforeInterruptCallForTest = {
+            stopEntered.countDown()
+            releaseStop.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
         try {
-            assertTrue(lockHeld.await(5, java.util.concurrent.TimeUnit.SECONDS))
             chat.stop()
-            withTimeout(5_000) { while (interruptsSet.isEmpty()) delay(5) }
-            // Give callOnStretch a moment to enter wait on connLock; even if it enters later, stretch is already ended.
-            readyToDrop.countDown()
+            assertTrue(stopEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            checkNotNull(daemon.socket).close(1001, "drop-before-mark")
+            val second = first.connection.readyStretch.await { it != null && it !== first }!!
+            connections.await { it[MachineId("box")] === second }
+            chat.status.await { it == ChatStatus.Ready }
         } finally {
-            readyToDrop.countDown()
-            holder.join(5_000)
+            releaseStop.countDown()
         }
 
-        // Wait for reconnect on the same DaemonConnection and reload.
-        val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        connections.await { it[MachineId("box")] === second }
-        chat.status.await { it == ChatStatus.Ready }
-        withTimeout(5_000) { while (interruptsSet.isNotEmpty()) delay(10) }
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error && it.key.startsWith("error/interrupt/") } }
 
-        // A later desktop Stop on the reconnected socket must NOT drain into the phone's composer.
         daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
         chat.state.await { state -> state.queued.none { it.requestId == "r-desk" } }
         assertNull(chat.takeNextRestored(300)?.text)

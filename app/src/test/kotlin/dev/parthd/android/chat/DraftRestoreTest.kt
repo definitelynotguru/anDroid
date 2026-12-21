@@ -79,7 +79,7 @@ class DraftRestoreTest {
         compose.waitForIdle()
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
         withTimeout(5_000) { while (dropping.calls.none { it.first == "daemon.add_user_message" }) delay(10) }

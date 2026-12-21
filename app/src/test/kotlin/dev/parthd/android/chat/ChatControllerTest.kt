@@ -136,54 +136,54 @@ class ChatControllerTest {
         val first = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow(mapOf(MachineId("box") to first))
         val secondLoadHeld = CountDownLatch(1)
-        val firstLoadAnswered = CountDownLatch(1)
+        val firstLoadReturned = CountDownLatch(1)
+        val holdFirstPublish = CountDownLatch(1)
+        val gatedFirst = AtomicBoolean(false)
         val loads = AtomicInteger()
         daemon.deferUntil = { method, _ ->
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
 
-        val chatRef = java.util.concurrent.atomic.AtomicReference<ChatController>()
-        val holdLock = CountDownLatch(1)
-        val lockAcquired = CountDownLatch(1)
-        var lockHolder: Thread? = null
-        daemon.beforeAnswer = { method ->
-            if (method == "daemon.load_session" && loads.get() == 1) {
-                while (chatRef.get() == null) Thread.sleep(5)
-                val settingsLock = checkNotNull(ChatController::class.java.getDeclaredField("settingsLock").apply { isAccessible = true }.get(chatRef.get()))
-                lockHolder = Thread {
-                    synchronized(settingsLock) {
-                        lockAcquired.countDown()
-                        holdLock.await(10, TimeUnit.SECONDS)
-                    }
-                }.also { it.start() }
-                assertTrue(lockAcquired.await(5, TimeUnit.SECONDS))
-                firstLoadAnswered.countDown()
-            }
+        val chat = ChatController(
+            "box",
+            SESSION,
+            connections,
+            credentials,
+            broker,
+            chatScope,
+            beforeAttachPublish = {
+                if (gatedFirst.compareAndSet(false, true)) {
+                    firstLoadReturned.countDown()
+                    holdFirstPublish.await(10, TimeUnit.SECONDS)
+                }
+            },
+        )
+
+        try {
+            assertTrue(firstLoadReturned.await(5, TimeUnit.SECONDS))
+            assertFalse(chat.status.value == ChatStatus.Ready)
+
+            checkNotNull(daemon.socket).close(1001, "drop")
+            val second = first.connection.readyStretch.await { it != null && it !== first }!!
+            assertFalse(first.isActive)
+            connections.value = mapOf(MachineId("box") to second)
+
+            holdFirstPublish.countDown()
+            delay(100)
+
+            assertFalse("stale load_session must not publish Ready after drop", chat.status.value == ChatStatus.Ready)
+            assertFalse("send must be rejected before the reconnected stretch finishes loading", chat.send("before reload"))
+            assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+
+            secondLoadHeld.countDown()
+            chat.status.await { it == ChatStatus.Ready }
+            assertTrue(chat.send("after reload"))
+            withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.add_user_message" } < 1) delay(10) }
+        } finally {
+            holdFirstPublish.countDown()
+            secondLoadHeld.countDown()
+            chat.close()
         }
-        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope).also { chatRef.set(it) }
-
-        assertTrue(firstLoadAnswered.await(5, TimeUnit.SECONDS))
-        // Let the load_session reply arrive and reach the settingsLock boundary before dropping.
-        delay(50)
-        assertFalse(chat.status.value == ChatStatus.Ready)
-
-        checkNotNull(daemon.socket).close(1001, "drop")
-        val second = first.connection.readyStretch.await { it != null && it !== first }!!
-        assertFalse(first.isActive)
-        connections.value = mapOf(MachineId("box") to second)
-
-        holdLock.countDown()
-        lockHolder?.join(5_000)
-        delay(100)
-
-        assertFalse("stale load_session must not publish Ready after drop", chat.status.value == ChatStatus.Ready)
-        assertFalse("send must be rejected before the reconnected stretch finishes loading", chat.send("before reload"))
-        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
-
-        secondLoadHeld.countDown()
-        chat.status.await { it == ChatStatus.Ready }
-        assertTrue(chat.send("after reload"))
-        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.add_user_message" } < 1) delay(10) }
         Unit
     }
 
@@ -2636,37 +2636,34 @@ class ChatControllerTest {
         }
         val first = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
-        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
-
-        // Observe ChatController.session synchronously with Dispatchers.Unconfined so the drop fires
-        // on the attach thread strictly AFTER the active-stretch check and BEFORE Ready is written.
-        @Suppress("UNCHECKED_CAST")
-        val sessionFlow = ChatController::class.java.getDeclaredField("session")
-            .apply { isAccessible = true }
-            .get(chat) as MutableStateFlow<SessionState>
         val dropTriggered = AtomicBoolean(false)
         val dropDone = CountDownLatch(1)
         val sawStaleReady = AtomicBoolean(false)
-        val statusWatcher = launch(Dispatchers.Unconfined) {
-            chat.status.collect { status ->
-                if (status == ChatStatus.Ready && connections.value[MachineId("box")] === first) {
-                    sawStaleReady.set(true)
-                }
-            }
-        }
-        val observer = launch(Dispatchers.Unconfined) {
-            sessionFlow.collect { state ->
-                if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
+        val chat = ChatController(
+            "box",
+            SESSION,
+            connections,
+            credentials,
+            broker,
+            chatScope,
+            beforeAttachReady = {
+                if (dropTriggered.compareAndSet(false, true)) {
                     Thread {
                         checkNotNull(daemon.socket).close(1001, "drop-during-publish")
                     }.start()
-                    // Hold attach strictly inside the publication window until first.end() finishes.
                     runBlocking {
                         withTimeout(5_000) {
                             first.connection.readyStretch.first { it !== first && !first.isActive }
                         }
                     }
                     dropDone.countDown()
+                }
+            },
+        )
+        val statusWatcher = launch(Dispatchers.Unconfined) {
+            chat.status.collect { status ->
+                if (status == ChatStatus.Ready && connections.value[MachineId("box")] === first) {
+                    sawStaleReady.set(true)
                 }
             }
         }
@@ -2690,7 +2687,6 @@ class ChatControllerTest {
         } finally {
             secondLoadHeld.countDown()
             statusWatcher.cancel()
-            observer.cancel()
             chat.close()
         }
     }
@@ -2705,25 +2701,17 @@ class ChatControllerTest {
         }
         val first = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
-        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
-
-        @Suppress("UNCHECKED_CAST")
-        val sessionFlow = ChatController::class.java.getDeclaredField("session")
-            .apply { isAccessible = true }
-            .get(chat) as MutableStateFlow<SessionState>
-        @Suppress("UNCHECKED_CAST")
-        val statusFlow = ChatController::class.java.getDeclaredField("_status")
-            .apply { isAccessible = true }
-            .get(chat) as MutableStateFlow<ChatStatus>
-        @Suppress("UNCHECKED_CAST")
-        val loadedStretchFlow = ChatController::class.java.getDeclaredField("loadedStretch")
-            .apply { isAccessible = true }
-            .get(chat) as MutableStateFlow<ReadyStretch?>
         val dropTriggered = AtomicBoolean(false)
         val dropStarted = CountDownLatch(1)
-        val observer = launch(Dispatchers.Unconfined) {
-            sessionFlow.collect { state ->
-                if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
+        val chat = ChatController(
+            "box",
+            SESSION,
+            connections,
+            credentials,
+            broker,
+            chatScope,
+            beforeAttachReady = {
+                if (dropTriggered.compareAndSet(false, true)) {
                     Thread {
                         checkNotNull(daemon.socket).close(1001, "drop-during-publish")
                     }.start()
@@ -2734,36 +2722,24 @@ class ChatControllerTest {
                     }
                     dropStarted.countDown()
                 }
-            }
-        }
+            },
+        )
         try {
-            // Wait for ChatController and TerminalController startup collectors before counting deliverFirst's subscriptions.
-            withTimeout(5_000) {
-                statusFlow.subscriptionCount.first { it >= 1 }
-                loadedStretchFlow.subscriptionCount.first { it >= 1 }
-                connections.subscriptionCount.first { it >= 4 }
-            }
-            val statusSubs = statusFlow.subscriptionCount.value
-            val stretchSubs = loadedStretchFlow.subscriptionCount.value
-            val connectionSubs = connections.subscriptionCount.value
+            val deliveryWaiting = CountDownLatch(1)
             val delivery = async(Dispatchers.Default) {
                 chat.deliverFirst(
                     text = "First prompt",
                     messageId = "m-first",
                     wait = 5.seconds,
                     onSending = { DeliverGate.Proceed },
+                    onWaiting = { deliveryWaiting.countDown() },
                 )
             }
-            withTimeout(5_000) {
-                statusFlow.subscriptionCount.first { it > statusSubs }
-                loadedStretchFlow.subscriptionCount.first { it > stretchSubs }
-                connections.subscriptionCount.first { it > connectionSubs }
-            }
+            assertTrue(deliveryWaiting.await(5, TimeUnit.SECONDS))
             connections.value = mapOf(MachineId("box") to first)
             assertTrue(dropStarted.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
             assertFalse(first.isActive)
-            // deliverFirst must still be waiting (not failed with "not connected" on stale Ready).
             delay(50)
             assertFalse("deliverFirst must not settle on an invalidated stretch", delivery.isCompleted)
 
@@ -2779,7 +2755,6 @@ class ChatControllerTest {
             )
         } finally {
             secondLoadHeld.countDown()
-            observer.cancel()
             chat.close()
         }
     }

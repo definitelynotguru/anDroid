@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -107,21 +109,20 @@ class TerminalControllerTest {
         daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
         val (terminals, _) = open(daemon)
         terminals.create()
-        val session = terminals.state.value.tabs.single().session
-        session.updateSize(80, 24, 10, 20)
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
         awaitCall(daemon, CREATE)
 
-        // Each key goes to the controller on its own, as the writer thread hands over keys typed apart.
-        val remote = session.remote()
+        val remote = checkNotNull(terminals.remoteIo(tab.id))
         remote.write("l")
         awaitCall(daemon, WRITE)
         "s -la\r".forEach { remote.write(it.toString()) }
         answer.countDown()
 
-        val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon).joinToString("") != "ls -la\r") {
-            check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
-            Thread.sleep(10)
+        runBlocking {
+            withTimeout(5_000) {
+                while (writes(daemon).joinToString("") != "ls -la\r") delay(10)
+            }
         }
         assertEquals(listOf("l", "s -la\r"), writes(daemon))
     }
@@ -134,22 +135,21 @@ class TerminalControllerTest {
         daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
         val (terminals, _) = open(daemon)
         terminals.create()
-        val session = terminals.state.value.tabs.single().session
-        session.updateSize(80, 24, 10, 20)
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
         awaitCall(daemon, CREATE)
 
-        val remote = session.remote()
+        val remote = checkNotNull(terminals.remoteIo(tab.id))
         remote.write("l")
         awaitCall(daemon, WRITE)
-        // In the writer thread's 4 KiB pieces.
         val paste = (0 until 2_000).joinToString("") { "%05d".format(it) }
         paste.chunked(4096).forEach { remote.write(it) }
         answer.countDown()
 
-        val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon).joinToString("") != "l$paste") {
-            check(System.nanoTime() < deadline) { "writes were ${writes(daemon).map { it.length }}" }
-            Thread.sleep(10)
+        runBlocking {
+            withTimeout(5_000) {
+                while (writes(daemon).joinToString("") != "l$paste") delay(10)
+            }
         }
         assertEquals(listOf(1, 4096, 4096, 1808), writes(daemon).map { it.length })
     }
@@ -1070,8 +1070,6 @@ class TerminalControllerTest {
 
     private fun awaitScreen(emulator: TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
 
-    /** The controller's side of the session, past the writer thread, so a test decides how keys are split. */
-    private fun TerminalSession.remote(): RemoteIO = TerminalSession::class.java.getDeclaredField("mRemote").apply { isAccessible = true }.get(this) as RemoteIO
 
     private fun RemoteIO.write(text: String) = text.toByteArray(Charsets.UTF_8).let { write(it, 0, it.size) }
 

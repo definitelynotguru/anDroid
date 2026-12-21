@@ -160,6 +160,8 @@ class ChatController internal constructor(
     private val onSendReplacement: ((text: String, attachments: List<Attachment>, skipped: Skipped?, retry: RetryAttempt?) -> Boolean)? = null,
     private val loadTimeout: Duration = LOAD_TIMEOUT,
     private val putBackRetry: Duration = PUT_BACK_RETRY,
+    private val beforeAttachPublish: (() -> Unit)? = null,
+    private val beforeAttachReady: (() -> Unit)? = null,
 ) {
     internal val machineKey = MachineId(machineId)
     internal val key = SessionKey(machineKey, sessionId)
@@ -867,6 +869,8 @@ class ChatController internal constructor(
      */
     private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    internal var beforeInterruptCallForTest: (() -> Unit)? = null
+
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
         val requestId = UUID.randomUUID().toString()
@@ -875,6 +879,7 @@ class ChatController internal constructor(
                 val active = readyStretch() ?: throw IOException("The machine is not connected.")
                 // Listed before sending so a quick drain is matched; removed if rejected before mark registration.
                 interrupts += requestId
+                beforeInterruptCallForTest?.invoke()
                 try {
                     active.callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
                 } catch (e: NotConnectedException) {
@@ -992,9 +997,15 @@ class ChatController internal constructor(
         wait: Duration,
         onSending: () -> DeliverGate,
         beforeSend: () -> Boolean = { true },
+        onWaiting: () -> Unit = {},
     ): SendOutcome {
+        var notifiedWaiting = false
         val loaded = withTimeoutOrNull(wait) {
             combine(_status, loadedStretch, connections) { status, stretch, map ->
+                if (!notifiedWaiting) {
+                    notifiedWaiting = true
+                    onWaiting()
+                }
                 when {
                     status is ChatStatus.Failed -> status
                     status == ChatStatus.Ready && stretch != null && stretch.isActive && map[machineKey] === stretch -> status
@@ -1072,6 +1083,10 @@ class ChatController internal constructor(
     fun close() {
         scope.cancel()
         picks.cancel()
+    }
+
+    internal suspend fun awaitClosed() {
+        scope.coroutineContext.job.join()
     }
 
     /**
@@ -1300,6 +1315,7 @@ class ChatController internal constructor(
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         val deliveredErrorKeys = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
+        beforeAttachPublish?.invoke()
         val handle = synchronized(settingsLock) {
             if (!stretch.isActive || connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                 throw CancellationException("connection left ready stretch")
@@ -1319,6 +1335,7 @@ class ChatController internal constructor(
                 )
             }
             if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
+            beforeAttachReady?.invoke()
             stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                 if (connections.value[machineKey] !== stretch || !coroutineContext.isActive) {
                     throw CancellationException("connection left ready stretch")
@@ -1912,8 +1929,22 @@ class ChatSessions(
     /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
     private val background = mutableSetOf<SessionKey>()
 
+    internal var onHandoffStartForTest: (() -> Unit)? = null
+
+    internal fun hasHold(machineId: String, sessionId: String): Boolean =
+        synchronized(open) { SessionKey(MachineId(machineId), sessionId) in holds }
+
+    internal suspend fun awaitWorkIdle() {
+        while (true) {
+            val pending = work.children.toList()
+            if (pending.isEmpty()) return
+            pending.forEach { it.join() }
+        }
+    }
+
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
     private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
+        onHandoffStartForTest?.invoke()
         handoff.firstMessage?.let { sendHandoffMessage(SessionKey(machineId, handoff.sessionId), it) }
     }
 
