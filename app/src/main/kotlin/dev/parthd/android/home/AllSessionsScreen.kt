@@ -444,7 +444,7 @@ fun AllSessionsScreen(
                                     } else {
                                         when (groupBy) {
                                             SessionGroupBy.None -> {
-                                                items(idleSessions, key = { "${it.machineId.value} ${it.id}" }) { session ->
+                                                items(idleSessions, key = { sessionItemKey(it.machineId, it.id) }) { session ->
                                                     SearchSessionRow(
                                                         session = session,
                                                         machine = names[session.machineId] ?: session.machineId.value,
@@ -459,7 +459,7 @@ fun AllSessionsScreen(
                                                     item(key = "group-project-$projectName") {
                                                         GroupSubheader(projectName.ifEmpty { stringResource(R.string.home_no_folder) })
                                                     }
-                                                    items(groupSessions, key = { "${it.machineId.value} ${it.id}" }) { session ->
+                                                    items(groupSessions, key = { sessionItemKey(it.machineId, it.id) }) { session ->
                                                         SearchSessionRow(
                                                             session = session,
                                                             machine = names[session.machineId] ?: session.machineId.value,
@@ -476,7 +476,7 @@ fun AllSessionsScreen(
                                                     item(key = "group-computer-${machineId.value}") {
                                                         GroupSubheader(labels.getValue(machineId))
                                                     }
-                                                    items(groupSessions, key = { "${it.machineId.value} ${it.id}" }) { session ->
+                                                    items(groupSessions, key = { sessionItemKey(it.machineId, it.id) }) { session ->
                                                         SearchSessionRow(
                                                             session = session,
                                                             machine = null,
@@ -543,7 +543,7 @@ fun AllSessionsScreen(
                                 val topMatchKey = shownMatches.firstOrNull()?.key
                                 when (groupBy) {
                                     SessionGroupBy.None -> {
-                                        itemsIndexed(shownMatches, key = { _, it -> "${it.machineId.value} ${it.sessionId}" }) { index, match ->
+                                        itemsIndexed(shownMatches, key = { _, it -> sessionItemKey(it.machineId, it.sessionId) }) { index, match ->
                                             val title = match.title ?: stringResource(R.string.all_sessions_untitled)
                                             val listedSession = listedByKey[match.key]
                                             SearchMatchRow(
@@ -565,7 +565,7 @@ fun AllSessionsScreen(
                                             item(key = "match-group-project-$projectName") {
                                                 GroupSubheader(projectName.ifEmpty { stringResource(R.string.home_no_folder) })
                                             }
-                                            items(groupMatches, key = { "${it.machineId.value} ${it.sessionId}" }) { match ->
+                                            items(groupMatches, key = { sessionItemKey(it.machineId, it.sessionId) }) { match ->
                                                 val title = match.title ?: stringResource(R.string.all_sessions_untitled)
                                                 val listedSession = listedByKey[match.key]
                                                 SearchMatchRow(
@@ -589,7 +589,7 @@ fun AllSessionsScreen(
                                             item(key = "match-group-computer-${machineId.value}") {
                                                 GroupSubheader(labels.getValue(machineId))
                                             }
-                                            items(groupMatches, key = { "${it.machineId.value} ${it.sessionId}" }) { match ->
+                                            items(groupMatches, key = { sessionItemKey(it.machineId, it.sessionId) }) { match ->
                                                 val title = match.title ?: stringResource(R.string.all_sessions_untitled)
                                                 val listedSession = listedByKey[match.key]
                                                 SearchMatchRow(
@@ -934,6 +934,9 @@ private fun GroupSubheader(title: String) {
         overflow = TextOverflow.Ellipsis,
     )
 }
+
+private fun sessionItemKey(machineId: MachineId, sessionId: String): String =
+    "${machineId.value.length}:${machineId.value}:$sessionId"
 
 @Composable
 private fun SearchSessionRow(

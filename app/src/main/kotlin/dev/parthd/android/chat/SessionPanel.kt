@@ -440,12 +440,20 @@ internal class ActivitySpillTracker private constructor(
         internal fun spillKeyFrom(values: List<String>): SpillKey? =
             if (values.getOrNull(2) == "1") values.getOrNull(3)?.let(SpillKey::parse) else null
 
-        private fun encodeKey(key: SessionKey): String = "${key.machineId.value}\u0000${key.sessionId}"
+        internal fun encodeKey(key: SessionKey): String =
+            "${key.machineId.value.length}:${key.machineId.value}:${key.sessionId}"
 
-        private fun decodeKey(raw: String): SessionKey? {
-            val sep = raw.indexOf('\u0000')
-            if (sep <= 0) return null
-            return SessionKey(MachineId(raw.substring(0, sep)), raw.substring(sep + 1))
+        internal fun decodeKey(raw: String): SessionKey? {
+            val colon = raw.indexOf(':')
+            if (colon <= 0) return null
+            val lenText = raw.substring(0, colon)
+            val len = lenText.toIntOrNull() ?: return null
+            if (len <= 0 || len.toString() != lenText) return null
+            val start = colon + 1
+            if (len > raw.length - start - 1) return null
+            val sep = start + len
+            if (raw[sep] != ':') return null
+            return SessionKey(MachineId(raw.substring(start, sep)), raw.substring(sep + 1))
         }
     }
 }

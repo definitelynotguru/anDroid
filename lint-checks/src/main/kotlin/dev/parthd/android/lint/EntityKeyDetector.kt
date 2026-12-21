@@ -468,13 +468,19 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun entityKeyPartsForClass(rootName: String, psiClass: PsiClass): List<String> {
         val hasMachineId = hasReadableProperty(psiClass, "machineId")
+        val hasRequestId = hasReadableProperty(psiClass, "requestId")
+        if (hasMachineId && hasRequestId) {
+            return listOf("$rootName.machineId", "$rootName.requestId")
+        }
         val hasSessionId = hasReadableProperty(psiClass, "sessionId")
         if (hasMachineId && hasSessionId) {
             return listOf("$rootName.machineId", "$rootName.sessionId")
         }
-        val hasRequestId = hasReadableProperty(psiClass, "requestId")
-        if (hasMachineId && hasRequestId) {
-            return listOf("$rootName.machineId", "$rootName.requestId")
+        if (hasMachineId && hasReadableProperty(psiClass, "id")) {
+            return listOf("$rootName.machineId", "$rootName.id")
+        }
+        if (hasMachineId && hasReadableProperty(psiClass, "path")) {
+            return listOf("$rootName.machineId", "$rootName.path")
         }
         if (hasRequestId) {
             return listOf("$rootName.requestId")

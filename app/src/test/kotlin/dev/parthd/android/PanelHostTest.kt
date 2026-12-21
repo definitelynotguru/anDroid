@@ -2031,6 +2031,31 @@ class PanelHostTest {
         assertEquals("term-null-a", restoredTracker.peek(keyNullA)?.firstOrNull())
         assertEquals("term-null-b", restoredTracker.peek(keyNullB)?.firstOrNull())
         assertEquals("term-colon", restoredTracker.peek(keyColon)?.firstOrNull())
+
+        val keyEmptySession = SessionKey(MachineId("m"), "")
+        assertTrue(ActivitySpillTracker.encodeKey(keyNullA) != ActivitySpillTracker.encodeKey(keyNullB))
+        for (key in listOf(keyNullA, keyNullB, keyColon, keyEmptySession)) {
+            val encoded = ActivitySpillTracker.encodeKey(key)
+            assertEquals(key, ActivitySpillTracker.decodeKey(encoded))
+        }
+        val malformed = listOf(
+            "",
+            "no-colon",
+            ":a:b",
+            "0::s",
+            "-1:a:b",
+            "01:a:b",
+            "+1:a:b",
+            "2147483647:a:b",
+            "5:ab:s",
+            "1:a",
+            "2:abXs",
+            "m\u0000s",
+            "m\u0000n:s",
+        )
+        for (token in malformed) {
+            assertNull("decodeKey must reject $token", ActivitySpillTracker.decodeKey(token))
+        }
     }
 
     @Test
