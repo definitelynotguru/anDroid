@@ -66,7 +66,6 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -1106,7 +1105,7 @@ class FirstTurnTest {
         val chat = sessions.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
         dropOnAdd.awaitCalls("daemon.add_user_message", 1)
@@ -1212,7 +1211,7 @@ class FirstTurnTest {
         val chat = sessions.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, chat.submit("", firstTurnAttempt = "a1"))
         daemon.awaitCalls("daemon.add_user_message", 1)
 
@@ -1499,7 +1498,7 @@ class FirstTurnTest {
         val chat = sessions.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit(ORDINARY))
         dropping.awaitCalls("daemon.add_user_message", 1)
@@ -1541,7 +1540,7 @@ class FirstTurnTest {
         val chat = sessions.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit(ORDINARY))
         dropping.awaitCalls("daemon.add_user_message", 1)
@@ -1748,7 +1747,7 @@ class FirstTurnTest {
         assertComposer(PROMPT, "refused first prompt starts in composer")
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         clearAndType(ORDINARY)
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
@@ -1817,7 +1816,7 @@ class FirstTurnTest {
         assertComposer(PROMPT, "refused first prompt starts in composer")
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         clearAndType(ORDINARY)
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
@@ -1914,7 +1913,7 @@ class FirstTurnTest {
         compose.waitForIdle()
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
         dropping.awaitCalls("daemon.add_user_message", 1)
@@ -1949,7 +1948,7 @@ class FirstTurnTest {
         compose.waitForIdle()
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         compose.waitForIdle()
 
         compose.onNode(hasContentDescription("Send")).performClick()
@@ -2026,7 +2025,7 @@ class FirstTurnTest {
         compose.waitForIdle()
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
         dropping.awaitCalls("daemon.add_user_message", 1)
@@ -2262,12 +2261,12 @@ class FirstTurnTest {
             compose.waitForIdle()
 
             chat.attachLater({ listOf(PickedFile("a.txt", "text/plain", 5L) { "alpha".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
             send(ORDINARY)
             dropping.awaitCalls("daemon.add_user_message", 1)
 
             chat.attachLater({ listOf(PickedFile("b.txt", "text/plain", 4L) { "beta".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
             send(FRESH)
             dropping.awaitCalls("daemon.add_user_message", 2)
 
@@ -2360,12 +2359,12 @@ class FirstTurnTest {
         compose.waitForIdle()
 
         firstChat.attachLater({ listOf(PickedFile("a.txt", "text/plain", 5L) { "alpha".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
         send(ORDINARY)
         dropping.awaitCalls("daemon.add_user_message", 1)
 
         firstChat.attachLater({ listOf(PickedFile("b.txt", "text/plain", 4L) { "beta".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
 
@@ -2529,7 +2528,7 @@ class FirstTurnTest {
             chat.status.await { it == ChatStatus.Ready }
 
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
             assertEquals(Submitted.Sent, chat.submit(FRESH))
             droppingB.awaitCalls("daemon.add_user_message", 1)
             val lostIdB = droppingB.messageIds().single()
@@ -2684,7 +2683,6 @@ class FirstTurnTest {
         compose.waitUntil(5_000) { currentChat?.status?.value == ChatStatus.Ready }
         assertComposer(REFUSED, "a refusal fills the empty chat composer")
         val firstChat = checkNotNull(currentChat)
-        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
 
         val holdAdd = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
@@ -2692,7 +2690,7 @@ class FirstTurnTest {
             compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
             compose.waitForIdle()
             firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-            firstChat.draft.await { it.items.size == 1 }
+            firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
             compose.waitForIdle()
 
             compose.onNode(hasContentDescription("Send")).performClick()
@@ -2705,7 +2703,7 @@ class FirstTurnTest {
         } finally {
             holdAdd.countDown()
         }
-        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+        withTimeout(5_000) { firstChat.awaitClosed() }
 
         compose.runOnUiThread { shown = true }
         compose.waitForIdle()
@@ -2734,17 +2732,16 @@ class FirstTurnTest {
         val live = sessions(reconcileRetry = 100.milliseconds)
         val firstChat = live.open("box", "s1")
         firstChat.status.await { it == ChatStatus.Ready }
-        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
 
         firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, firstChat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s1")
         connections.value = emptyMap()
         firstConn.connection.close()
         held.countDown()
-        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+        withTimeout(5_000) { firstChat.awaitClosed() }
 
         val after = ScriptedDaemon(
             """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
@@ -2786,17 +2783,16 @@ class FirstTurnTest {
             val live = sessions(reconcileRetry = 100.milliseconds)
             val chat = live.open("box", sessionId)
             chat.status.await { it == ChatStatus.Ready }
-            val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(chat) as CoroutineScope
 
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
             assertEquals(Submitted.Sent, chat.submit(FRESH))
             dropping.awaitCalls("daemon.add_user_message", 1)
             live.close("box", sessionId)
             connections.value = emptyMap()
             conn.connection.close()
             held.countDown()
-            withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+            withTimeout(5_000) { chat.awaitClosed() }
 
             connections.value = mapOf(MachineId("box") to daemons.connect(after))
             after.awaitCalls("daemon.load_session", 1)
@@ -2823,7 +2819,7 @@ class FirstTurnTest {
         val chat = live.open("box", "s-delivered")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, chat.submit(FRESH))
         deliveredDaemon.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s-delivered")
@@ -2844,17 +2840,16 @@ class FirstTurnTest {
         val live = sessions(reconcileRetry = 100.milliseconds)
         val firstChat = live.open("box", "s1")
         firstChat.status.await { it == ChatStatus.Ready }
-        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
 
         firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, firstChat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s1")
         connections.value = emptyMap()
         firstConn.connection.close()
         held.countDown()
-        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+        withTimeout(5_000) { firstChat.awaitClosed() }
 
         assertTrue(live.discardTurn("a1"))
         val after = ScriptedDaemon(
@@ -2888,10 +2883,9 @@ class FirstTurnTest {
         val live = sessions(reconcileRetry = 100.milliseconds)
         val firstChat = live.open("box", "s1")
         firstChat.status.await { it == ChatStatus.Ready }
-        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
 
         firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, firstChat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
         val sentId = dropping.messageIds().single()
@@ -2899,7 +2893,7 @@ class FirstTurnTest {
         connections.value = emptyMap()
         firstConn.connection.close()
         held.countDown()
-        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+        withTimeout(5_000) { firstChat.awaitClosed() }
 
         val deliveredOnPoll = ScriptedDaemon(
             """[{"id":"$sentId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""",
@@ -2926,7 +2920,7 @@ class FirstTurnTest {
         chat.status.await { it == ChatStatus.Ready }
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, chat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
         val lostId = dropping.messageIds().single()
@@ -2949,7 +2943,7 @@ class FirstTurnTest {
             reconnected.awaitCalls("daemon.get_session_messages", 1)
 
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
             assertEquals(Submitted.Sent, chat.submit(FRESH))
             reconnected.awaitCalls("daemon.add_user_message", 1)
             val freshId = reconnected.messageIds().single()
@@ -2965,7 +2959,7 @@ class FirstTurnTest {
         val restored = chat.takeNextRestored(3_000)
         assertNotNull("held lookup must still restore its draft after another send", restored)
         assertEquals(lostId, restored?.retry?.messageId)
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, chat.submit(FRESH, retryAttempt = restored?.retry))
         reconnected.awaitCalls("daemon.add_user_message", 2)
         assertEquals("resending the restored attempt reuses lostId", lostId, reconnected.messageIds()[1])
@@ -2984,7 +2978,7 @@ class FirstTurnTest {
         chat.status.await { it == ChatStatus.Ready }
 
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertEquals(Submitted.Sent, chat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
         val lostId = dropping.messageIds().single()
@@ -3012,11 +3006,10 @@ class FirstTurnTest {
             pollGate.countDown()
         }
 
-        val work = ChatSessions::class.java.getDeclaredField("work").apply { isAccessible = true }.get(live) as Job
-        withTimeout(5_000) { work.children.toList().forEach { it.join() } }
+        withTimeout(5_000) { live.awaitWorkIdle() }
         if (chat.draft.value.items.isEmpty()) {
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-            chat.draft.await { it.items.size == 1 }
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
         }
         assertEquals(Submitted.Sent, chat.submit(FRESH))
         reconnected.awaitCalls("daemon.add_user_message", 2)
@@ -3203,7 +3196,7 @@ class FirstTurnTest {
         val firstChat = live.open("box", "s1")
         firstChat.status.await { it == ChatStatus.Ready }
         firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        firstChat.draft.await { it.items.size == 1 }
+        firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, firstChat.submit(FRESH))
         dropping.awaitCalls("daemon.add_user_message", 1)
@@ -3220,7 +3213,7 @@ class FirstTurnTest {
         reopened.status.await { it == ChatStatus.Ready }
         val restored = reopened.takeNextRestored(2_000)
         assertEquals(FRESH, restored?.text)
-        assertEquals(listOf("notes.txt"), reopened.draft.await { it.items.size == 1 }.items.map { it.name })
+        assertEquals(listOf("notes.txt"), reopened.draft.await { it.pending == 0 && it.items.size == 1 }.items.map { it.name })
         val errors = reopened.state.value.items.filterIsInstance<TranscriptItem.Error>().map { it.message }
         assertTrue("expected NOT_VERIFIED notice after timeout, got $errors", ChatSessions.NOT_VERIFIED in errors)
 
@@ -4027,7 +4020,7 @@ class FirstTurnTest {
         val chat = live.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
         chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
-        chat.draft.await { it.items.size == 1 }
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
         dropOnAdd.awaitCalls("daemon.add_user_message", 1)
