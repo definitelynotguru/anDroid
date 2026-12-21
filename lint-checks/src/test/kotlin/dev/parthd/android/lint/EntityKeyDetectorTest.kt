@@ -1611,4 +1611,62 @@ class EntityKeyDetectorTest {
             """.trimIndent(),
         )
     }
+
+    @Test
+    fun flagsUnkeyedStateWithMachineIdAndRequestIdParts() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android
+
+                @JvmInline
+                value class MachineId(val value: String)
+
+                data class Pending(val machineId: MachineId, val requestId: String)
+                """,
+            ).indented(),
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.Pending
+
+                @Composable
+                fun UnkeyedPending(request: Pending) {
+                    var picked by rememberSaveable { mutableStateOf("") }
+                }
+
+                @Composable
+                fun PartialPending(request: Pending) {
+                    key(request.requestId) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+
+                @Composable
+                fun KeyedPending(request: Pending) {
+                    key(request.machineId, request.requestId) {
+                        var picked by rememberSaveable { mutableStateOf("") }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:13: Error: rememberSaveable holds state while request.machineId, request.requestId is in scope without key(request.machineId, request.requestId). Wrap it in key(request.machineId, request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var picked by rememberSaveable { mutableStateOf("") }
+                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:19: Error: rememberSaveable holds state while request.machineId, request.requestId is in scope without key(request.machineId, request.requestId). Wrap it in key(request.machineId, request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    var picked by rememberSaveable { mutableStateOf("") }
+                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
 }

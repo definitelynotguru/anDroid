@@ -342,6 +342,31 @@ class NewSessionScreenTest {
     }
 
     @Test
+    fun perMachineFoldersSurviveRotationAcrossTwoMachines() {
+        val secondBox = MachineUi(Machine(MachineId("box-2"), "Second box", Kind.BYOM, "", "", listOf("/work"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        show(listOf(box, secondBox))
+        openFolders()
+        addCustomFolder("/srv/typed")
+
+        openMachines()
+        compose.onNodeWithText("Second box").performClick()
+        closeSheet()
+        compose.onNodeWithText("work").assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        compose.onNodeWithText("work").assertIsDisplayed()
+
+        openMachines()
+        compose.onNodeWithText("Box").performClick()
+        closeSheet()
+        compose.onNodeWithText("typed").assertIsDisplayed()
+
+        send()
+        assertEquals(listOf("/srv/typed"), folders)
+    }
+
+    @Test
     fun twoSendTapsBeforeTheScreenRedrawsStartOnceAndAFailureGivesTheMessageBack() {
         show()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
