@@ -2711,6 +2711,14 @@ class ChatControllerTest {
         val sessionFlow = ChatController::class.java.getDeclaredField("session")
             .apply { isAccessible = true }
             .get(chat) as MutableStateFlow<SessionState>
+        @Suppress("UNCHECKED_CAST")
+        val statusFlow = ChatController::class.java.getDeclaredField("_status")
+            .apply { isAccessible = true }
+            .get(chat) as MutableStateFlow<ChatStatus>
+        @Suppress("UNCHECKED_CAST")
+        val loadedStretchFlow = ChatController::class.java.getDeclaredField("loadedStretch")
+            .apply { isAccessible = true }
+            .get(chat) as MutableStateFlow<ReadyStretch?>
         val dropTriggered = AtomicBoolean(false)
         val dropStarted = CountDownLatch(1)
         val observer = launch(Dispatchers.Unconfined) {
@@ -2729,13 +2737,27 @@ class ChatControllerTest {
             }
         }
         try {
-            val delivery = async {
+            // Wait for ChatController and TerminalController startup collectors before counting deliverFirst's subscriptions.
+            withTimeout(5_000) {
+                statusFlow.subscriptionCount.first { it >= 1 }
+                loadedStretchFlow.subscriptionCount.first { it >= 1 }
+                connections.subscriptionCount.first { it >= 4 }
+            }
+            val statusSubs = statusFlow.subscriptionCount.value
+            val stretchSubs = loadedStretchFlow.subscriptionCount.value
+            val connectionSubs = connections.subscriptionCount.value
+            val delivery = async(Dispatchers.Default) {
                 chat.deliverFirst(
                     text = "First prompt",
                     messageId = "m-first",
                     wait = 5.seconds,
                     onSending = { DeliverGate.Proceed },
                 )
+            }
+            withTimeout(5_000) {
+                statusFlow.subscriptionCount.first { it > statusSubs }
+                loadedStretchFlow.subscriptionCount.first { it > stretchSubs }
+                connections.subscriptionCount.first { it > connectionSubs }
             }
             connections.value = mapOf(MachineId("box") to first)
             assertTrue(dropStarted.await(5, TimeUnit.SECONDS))

@@ -1,5 +1,6 @@
 package dev.parthd.android.lint
 
+import com.android.tools.lint.checks.infrastructure.LintDetectorTest.java
 import com.android.tools.lint.checks.infrastructure.LintDetectorTest.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFile
 import com.android.tools.lint.checks.infrastructure.TestFiles.bytes
@@ -501,6 +502,56 @@ class LifecycleScopeDetectorTest {
             src/dev/parthd/android/machines/MutableLeak.kt:16: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
                         other.use {}
                         ~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsNonFinalLocalHoldAndAllowsFinalLocalHoldInJava() {
+        check(
+            java(
+                """
+                package dev.parthd.android.machines;
+
+                import dev.parthd.android.Hold;
+                import kotlin.Unit;
+                import kotlin.coroutines.EmptyCoroutineContext;
+                import kotlinx.coroutines.CoroutineScope;
+                import kotlinx.coroutines.CoroutineStart;
+                import kotlinx.coroutines.CoroutineStubsKt;
+
+                class JavaHoldFixture {
+                    void check(CoroutineScope scope, Hold external) {
+                        CoroutineStubsKt.launch(
+                            scope,
+                            EmptyCoroutineContext.INSTANCE,
+                            CoroutineStart.DEFAULT,
+                            (s, cont) -> {
+                                Hold reassigned = Hold.Companion.once(() -> Unit.INSTANCE);
+                                reassigned = external;
+                                reassigned.close();
+
+                                Hold nonFinal = Hold.Companion.once(() -> Unit.INSTANCE);
+                                nonFinal.close();
+
+                                final Hold local = Hold.Companion.once(() -> Unit.INSTANCE);
+                                local.close();
+                                return Unit.INSTANCE;
+                            }
+                        );
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/machines/JavaHoldFixture.java:19: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                            reassigned.close();
+                            ~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/machines/JavaHoldFixture.java:22: Error: Releasing Hold inside a launch/async body leaks the hold if the coroutine is cancelled before it starts. Pass the Hold to scope.launchHeld(hold) { ... } instead. [UnstructuredHoldRelease]
+                            nonFinal.close();
+                            ~~~~~~~~~~~~~~~~
             2 errors, 0 warnings
             """.trimIndent(),
         )

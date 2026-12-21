@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -319,41 +320,57 @@ class SessionDefaultsEditorTest {
 
     @Test
     fun aFailedAutoReloadIsNotRepeatedOnSameStretchAndReloadsOnNewStretch() = runBlocking {
-        val daemon = ScriptedDaemon("[]")
-        val first = daemons.connect(daemon, sockets = 3)
-        val connections = MutableStateFlow(mapOf(MachineId("a") to first))
-        val editor = SessionDefaultsEditor(scope, connections)
-        editor.load(MachineId("a"))
-        val before = editor.state.await { it[MachineId("a")] is MachineDefaults.Loaded }[MachineId("a")] as MachineDefaults.Loaded
+        val dispatcher = Dispatchers.Default.limitedParallelism(1)
+        val editorScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val daemon = ScriptedDaemon("[]")
+            val first = daemons.connect(daemon, sockets = 3)
+            val connections = MutableStateFlow(mapOf(MachineId("a") to first))
+            val editor = SessionDefaultsEditor(editorScope, connections)
+            editor.load(MachineId("a"))
+            val before = editor.state.await { it[MachineId("a")] is MachineDefaults.Loaded }[MachineId("a")] as MachineDefaults.Loaded
 
-        daemon.failing = setOf("daemon.get_default_settings")
-        checkNotNull(daemon.socket).close(1000, null)
-        val second = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== first } }!!
-        connections.value = mapOf(MachineId("a") to second)
-        editor.state.await { (it[MachineId("a")] as? MachineDefaults.Loaded)?.refreshFailed != null }
-        val readsAfterFailure = daemon.calls.count { it.first == "daemon.get_default_settings" }
+            daemon.failing = setOf("daemon.get_default_settings")
+            checkNotNull(daemon.socket).close(1000, null)
+            val second = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== first } }!!
+            connections.value = mapOf(MachineId("a") to second)
+            editor.state.await { (it[MachineId("a")] as? MachineDefaults.Loaded)?.refreshFailed != null }
+            val readsAfterFailure = daemon.calls.count { it.first == "daemon.get_default_settings" }
 
-        val other = daemons.connect(ScriptedDaemon("[]"))
-        connections.value = mapOf(MachineId("a") to second, MachineId("b") to other)
-        editor.load(MachineId("b"))
-        editor.state.await { it[MachineId("b")] is MachineDefaults.Loaded }
-        connections.value = mapOf(MachineId("a") to second)
-        editor.state.await { (it[MachineId("b")] as? MachineDefaults.Loaded)?.live == false }
-        assertEquals(readsAfterFailure, daemon.calls.count { it.first == "daemon.get_default_settings" })
+            val otherDaemon = ScriptedDaemon("[]")
+            val other = daemons.connect(otherDaemon)
+            connections.value = mapOf(MachineId("a") to second, MachineId("b") to other)
+            editor.load(MachineId("b"))
+            editor.state.await { it[MachineId("b")] is MachineDefaults.Loaded }
+            connections.value = mapOf(MachineId("a") to second)
+            editor.state.await { (it[MachineId("b")] as? MachineDefaults.Loaded)?.live == false }
+            // Two FIFO turns on the single-threaded dispatcher ensure reconnected() and any launched startLoad enter calls.withLock.
+            repeat(2) { withContext(dispatcher) {} }
 
-        daemon.failing = emptySet()
-        daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
-        checkNotNull(daemon.socket).close(1000, null)
-        val third = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== second } }!!
-        connections.value = mapOf(MachineId("a") to third)
+            otherDaemon.defaultSettings = otherDaemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"medium"""")
+            connections.value = mapOf(MachineId("a") to second, MachineId("b") to other)
+            editor.state.await { (it[MachineId("b")] as? MachineDefaults.Loaded)?.live == true }
+            repeat(2) { withContext(dispatcher) {} }
+            editor.load(MachineId("b"))
+            editor.state.await { (it[MachineId("b")] as? MachineDefaults.Loaded)?.settings?.autonomyLevel == "medium" }
+            assertEquals(readsAfterFailure, daemon.calls.count { it.first == "daemon.get_default_settings" })
 
-        val recovered = editor.state.await {
-            (it[MachineId("a")] as? MachineDefaults.Loaded)?.let { loaded ->
-                loaded.source !== before.source && loaded.live && loaded.refreshFailed == null
-            } == true
-        }[MachineId("a")] as MachineDefaults.Loaded
-        assertEquals("low", recovered.settings.autonomyLevel)
-        assertEquals(readsAfterFailure + 1, daemon.calls.count { it.first == "daemon.get_default_settings" })
+            daemon.failing = emptySet()
+            daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+            checkNotNull(daemon.socket).close(1000, null)
+            val third = withTimeout(10_000) { first.connection.readyStretch.first { it != null && it !== second } }!!
+            connections.value = mapOf(MachineId("a") to third)
+
+            val recovered = editor.state.await {
+                (it[MachineId("a")] as? MachineDefaults.Loaded)?.let { loaded ->
+                    loaded.source !== before.source && loaded.live && loaded.refreshFailed == null
+                } == true
+            }[MachineId("a")] as MachineDefaults.Loaded
+            assertEquals("low", recovered.settings.autonomyLevel)
+            assertEquals(readsAfterFailure + 1, daemon.calls.count { it.first == "daemon.get_default_settings" })
+        } finally {
+            editorScope.cancel()
+        }
     }
 
     @Test
