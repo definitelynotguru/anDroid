@@ -1441,6 +1441,234 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun flagsEscapingReturnsInArrayAccessPostfixAndStringTemplate() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class FallbackExpressionReturns {
+                    suspend fun arrayIndexNonLocalReturn(xs: List<String>, stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run { xs[if (stop) return "ignored" else 0] }
+                            throw e
+                        }
+                    }
+
+                    suspend fun arrayIndexGuardedReturn(xs: List<String>): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run { xs[if (e !is CancellationException) return "ignored" else 0] }
+                            throw e
+                        }
+                    }
+
+                    suspend fun postfixNonLocalReturn(candidate: String?, stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run { (if (stop) return "ignored" else candidate)!! }
+                            throw e
+                        }
+                    }
+
+                    suspend fun stringTemplateNonLocalReturn(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run { "v=${'$'}{if (stop) return "ignored" else 0}" }
+                            throw e
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/FallbackExpressionReturns.kt:9: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/FallbackExpressionReturns.kt:27: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/FallbackExpressionReturns.kt:36: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun distinguishesWhenIsPatternFromBooleanExpressionInSubjectedWhen() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class SubjectedWhenIsPattern {
+                    suspend fun parenthesizedIsExpressionInSubjectedWhen(): String = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        val subject: Any = e
+                        when (subject) {
+                            (e is CancellationException) -> throw e
+                            else -> "ignored"
+                        }
+                    }
+
+                    suspend fun unparenthesizedIsExpressionInSubjectedWhen(): String = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        val subject: Any = e
+                        when (subject) {
+                            e is CancellationException -> throw e
+                            else -> "ignored"
+                        }
+                    }
+
+                    suspend fun positiveIsPatternInSubjectedWhen(): String = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        when (e) {
+                            is CancellationException -> throw e
+                            else -> "ignored"
+                        }
+                    }
+
+                    suspend fun negatedIsPatternInSubjectedWhen(): String = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        when (e) {
+                            !is CancellationException -> "ignored"
+                            else -> throw e
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/SubjectedWhenIsPattern.kt:8: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/SubjectedWhenIsPattern.kt:18: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun classifiesEscapingReturnsInLoopsAndNonScopeLambdas() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                class EscapingReturnClassification {
+                    private inline fun customInline(block: () -> Unit) {
+                        block()
+                    }
+
+                    suspend fun loopLocalReturnWithOuterThrow(xs: List<Boolean>): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                for (x in xs) if (x) return@run
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun loopNonLocalReturnWithOuterThrow(xs: List<Boolean>): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                for (x in xs) if (x) return "ignored"
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun loopLocalReturnWithoutOuterThrow(xs: List<Boolean>): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                for (x in xs) if (x) return@run
+                                throw e
+                            }
+                            return "ignored"
+                        }
+                    }
+
+                    suspend fun nonScopeLambdaLocalReturnWithOuterThrow(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                customInline { if (stop) return@run }
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun nonScopeLambdaNonLocalReturnWithOuterThrow(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                customInline { if (stop) return "ignored" }
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun nonScopeLambdaLocalReturnWithoutOuterThrow(stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                customInline { if (stop) return@run }
+                                throw e
+                            }
+                            return "ignored"
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/EscapingReturnClassification.kt:22: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/EscapingReturnClassification.kt:33: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/EscapingReturnClassification.kt:56: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/EscapingReturnClassification.kt:67: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            4 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun ignoresSilentBroadCatchOutsideAppPackage() {
         check(
             kotlin(
