@@ -1981,6 +1981,10 @@ class PanelHostTest {
         for (name in hostile) {
             assertNull("SpillKey.parse must reject $name", SpillKey.parse(name))
         }
+        assertEquals(valid, ActivitySpillTracker.spillKeyFrom(listOf("term-1", "app/Hostile.kt", "1", valid.fileName)))
+        assertNull(ActivitySpillTracker.spillKeyFrom(listOf("term-1", "app/Hostile.kt", "0", valid.fileName)))
+        assertNull(ActivitySpillTracker.spillKeyFrom(listOf("term-1", "app/Hostile.kt", "1", nonCanonical)))
+        assertNull(ActivitySpillTracker.spillKeyFrom(listOf("term-1", "app/Hostile.kt", "1", "../evil.json")))
         assertEquals("no file must be written outside spillDir", false, File(baseDir, "evil.json").exists())
         assertEquals("no file must be written at absolute path", false, absTarget.exists())
 

@@ -464,6 +464,9 @@ class NavStackTest {
             val saved = with(HomeSheets.Saver) { SaverScope { true }.save(HomeSheets(sheet)) }!!
             assertEquals(sheet, HomeSheets.Saver.restore(saved)?.open)
         }
+        assertEquals(HomeSheet.Machine(MachineId("box")), HomeSheets.Saver.restore(arrayListOf("machine", "box"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("machine", ""))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("machine"))?.open)
     }
 
     @Test
