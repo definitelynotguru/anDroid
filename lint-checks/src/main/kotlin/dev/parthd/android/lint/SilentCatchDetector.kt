@@ -34,6 +34,7 @@ import org.jetbrains.uast.UElement
 import org.jetbrains.uast.UExpression
 import org.jetbrains.uast.UExpressionList
 import org.jetbrains.uast.UIfExpression
+import org.jetbrains.uast.ULabeledExpression
 import org.jetbrains.uast.ULambdaExpression
 import org.jetbrains.uast.ULiteralExpression
 import org.jetbrains.uast.ULocalVariable
@@ -215,15 +216,27 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
 
     private fun enclosingCall(lambda: ULambdaExpression): UCallExpression? {
         var parent: UElement? = lambda.uastParent
-        while (parent is UParenthesizedExpression || parent is UNamedExpression) {
+        while (parent is UParenthesizedExpression || parent is UNamedExpression || parent is ULabeledExpression) {
             parent = parent.uastParent
         }
         return parent as? UCallExpression
     }
 
     private fun unwrapArg(expr: UExpression): UExpression {
-        val unwrapped = expr.skipParenthesizedExprDown()
-        return if (unwrapped is UNamedExpression) unwrapped.expression.skipParenthesizedExprDown() else unwrapped
+        var cur = expr.skipParenthesizedExprDown()
+        while (cur is UNamedExpression) {
+            cur = cur.expression.skipParenthesizedExprDown()
+        }
+        return cur
+    }
+
+    private fun lambdaScopeOf(arg: UExpression): Pair<UElement, ULambdaExpression>? {
+        var cur = arg.skipParenthesizedExprDown()
+        val scope: UElement = cur
+        while (cur is ULabeledExpression) {
+            cur = cur.expression.skipParenthesizedExprDown()
+        }
+        return (cur as? ULambdaExpression)?.let { scope to it }
     }
 
     private fun isSafeQualified(expr: UQualifiedReferenceExpression): Boolean =
@@ -456,34 +469,34 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     PathOutcome.AlwaysThrows
                 } else {
                     val unwrappedArgs = unwrapped.valueArguments.map(::unwrapArg)
-                    val lambdas = unwrappedArgs.filterIsInstance<ULambdaExpression>()
+                    val lambdaScopes = unwrappedArgs.mapNotNull(::lambdaScopeOf)
                     val evalParts = buildList {
                         if (evalReceiver) unwrapped.receiver?.let(::add)
-                        unwrappedArgs.filterNot { it is ULambdaExpression }.forEach(::add)
+                        unwrappedArgs.filter { lambdaScopeOf(it) == null }.forEach(::add)
                     }
                     val partOutcome = sequenceOutcome(evalParts, catchParam, assumeCancellation, localReturnScopes)
                     thenOutcome(partOutcome) {
                         when {
-                            lambdas.size == 1 && isStdlibScopeCall(unwrapped) -> {
-                                val lambda = lambdas.first()
+                            lambdaScopes.size == 1 && isStdlibScopeCall(unwrapped) -> {
+                                val (scope, lambda) = lambdaScopes.first()
                                 when (
                                     val bodyOut = evalCancellationOutcome(
                                         lambda.body,
                                         catchParam,
                                         assumeCancellation = assumeCancellation,
-                                        localReturnScopes = localReturnScopes + lambda,
+                                        localReturnScopes = localReturnScopes + scope,
                                     )
                                 ) {
                                     PathOutcome.AlwaysThrows -> PathOutcome.AlwaysThrows
                                     PathOutcome.MayExit -> PathOutcome.MayExit
                                     is PathOutcome.MayLocalReturn -> {
-                                        val remaining = bodyOut.targets - lambda
+                                        val remaining = bodyOut.targets - scope
                                         if (remaining.isEmpty()) PathOutcome.FallsThrough else PathOutcome.MayLocalReturn(remaining)
                                     }
                                     PathOutcome.FallsThrough -> PathOutcome.FallsThrough
                                 }
                             }
-                            lambdas.isNotEmpty() -> joinOutcome(lambdas.map { classifyEscapingReturns(it, localReturnScopes) })
+                            lambdaScopes.isNotEmpty() -> joinOutcome(lambdaScopes.map { (scope, _) -> classifyEscapingReturns(scope, localReturnScopes) })
                             else -> PathOutcome.FallsThrough
                         }
                     }
@@ -493,41 +506,60 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                 val initializers = unwrapped.declarations.mapNotNull { (it as? ULocalVariable)?.uastInitializer }
                 sequenceOutcome(initializers, catchParam, assumeCancellation, localReturnScopes)
             }
-            is UBinaryExpression -> when {
+            is ULabeledExpression -> if (lambdaScopeOf(unwrapped) != null) {
+                classifyEscapingReturns(unwrapped, localReturnScopes)
+            } else {
+                evalCancellationOutcome(
+                    unwrapped.expression,
+                    catchParam,
+                    assumeCancellation = assumeCancellation,
+                    localReturnScopes = localReturnScopes,
+                )
+            }
+            is UPolyadicExpression -> when {
                 unwrapped.operator.text == "?:" ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_AND ||
                     unwrapped.operator == UastBinaryOperator.LOGICAL_OR -> {
-                    val left = evalCancellationOutcome(
-                        unwrapped.leftOperand,
-                        catchParam,
-                        assumeCancellation = assumeCancellation,
-                        localReturnScopes = localReturnScopes,
-                    )
-                    if (left == PathOutcome.AlwaysThrows || left == PathOutcome.MayExit) {
-                        left
+                    val operands = unwrapped.operands
+                    if (operands.isEmpty()) {
+                        PathOutcome.FallsThrough
                     } else {
-                        val right = evalCancellationOutcome(
-                            unwrapped.rightOperand,
+                        var acc = evalCancellationOutcome(
+                            operands.first(),
                             catchParam,
                             assumeCancellation = assumeCancellation,
                             localReturnScopes = localReturnScopes,
                         )
-                        joinOutcome(listOf(left, if (right == PathOutcome.AlwaysThrows) PathOutcome.FallsThrough else right))
+                        if (acc == PathOutcome.AlwaysThrows || acc == PathOutcome.MayExit) {
+                            acc
+                        } else {
+                            for (i in 1 until operands.size) {
+                                val next = evalCancellationOutcome(
+                                    operands[i],
+                                    catchParam,
+                                    assumeCancellation = assumeCancellation,
+                                    localReturnScopes = localReturnScopes,
+                                )
+                                if (next == PathOutcome.MayExit) {
+                                    acc = PathOutcome.MayExit
+                                    break
+                                }
+                                if (next == PathOutcome.AlwaysThrows) {
+                                    break
+                                }
+                                acc = joinOutcome(listOf(acc, next))
+                            }
+                            acc
+                        }
                     }
                 }
                 else -> sequenceOutcome(
-                    listOf(unwrapped.leftOperand, unwrapped.rightOperand),
+                    unwrapped.operands,
                     catchParam,
                     assumeCancellation,
                     localReturnScopes,
                 )
             }
-            is UPolyadicExpression -> sequenceOutcome(
-                unwrapped.operands,
-                catchParam,
-                assumeCancellation,
-                localReturnScopes,
-            )
             is UBinaryExpressionWithType ->
                 evalCancellationOutcome(
                     unwrapped.operand,
@@ -800,18 +832,22 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
                     outcomeToCondition(unwrapped.operand, catchParam, assumeCancellation, localReturnScopes)
                 }
             }
-            is UBinaryExpression -> when (unwrapped.operator) {
+            is ULabeledExpression -> evalCondition(
+                unwrapped.expression,
+                assumeCancellation = assumeCancellation,
+                catchParam = catchParam,
+                localReturnScopes = localReturnScopes,
+            )
+            is UPolyadicExpression -> when (unwrapped.operator) {
                 UastBinaryOperator.LOGICAL_AND -> evalShortCircuitCondition(
-                    unwrapped.leftOperand,
-                    unwrapped.rightOperand,
+                    unwrapped.operands,
                     shortCircuitOn = false,
                     assumeCancellation = assumeCancellation,
                     catchParam = catchParam,
                     localReturnScopes = localReturnScopes,
                 )
                 UastBinaryOperator.LOGICAL_OR -> evalShortCircuitCondition(
-                    unwrapped.leftOperand,
-                    unwrapped.rightOperand,
+                    unwrapped.operands,
                     shortCircuitOn = true,
                     assumeCancellation = assumeCancellation,
                     catchParam = catchParam,
@@ -841,40 +877,49 @@ class SilentCatchDetector : Detector(), SourceCodeScanner {
         }
 
     private fun evalShortCircuitCondition(
-        leftExpr: UExpression,
-        rightExpr: UExpression,
+        operands: List<UExpression>,
         shortCircuitOn: Boolean,
         assumeCancellation: Boolean,
         catchParam: UParameter?,
         localReturnScopes: List<UElement>,
     ): ConditionResult {
-        val left = evalCondition(leftExpr, assumeCancellation, catchParam, localReturnScopes)
-        if (left is ConditionResult.Terminates) {
-            if (left.outcome == PathOutcome.AlwaysThrows || left.outcome == PathOutcome.MayExit) return left
-            val right = evalCondition(rightExpr, assumeCancellation, catchParam, localReturnScopes)
-            return when {
-                right is ConditionResult.Terminates && right.outcome == PathOutcome.MayExit -> right
-                right is ConditionResult.Terminates && right.outcome is PathOutcome.MayLocalReturn ->
-                    ConditionResult.Terminates(
-                        PathOutcome.MayLocalReturn((left.outcome as PathOutcome.MayLocalReturn).targets + right.outcome.targets),
-                    )
-                else -> left
+        if (operands.isEmpty()) return ConditionResult.Value(null)
+        var acc = evalCondition(operands.first(), assumeCancellation, catchParam, localReturnScopes)
+        for (i in 1 until operands.size) {
+            if (acc is ConditionResult.Terminates) {
+                if (acc.outcome == PathOutcome.AlwaysThrows || acc.outcome == PathOutcome.MayExit) return acc
+                val right = evalCondition(operands[i], assumeCancellation, catchParam, localReturnScopes)
+                when {
+                    right is ConditionResult.Terminates && right.outcome == PathOutcome.MayExit -> return right
+                    right is ConditionResult.Terminates && right.outcome == PathOutcome.AlwaysThrows -> return acc
+                    right is ConditionResult.Terminates && right.outcome is PathOutcome.MayLocalReturn ->
+                        acc = ConditionResult.Terminates(
+                            PathOutcome.MayLocalReturn((acc.outcome as PathOutcome.MayLocalReturn).targets + right.outcome.targets),
+                        )
+                    right is ConditionResult.Value && right.truth == shortCircuitOn -> return acc
+                }
+                continue
+            }
+            val leftTruth = (acc as ConditionResult.Value).truth
+            if (leftTruth == shortCircuitOn) return acc
+            when (val right = evalCondition(operands[i], assumeCancellation, catchParam, localReturnScopes)) {
+                is ConditionResult.Terminates -> when {
+                    leftTruth == !shortCircuitOn -> {
+                        if (right.outcome == PathOutcome.AlwaysThrows || right.outcome == PathOutcome.MayExit) return right
+                        acc = right
+                    }
+                    right.outcome == PathOutcome.MayExit -> return right
+                    right.outcome == PathOutcome.AlwaysThrows -> return ConditionResult.Value(null)
+                    else -> acc = right
+                }
+                is ConditionResult.Value -> when {
+                    right.truth == shortCircuitOn -> return ConditionResult.Value(shortCircuitOn)
+                    leftTruth == !shortCircuitOn && right.truth == !shortCircuitOn -> acc = ConditionResult.Value(!shortCircuitOn)
+                    else -> acc = ConditionResult.Value(null)
+                }
             }
         }
-        val leftTruth = (left as ConditionResult.Value).truth
-        if (leftTruth == shortCircuitOn) return ConditionResult.Value(shortCircuitOn)
-        return when (val right = evalCondition(rightExpr, assumeCancellation, catchParam, localReturnScopes)) {
-            is ConditionResult.Terminates -> when {
-                leftTruth == !shortCircuitOn -> right
-                right.outcome == PathOutcome.MayExit || right.outcome is PathOutcome.MayLocalReturn -> right
-                else -> ConditionResult.Value(null)
-            }
-            is ConditionResult.Value -> when {
-                right.truth == shortCircuitOn -> ConditionResult.Value(shortCircuitOn)
-                leftTruth == !shortCircuitOn && right.truth == !shortCircuitOn -> ConditionResult.Value(!shortCircuitOn)
-                else -> ConditionResult.Value(null)
-            }
-        }
+        return acc
     }
 
     private fun evalTypeCheck(ref: UTypeReferenceExpression, negated: Boolean, assumeCancellation: Boolean): Boolean? {
