@@ -96,15 +96,12 @@ enum class MissionFilter(val label: String, val empty: String) {
     }
 }
 
-/** Desktop's mission role for a session, from its type, its mission tag, or a legacy or v2 tag. */
 internal fun missionRole(session: AvailableSession): String? {
     session.decompSessionType?.takeIf { it == ROLE_ORCHESTRATOR || it == ROLE_WORKER }?.let { return it }
     return missionRole(session.tags)
 }
 
-/** Desktop's mission role from a session's tags alone. */
 internal fun missionRole(tags: List<SessionTag>): String? {
-    // Any worker mark wins, so a session tagged both ways never lists as a mission of its own.
     val roles = tags.filter { it.name == MISSION_TAG }.mapNotNull { it.metadata?.get("role") }
     if (ROLE_WORKER in roles) return ROLE_WORKER
     if (ROLE_ORCHESTRATOR in roles) return ROLE_ORCHESTRATOR
@@ -182,10 +179,6 @@ private fun epochSeconds(iso: String): Long? = epochMillis(iso)?.div(1000)
 
 private val RUN_STATES = setOf(MissionState.Initializing, MissionState.Running, MissionState.OrchestratorTurn)
 
-/**
- * Desktop's active time: every run in the log, from a run start or resume to the next pause. A run
- * still open counts to [nowMs] while the mission runs, else to the last entry. Null before any run.
- */
 internal fun loggedActiveMs(mission: MissionSnapshot, nowMs: Long): Long? {
     var total = 0L
     var open: Long? = null

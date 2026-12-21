@@ -44,7 +44,6 @@ internal fun sessionGone(connection: DaemonConnection, key: SessionKey): Mutable
 // closed while values are owed leaves them for the next one, and separate graphs, as each test builds, never share them.
 private val owed = WeakHashMap<StateFlow<*>, MutableMap<SessionKey, MissionSettings>>()
 
-/** The mission settings a load dropped that no put back has landed yet. */
 internal fun owedMissionSettings(connections: StateFlow<*>, key: SessionKey): MissionSettings? = synchronized(owed) {
     owed[connections]?.get(key)
 }

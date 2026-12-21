@@ -44,7 +44,6 @@ sealed interface CommandSource {
 /** One row of the command menu. A built-in's description is its source's string resource. */
 data class SlashCommand(val name: String, val source: CommandSource, val description: String = "")
 
-/** Desktop's built-ins that the phone offers, with its descriptions. */
 internal val BUILT_IN_COMMANDS: List<SlashCommand> = listOf(
     SlashCommand("compress", CommandSource.BuiltIn(BuiltInAction.Compress, R.string.slash_compress)),
     SlashCommand("compact", CommandSource.BuiltIn(BuiltInAction.Compress, R.string.slash_compact)),
@@ -53,7 +52,6 @@ internal val BUILT_IN_COMMANDS: List<SlashCommand> = listOf(
     SlashCommand("fork", CommandSource.BuiltIn(BuiltInAction.Fork, R.string.slash_fork)),
 )
 
-/** Desktop's list: the built-ins, custom commands, then the skills a user can run, each name once. */
 internal fun slashCommands(custom: List<CustomCommand>, skills: List<SkillInfo>): List<SlashCommand> {
     val taken = BUILT_IN_COMMANDS.mapTo(mutableSetOf()) { it.name.lowercase() }
     val commands = custom.filter { taken.add(it.name.lowercase()) }.map { SlashCommand(it.name, CommandSource.Custom, commandDescription(it)) }
@@ -72,7 +70,6 @@ private fun group(source: CommandSource) = when (source) {
     CommandSource.Skill -> 2
 }
 
-/** The commands whose name holds [query], grouped by source; within a group a name that starts with it comes first. */
 internal fun matchCommands(commands: List<SlashCommand>, query: String): List<SlashCommand> = commands
     .filter { it.name.contains(query, ignoreCase = true) }
     .sortedWith(compareBy({ group(it.source) }, { !it.name.startsWith(query, ignoreCase = true) }))
@@ -107,7 +104,6 @@ sealed interface SlashNotice {
     data class Compressed(val removedCount: Int) : SlashNotice
 }
 
-/** [notice] when set, else the command menu while the cursor is in a leading `/` token. */
 @Composable
 internal fun SlashMenu(
     draft: TextFieldState,
@@ -138,7 +134,6 @@ internal fun SlashMenu(
     MenuFrame {
         if (commands == null) Line(stringResource(R.string.slash_loading))
         if (commands != null && matches.isEmpty()) Line(stringResource(R.string.slash_empty))
-        // Lazy, since a machine can have dozens of skills and the menu reopens on every leading slash.
         LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
             matches.forEachIndexed { index, command ->
                 if (index == 0 || group(matches[index - 1].source) != group(command.source)) {
@@ -197,7 +192,6 @@ private fun CommandRow(command: SlashCommand, onPick: () -> Unit) {
     }
 }
 
-/** The row shape the `/` and `@` menus share, tall enough for a name over a one-line description. */
 internal fun Modifier.menuRow(onPick: () -> Unit) = fillMaxWidth()
     .heightIn(min = 48.dp)
     .clickable(role = Role.Button, onClick = onPick)

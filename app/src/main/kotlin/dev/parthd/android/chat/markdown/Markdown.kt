@@ -92,7 +92,6 @@ fun MarkdownBlocks(blocks: List<MdBlock>, style: TextStyle, modifier: Modifier =
     }
 }
 
-/** Desktop's body is 13px; code and tables are 12px and h1/h2 14px, kept in that ratio. */
 private fun TextStyle.scaled(px: Float) = copy(fontSize = fontSize * (px / 13f))
 
 @Composable
@@ -193,12 +192,6 @@ private fun TaskBox(checked: Boolean) {
     }
 }
 
-/**
- * A grid whose columns take their widest cell, up to 320dp, so a short table hugs its content
- * like desktop's `width: max-content`. A table wider than the screen wraps its cells to fit, as a
- * browser's auto table layout does. One whose cells cannot wrap that far scrolls sideways, and fades
- * at an edge with more to see.
- */
 @Composable
 private fun Table(table: MdBlock.Table, style: TextStyle) {
     val colors = FactoryTheme.colors
@@ -290,7 +283,6 @@ internal fun columnWidths(least: IntArray, most: IntArray, room: Int): IntArray 
     return IntArray(most.size) { least[it] + (spare * (most[it] - least[it]) / (wanted - needed)).toInt() }
 }
 
-/** Where the last layout put the cell gaps, read back when drawing the grid lines. */
 private class GridLines {
     var xs = IntArray(0)
     var ys = IntArray(0)

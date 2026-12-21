@@ -156,7 +156,6 @@ internal fun isFailedRunStatus(lastRunStatus: String?): Boolean =
 internal fun formatEventName(event: String): String =
     event.trim().replace('_', ' ')
 
-/** Converts common 5-field cron expressions to compact readable copy; returns other expressions verbatim. */
 internal fun formatSchedule(cron: String): String {
     val trimmed = cron.trim()
     val parts = trimmed.split(WHITESPACE)

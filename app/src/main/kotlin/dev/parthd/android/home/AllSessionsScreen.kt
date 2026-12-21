@@ -110,7 +110,6 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-/** What the Status filter can pick, in desktop's sidebar order. Null is "All". */
 internal val STATUS_FILTERS = listOf(SessionStatus.Working, SessionStatus.WaitingForYou, SessionStatus.Unread, SessionStatus.Idle)
 
 internal enum class SearchScope { All, Sessions, Pages, Settings, Actions }
@@ -148,10 +147,6 @@ internal fun matchesLookBack(nowMillis: Long, atMillis: Long, window: LookBackWi
     return (nowMillis - atMillis) <= days * DAY_MILLIS
 }
 
-/**
- * The listed sessions that pass every filter, ordered by [sortBy]. A null Machine, Project, or
- * Status passes everything; empty [activity] and [LookBackWindow.All] pass every timestamp.
- */
 internal fun filterSessions(
     sessions: List<SessionSummary>,
     machineId: MachineId?,
@@ -176,11 +171,6 @@ internal fun filterSessions(
     }
 }
 
-/**
- * Search matches that pass the Status, Project, Activity, and Look-back filters. A match the
- * session list does not know has no status/project, so it shows only while those filters are "All",
- * and one with no time shows only while Activity and Look-back are "All".
- */
 internal fun filterMatches(
     matches: List<SearchMatch>,
     known: List<SessionSummary>,
@@ -227,7 +217,6 @@ private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSum
         .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
 }
 
-/** Epoch milliseconds: the later of the match's own time and its listed session's, or null with neither. */
 private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt?.times(1000), match.updatedAt).maxOrNull()
 
 internal const val SEARCH_FILTERS_BUTTON_TAG = "search-filters-button"
@@ -265,7 +254,6 @@ fun AllSessionsScreen(
     var groupBy by rememberSaveable { mutableStateOf(SessionGroupBy.None) }
     var sortBy by rememberSaveable { mutableStateOf(SessionSortBy.Recent) }
     var filtersOpen by rememberSaveable { mutableStateOf(initialFiltersOpen) }
-    // Desktop reads the clock on open and on each filter change, so a row does not drift out of its bucket while shown.
     var filterNow by remember { mutableLongStateOf(clock()) }
 
     val pickMachine = { picked: MachineId? ->
@@ -1676,7 +1664,6 @@ private fun Empty(text: String, onClearFilters: (() -> Unit)? = null) {
     }
 }
 
-/** Display labels for computer groups keyed by machineId, disambiguated when distinct machines share a name. */
 internal fun computerGroupLabels(machineIds: Iterable<MachineId>, names: Map<MachineId, String>): Map<MachineId, String> {
     val distinct = machineIds.distinct()
     val raw = distinct.associateWith { names[it]?.takeIf(String::isNotBlank) ?: it.value }

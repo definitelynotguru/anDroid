@@ -98,17 +98,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
-/** A tab of the session panel, in the order the Open panel sheet lists them. */
 internal enum class PanelTab(@StringRes val label: Int, @StringRes val description: Int, @DrawableRes val icon: Int) {
     Changes(R.string.panel_changes, R.string.panel_changes_description, R.drawable.ic_file_diff),
     Files(R.string.panel_files, R.string.panel_files_description, R.drawable.ic_file),
     Terminal(R.string.panel_terminal, R.string.panel_terminal_description, R.drawable.ic_terminal),
 }
 
-/**
- * A session panel's open [tabs] and the one [shown], null while the panel is closed. Closing keeps the tabs, so the next
- * opening finds them. The chat holds one above its layout, so every window class draws the same panel.
- */
 @Stable
 internal class PanelState(
     tabs: List<PanelTab> = emptyList(),
@@ -196,7 +191,6 @@ internal data class SpillKey(
 
 internal data class SavedPanelEntry(val values: ArrayList<String>, val spillKey: SpillKey?)
 
-/** Off-main-thread storage and ownership tracking for panel file draft spills, keyed by task, machine, session, and snapshot. */
 internal object PanelDraftSpills {
     internal const val DEBOUNCE_MS = 300L
 
@@ -325,7 +319,6 @@ internal object PanelDraftSpills {
     }
 }
 
-/** Tracks saved panel spills for one Activity and deletes them once superseded or when the Activity finishes. */
 internal class ActivitySpillTracker private constructor(
     private val activity: ComponentActivity,
     private val spillDir: File,
@@ -458,7 +451,6 @@ internal class ActivitySpillTracker private constructor(
     }
 }
 
-/** Saves the open file edit and selected remote shell across process death, with draft I/O off the main thread. */
 internal class SessionPanelSaved(
     private val spillDir: File,
     private val session: SessionKey,
@@ -679,7 +671,6 @@ internal class SessionPanelSaved(
     }
 }
 
-/** Registers unsaved Files edits and terminal selection for this session on the Activity's spill tracker. */
 @Composable
 internal fun RememberSessionPanelSpill(controller: ChatController, files: FilesController, taskId: Int) {
     val context = LocalContext.current
@@ -716,7 +707,6 @@ internal fun RememberSessionPanelSpill(controller: ChatController, files: FilesC
 internal const val PANEL_TAG = "session panel"
 internal const val PANEL_TABS_TAG = "session panel tabs"
 
-/** The chat keeps at least this much beside a panel on Large. */
 private val ChatMinWidth = 480.dp
 private val PanelWidth = 460.dp
 
@@ -727,17 +717,12 @@ internal fun Modifier.widthOf(width: (available: Dp) -> Dp) = layout { measurabl
     layout(px, placeable.height) { placeable.place(0, 0) }
 }
 
-/** The panel's width in a chat [available] wide, its border left out. */
 internal fun panelWidth(window: WindowClass, available: Dp): Dp = when (window.panel) {
     PanelPlacement.Page -> available
     PanelPlacement.Overlay -> minOf(PanelWidth, available * 0.85f)
     PanelPlacement.Beside -> if (window == WindowClass.Large) minOf(PanelWidth, available - ChatMinWidth - 1.dp) else PanelWidth
 }
 
-/**
- * The open panel: its tabs, a plus for the Open panel sheet, and [content] for the tab shown. A page gets a back arrow at the
- * start of its header; an overlay or a column beside the chat gets a close button at the end.
- */
 @Composable
 internal fun SessionPanel(
     panel: PanelState,
@@ -770,7 +755,6 @@ internal fun SessionPanel(
     }
 }
 
-/** A 30dp pill inside a 48dp touch target, the one shown on the selected fill. */
 @Composable
 private fun PanelPill(tab: PanelTab, active: Boolean, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -804,7 +788,6 @@ internal fun PanelButton(@DrawableRes icon: Int, label: String, onClick: () -> U
     }
 }
 
-/** Sheet U: the panels this session can open, each marked once it has a tab. */
 @Composable
 internal fun NewPanelSheet(visible: Boolean, panel: PanelState, onPick: (PanelTab) -> Unit, onDismiss: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -841,7 +824,6 @@ internal fun NewPanelSheet(visible: Boolean, panel: PanelState, onPick: (PanelTa
 
 private val ChipShape = RoundedCornerShape(8.dp)
 
-/** C's chip under the reply: the uncommitted files and lines, with Review opening the Changes panel. */
 @Composable
 internal fun ChangesChip(diff: GitDiff, onReview: () -> Unit) {
     val colors = FactoryTheme.colors

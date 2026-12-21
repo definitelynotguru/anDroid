@@ -44,14 +44,12 @@ import dev.parthd.android.ui.theme.FactoryColors
 import dev.parthd.android.ui.theme.FactoryTheme
 import java.io.ByteArrayInputStream
 
-/** Desktop's Core UI v2 mermaid palettes. */
 private fun mermaidTheme(colors: FactoryColors): String = if (colors.isDark) {
     """{"fg":"#fdfcfb","textOnLightFill":"#1d1a18","textOnDarkFill":"#fdfcfb","line":"#6b615c","nodeFill":"#1d1a18","nodeBorder":"#38322f","subtleFill":"#151311","subtleBorder":"#2e2926","accent":"#ff5a00","accentText":"#ffa675","accentDim":"#210b00","accentBorder":"#7a2b00"}"""
 } else {
     """{"fg":"#1d1a18","textOnLightFill":"#1d1a18","textOnDarkFill":"#fdfcfb","line":"#80756f","nodeFill":"#ffffff","nodeBorder":"#b5ada7","subtleFill":"#f4f1ef","subtleBorder":"#d2ccc7","accent":"#ff5a00","accentText":"#b34000","accentDim":"#fff3ed","accentBorder":"#ffc9ad"}"""
 }
 
-/** Heights of rendered diagrams, so a row scrolled back into view does not jump while it re-renders. */
 private val renderedHeights = object : LinkedHashMap<String, Int>(32, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 64
 }
@@ -82,7 +80,6 @@ private class DiagramBridge(
     }
 }
 
-/** Only the bundled mermaid page loads; every other request gets an empty answer. */
 private class AssetsOnly : WebViewClient() {
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
         if (request.url.toString().startsWith(ASSET_BASE)) null else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -117,7 +114,6 @@ fun MermaidBlock(source: String, closed: Boolean) {
     val colors = FactoryTheme.colors
     val theme = mermaidTheme(colors)
     val width = LocalWindowInfo.current.containerSize.width
-    // The diagram's height depends on the width it was laid out at, so rotation renders it again.
     val cacheKey = "${colors.isDark}\n$width\n$source"
     var height by remember(cacheKey) { mutableStateOf(renderedHeights[cacheKey]) }
     var failed by remember(cacheKey) { mutableStateOf(false) }

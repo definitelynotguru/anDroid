@@ -126,7 +126,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
 
 /** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
@@ -281,7 +280,6 @@ private fun ChatScreenBody(
     val openTab = panel.shown
     val placement = window.panel
     val beside = tabletop == null && openTab != null && placement == PanelPlacement.Beside
-    // Only the Compact full-screen page hides the chat completely; Overlay leaves it peeking out.
     val occluded = tabletop == null && openTab != null && placement == PanelPlacement.Page
     val occludedState = remember { mutableStateOf(occluded) }
     SideEffect { occludedState.value = occluded }
@@ -302,7 +300,6 @@ private fun ChatScreenBody(
     val contextUsage by controller.context.collectAsStateWithLifecycle()
     val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
     val attached by controller.draft.collectAsStateWithLifecycle()
-    // A settings pick is dropped while the session is not Ready, so the sheets that offer one close.
     LaunchedEffect(status) {
         if (status != ChatStatus.Ready && (activeSheet is ChatSheet.Picker || activeSheet == ChatSheet.Settings || activeSheet is ChatSheet.ExitQuestion)) {
             activeSheet = null
@@ -354,7 +351,6 @@ private fun ChatScreenBody(
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
     val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
     var saveFailed by rememberSaveable { mutableStateOf(false) }
-    // The app keeps a first message that did not go in, handling each refusal once and keeping it separate if the composer is non-empty.
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
@@ -391,9 +387,7 @@ private fun ChatScreenBody(
             firstTurnInComposer = null
         }
     }
-    // Above the panel's open branch, so a pane finds its scroll again when the panel closes and opens.
     val panes = rememberSaveableStateHolder()
-    // Held here, so the Review chip can put Changes back on its uncommitted scope and leave the rest of the pane alone.
     val changesScope = rememberSaveable { mutableStateOf<DiffScope?>(null) }
     val reportPanel = LocalPanelOpen.current
     val panelOpen = openTab != null
@@ -420,7 +414,6 @@ private fun ChatScreenBody(
             SessionExit.Leave -> leaveHost?.proceed()
             is SessionExit.Fork -> controller.fork(exit.title)
             SessionExit.Archive -> controller.archive()
-            // The leave prompt may have held it while the lists showed this session cannot rewind.
             is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
@@ -448,7 +441,6 @@ private fun ChatScreenBody(
     }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     val forking by controller.forking.collectAsStateWithLifecycle()
-    // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
     LaunchedEffect(compaction) {
         (compaction as? Compaction.Done)?.let {
@@ -461,8 +453,6 @@ private fun ChatScreenBody(
     val uriHandler = LocalUriHandler.current
     val changesVisible = panel.shown == PanelTab.Changes
     val filesVisible = panel.shown == PanelTab.Files
-    // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
-    // Embedded mission chat delegates Changes and Files visibility to MissionScreen.
     if (!embedded) {
         // Keying Changes separately from posture avoids re-fetching a full diff on fold/unfold.
         LifecycleStartEffect(changesVisible) {
@@ -491,7 +481,6 @@ private fun ChatScreenBody(
         }
     }
 
-    // Hoisted above Flat <-> Tabletop layout branches so transcript scroll survives posture and tab switches.
     val transcriptListState = rememberLazyListState()
     var transcriptFollow by rememberSaveable { mutableStateOf(true) }
     val currentChanges by rememberUpdatedState(changes)
@@ -499,7 +488,6 @@ private fun ChatScreenBody(
     val currentStatus by rememberUpdatedState(status)
     val currentOnGitAction by rememberUpdatedState(onGitAction)
     val currentFiles by rememberUpdatedState(files)
-    // Shared live pane host so Changes and Terminal move seamlessly across Flat <-> Tabletop without tearing down views.
     val renderPane = remember(controller) {
         movableContentOf { tab: PanelTab ->
             panes.SaveableStateProvider(tab.name) {
@@ -545,7 +533,6 @@ private fun ChatScreenBody(
     val renderTranscript: @Composable () -> Unit = {
         val transcript = state.transcript
         // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
-        // A popup grows the composer up into this box, so the line would peek out above it.
         val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
         if (unreachableFailure != null) {
             UnreachableComputerCard(
@@ -713,7 +700,6 @@ private fun ChatScreenBody(
     }
 
     val tabletopClock = LocalTabletopClock.current
-    // Hoisted above Flat <-> Tabletop branches and keyed on working so folding mid-turn and approval pauses preserve elapsed duration.
     val workingStartedAtMs = rememberSaveable(controller.machineId, controller.sessionId, state.working) {
         if (state.working) tabletopClock() else 0L
     }.takeIf { it > 0L }
@@ -727,7 +713,6 @@ private fun ChatScreenBody(
     val currentOnUserTextEdit by rememberUpdatedState(onUserTextEdit)
     val currentContext by rememberUpdatedState(context)
 
-    // Shared movable composer host so AskUserPrompt and PermissionPrompt state survive Flat <-> Tabletop transitions.
     val renderComposer = remember(controller) {
         movableContentOf { showStop: Boolean, showWorkingStatus: Boolean ->
             val currentReady = status == ChatStatus.Ready
@@ -956,7 +941,6 @@ private fun ChatScreenBody(
                     changesScope.value = null
                     panel.open(PanelTab.Changes)
                 }
-                // An open strip and a spec's panel together can push the approval buttons off a short screen.
                 if (!pendingPermission && !pendingQuestion) activePlan?.let { PlanStrip(it) }
                 renderBannersAboveComposer(true)
                 renderComposer(true, true)
@@ -1209,7 +1193,6 @@ private fun ChatScreenBody(
             }
         }
         val closeRewind = {
-            // Desktop's modal cannot be closed while the rewind runs.
             if (rewind != Rewind.Running) {
                 if (activeSheet is ChatSheet.Rewind) activeSheet = null
                 controller.dismissRewindFailure()
@@ -1269,7 +1252,6 @@ internal const val TRANSCRIPT_TAG = "transcript"
 
 private const val SLOW_LOAD_MILLIS = 8_000L
 
-/** True when nothing on screen shows the turn is alive, so a working row is needed. */
 private fun TranscriptItem?.isQuiet(): Boolean = when (this) {
     is TranscriptItem.AssistantText -> !streaming
     is TranscriptItem.Thinking -> !streaming
@@ -1291,21 +1273,14 @@ private fun workingLabel(state: String): String? = when (state) {
 
 private fun <T> currentSnapshot(flow: StateFlow<T>): T = flow.value
 
-/** Placeholders the daemon and the session list use before a session has a real title. */
 internal val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
-/**
- * The session's own title once it is real, else the session list's, else the first line of the
- * first user message with text, so a new session's header does not wait for a reload. A session with no
- * message text yet shows its folder's name. Null shows the pending title.
- */
 internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>, cwd: String? = null): String? {
     val firstMessage = items.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.text?.lineSequence()?.firstOrNull { it.isNotBlank() } }
     val folder = cwd?.takeIf { firstMessage == null }?.let(::lastSegment)
     return sequenceOf(sessionTitle, listTitle, firstMessage)
         .mapNotNull { it?.trim() }
         .firstOrNull { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES }
-        // A folder's name is real even when it reads like a placeholder.
         ?: folder?.trim()?.takeIf { it.isNotEmpty() }
 }
 
@@ -1427,7 +1402,6 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit, onReconnect: 
     when (status) {
         ChatStatus.Ready -> {}
         ChatStatus.Connecting, ChatStatus.Loading -> {
-            // Unkeyed so a reconnect mid-load keeps the timer; it resets when the banner leaves this branch.
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 delay(SLOW_LOAD_MILLIS)
@@ -1519,10 +1493,6 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit, onReconnect: 
     }
 }
 
-/**
- * Centered desktop-aligned unreachable computer state.
- * Shared across chat and workstreams when a computer cannot be reached.
- */
 @Composable
 internal fun UnreachableComputerCard(
     machineName: String?,
@@ -1686,7 +1656,6 @@ internal fun Transcript(
     follow: Boolean? = null,
     onFollowChange: ((Boolean) -> Unit)? = null,
 ) {
-    // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var localFollow by rememberSaveable { mutableStateOf(true) }
     val following = follow ?: localFollow
     val setFollow: (Boolean) -> Unit = { next ->
@@ -1702,14 +1671,12 @@ internal fun Transcript(
     LaunchedEffect(items.size, newest?.key, showWorking) {
         if (following && list.firstVisibleItemIndex != 0) list.scrollToItem(0)
     }
-    // A message the user just sent brings them back down, even from scrollback.
     LaunchedEffect(newest?.key) {
         if (newest is TranscriptItem.UserMessage && newest.pending) {
             setFollow(true)
             list.scrollToItem(0)
         }
     }
-    // Reversed so a long list opens at the newest row; Top keeps a short one at the top of the pane.
     LazyColumn(
         state = list,
         modifier = Modifier.widthIn(max = ColumnWidth).fillMaxSize().testTag(TRANSCRIPT_TAG),
@@ -1746,7 +1713,6 @@ private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
     restore = { if (it.size == 2) RetryAttempt(it[0], it[1]) else null },
 )
 
-/** Queued photos scroll inside this, so the transcript keeps its room. */
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
 @Composable

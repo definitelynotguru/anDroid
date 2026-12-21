@@ -145,7 +145,6 @@ fun unsent(state: SessionState, id: String, message: String): SessionState = sta
  */
 internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem>, kept: List<TranscriptItem.Error>, wholeHistory: Boolean): List<TranscriptItem> {
     val freshIndex = fresh.withIndex().associate { (index, item) -> item.key to index }
-    // Slot n is just before fresh[n], and slot fresh.size is last.
     val slots = kept.mapNotNull { error ->
         val at = shown.indexOfFirst { it.key == error.key }.takeIf { it >= 0 } ?: return@mapNotNull fresh.size to error
         val before = shown.subList(0, at).filterNot { it is TranscriptItem.Error }

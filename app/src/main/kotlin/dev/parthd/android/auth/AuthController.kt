@@ -203,7 +203,6 @@ class AuthController(
             expireSession(ticket)
             null
         } catch (e: IOException) {
-            // Offline or a 5xx: keep the old token, the next call retries.
             debug.record(Category.Auth, "token refresh unreachable, keeping old token", error = e)
             current
         }
@@ -256,7 +255,6 @@ class AuthController(
         if (ticket.isCurrent) commit()
     }
 
-    /** Registers every secret a credential holds, so the journal can never store it. */
     private fun registerSecrets(credential: Credential) {
         when (credential) {
             is Credential.ApiKey -> debug.addSecret(credential.key)

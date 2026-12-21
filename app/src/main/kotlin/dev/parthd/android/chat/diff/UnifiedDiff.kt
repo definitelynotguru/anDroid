@@ -97,7 +97,6 @@ fun parseUnifiedDiff(text: String): List<FileDiff> {
 fun lineDiff(old: String, new: String, startLine: Int = 1, context: Int = 3): List<DiffLine> {
     val a = if (old.isEmpty()) emptyList() else old.split('\n')
     val b = if (new.isEmpty()) emptyList() else new.split('\n')
-    // Trim the common head and tail first so the quadratic table stays small for typical edits.
     var head = 0
     while (head < a.size && head < b.size && a[head] == b[head]) head++
     var tail = 0
@@ -134,7 +133,6 @@ fun lineDiff(old: String, new: String, startLine: Int = 1, context: Int = 3): Li
     return trimContext(ops, context)
 }
 
-/** Keeps [context] lines around each change and drops the rest. */
 internal fun trimContext(lines: List<DiffLine>, context: Int): List<DiffLine> {
     val changed = lines.indices.filter { lines[it].kind == LineKind.Added || lines[it].kind == LineKind.Removed }
     if (changed.isEmpty()) return emptyList()

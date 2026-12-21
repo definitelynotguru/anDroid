@@ -35,17 +35,11 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
 
-/** The strip shows while a plan has open steps, and while a turn runs so its last tick shows. */
 internal fun showsPlan(plan: List<PlanStep>?, working: Boolean): Boolean =
     !plan.isNullOrEmpty() && (working || plan.any { !it.done })
 
-/** The step the collapsed strip names: the one in progress, else the first open one, else the last. */
 internal fun currentStep(plan: List<PlanStep>): PlanStep = plan.firstOrNull { it.active } ?: plan.firstOrNull { !it.done } ?: plan.last()
 
-/**
- * The session's TodoWrite plan above the composer, as desktop shows it inside its composer.
- * Collapsed, one row names the current step with "{done}/{total}"; a tap lists every step.
- */
 @Composable
 internal fun PlanStrip(plan: List<PlanStep>) {
     val colors = FactoryTheme.colors

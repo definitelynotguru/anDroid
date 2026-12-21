@@ -93,10 +93,8 @@ class MainActivity : ComponentActivity() {
         (application as AnDroidApp).exportLogs()
     }
 
-    // Refused, the app still works; only the background notifications stay silent.
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
-    /** A session a notification asked to open, until the screen opens it. */
     private val requestedSession = MutableStateFlow<OpenSession?>(null)
     private var spillTracker: ActivitySpillTracker? = null
 
@@ -106,7 +104,6 @@ class MainActivity : ComponentActivity() {
         val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
         spillTracker = ActivitySpillTracker.forActivity(this, spillDir)
         reconcileTasks(spillDir)
-        // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
             requestedSession.value = sessionFromIntent(intent)
         }
@@ -181,7 +178,6 @@ class MainActivity : ComponentActivity() {
                         router.requestShowSession(target)
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
-                    // Keeps the New session screen's draft and the list screens' scroll while a screen covers them.
                     val saved = rememberSaveableStateHolder()
                     val turns by session.chats.turns.collectAsStateWithLifecycle()
                     val startedSession by session.chats.created.collectAsStateWithLifecycle()
@@ -189,19 +185,16 @@ class MainActivity : ComponentActivity() {
                     val legacyOverrides by session.chats.legacy.byMachine.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by session.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by session.sessions.refreshing.collectAsStateWithLifecycle()
-                    // Bumped on each opening of Mission Control, so it starts at the newest mission.
                     var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
                     val pending by session.approvals.pending.collectAsStateWithLifecycle()
                     val ready by session.machines.readyConnections.collectAsStateWithLifecycle()
                     val search by session.search.state.collectAsStateWithLifecycle()
-                    // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by session.missions.state.collectAsStateWithLifecycle()
                     val missionsRefreshing by session.missions.refreshing.collectAsStateWithLifecycle()
                     val missionWaits by session.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by session.newMission.state.collectAsStateWithLifecycle()
                     val folderChecks by session.folders.known.collectAsStateWithLifecycle()
-                    // A sheet a sidebar tap replaces is dismissed as Back would dismiss it.
                     val showSheet = { sheet: HomeSheet ->
                         if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) session.newMission.acknowledge()
                     }
@@ -210,7 +203,6 @@ class MainActivity : ComponentActivity() {
                     }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
-                    // A folder not checked yet stays suggested; only one its machine reports missing goes.
                     val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[FolderKey(ui.machine.id, it)] != false } }
                     val checkFolders = { ui: MachineUi -> session.folders.check(ui.machine.id, suggested(ui)) }
                     LaunchedEffect(creatingMission) {
@@ -293,7 +285,6 @@ class MainActivity : ComponentActivity() {
                                     legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                     onKeepLegacy = session.chats::keepLegacy,
                                     notices = startNotices(creatingMission, sheets.open),
-                                    // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
                                     turns = turns,
                                     onDiscardTurn = session.chats::discardTurn,
@@ -433,10 +424,8 @@ class MainActivity : ComponentActivity() {
                                         onAnswerQuestion = { request, answer -> session.approvals.answer(request.key, answer) },
                                     )
                                 }
-                                // Saved by id, so an agent's session opened over the workstream comes back to its tab and draft.
                                 is Screen.Workstream -> saved.SaveableStateProvider("workstream ${screen.id}") {
                                     val workstreams = session.workstreams.collectShown()
-                                    // Opened before the machine list answered, the route learns the orchestrator's machine later, so its chat opens and ends with it.
                                     val found = (workstreams as? CloudState.Loaded)?.value?.firstOrNull { it.id == screen.id }?.let { machineOf(it.orchestrator, machines)?.machine?.id }
                                     if (screen.machineId == null && found != null) LaunchedEffect(found) { router.learned(screen.copy(machineId = found)) }
                                     WorkstreamScreen(
@@ -540,7 +529,6 @@ class MainActivity : ComponentActivity() {
                                 onSave = { prefs -> openMachine?.let { session.machines.savePrefs(it, prefs) } },
                                 onDismiss = { openMachine?.let { sheets.close(HomeSheet.Machine(it)) } },
                             )
-                            // Drawn here rather than in its screen, so a tap in the docked sidebar beside it keeps the form.
                             NewMissionSheet(
                                 visible = sheets.open == HomeSheet.NewMission,
                                 machines = online,
@@ -656,7 +644,6 @@ internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
     }
 }
 
-/** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
 internal data class MissionOrigin(val machineId: MachineId, val sessionId: String, val cwd: String?) {
     companion object {
         val Saver = Saver<MissionOrigin?, ArrayList<String?>>(
@@ -676,7 +663,6 @@ internal fun sessionFromIntent(intent: Intent?): OpenSession? {
     return OpenSession(machineId, sessionId, "")
 }
 
-/** The session on screen. */
 internal data class OpenSession(val machineId: MachineId, val sessionId: String, val title: String)
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
@@ -691,7 +677,6 @@ sealed interface StartNotice {
     data object MissionNotReady : StartNotice
 }
 
-/** Dismissing a sheet clears its failure, so a failure left with the sheet closed came after the sheet closed. */
 internal fun startNotices(mission: NewMissionState, open: HomeSheet?): List<StartNotice> = listOfNotNull(
     when (mission) {
         is NewMissionState.Failed -> StartNotice.MissionFailed(mission.message)
@@ -702,14 +687,12 @@ internal fun startNotices(mission: NewMissionState, open: HomeSheet?): List<Star
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 
-/** Where a created mission leads. One whose sheet was dismissed while it started is only listed. */
 internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen: OpenSession?): MissionLanding = when {
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
 }
 
-/** Opens [machineId]'s machine sheet when listed so its address and connection mode can be edited, else falls back to Settings. */
 internal fun openConnectionSettings(
     machineId: MachineId,
     machines: List<MachineUi>,
@@ -723,7 +706,6 @@ internal fun openConnectionSettings(
     }
 }
 
-/** The signed-in account's name: the email in a WorkOS token, else a stand-in. An API key names no one. */
 @Composable
 private fun accountName(credential: Credential): String = when (credential) {
     is Credential.ApiKey -> stringResource(R.string.account_api_key)

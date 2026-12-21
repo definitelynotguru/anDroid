@@ -35,7 +35,6 @@ sealed interface ContextUsage {
     data object Failed : ContextUsage
 }
 
-/** Desktop's token count: 1 decimal at K, M, and B, without a trailing .0. */
 internal fun compactTokens(tokens: Long): String {
     // A count that rounds up to 1000 of a unit moves to the next one, so 999,950 reads 1M and not 1000K.
     val (scale, suffix) = when {
@@ -47,7 +46,6 @@ internal fun compactTokens(tokens: Long): String {
     return oneDecimal(tokens / scale).removeSuffix(".0") + suffix
 }
 
-/** Desktop's share of [budget], to 1 decimal, and "<0.1%" for a sliver. */
 internal fun tokenPercent(tokens: Long, budget: Long): String {
     if (budget <= 0) return "0.0%"
     val percent = tokens * 100.0 / budget

@@ -20,7 +20,6 @@ const val MIDNIGHT = "midnight"
 private const val LOW_CONTRAST = 50
 private const val HIGH_CONTRAST = 75
 
-/** Presets for one mode only fall back to Midnight in the other, as desktop's do. */
 internal val MidnightLight = Palette(Color(0xFFFF5A00), Color(0xFFFFFFFF), Color(0xFF1D1A18), Color(0xFFE4E2E1), LOW_CONTRAST)
 internal val MidnightDark = Palette(Color(0xFFFF5A00), Color(0xFF060505), Color(0xFFFDFCFB), Color(0xFF282523), LOW_CONTRAST)
 

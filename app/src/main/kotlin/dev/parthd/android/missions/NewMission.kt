@@ -66,7 +66,6 @@ fun readinessReason(warning: MissionReadiness.ReadinessWarning): String = when (
     else -> "You are about to run a Mission on a repository that may not be agent-ready enough for this."
 } + READINESS_RISK
 
-/** A report can be run, or run again, only where desktop can score the repository. */
 private fun canReport(warning: MissionReadiness.ReadinessWarning) = warning.state == "no_report" || warning.state == "low_score"
 
 /**
@@ -170,7 +169,6 @@ class MissionCreator(
         running.cancelStale()
     }
 
-    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
     private fun launchWork(ticket: Fenced.Ticket<MissionCore>, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val stretch = connections.value[draft.machineId]

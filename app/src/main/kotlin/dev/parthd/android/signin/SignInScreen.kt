@@ -65,7 +65,6 @@ fun SignInScreen(
 ) {
     val colors = FactoryTheme.colors
     var enteringKey by rememberSaveable { mutableStateOf(false) }
-    // Hoisted so a rejected key is still there to fix after the error comes back.
     val key = rememberTextFieldState()
     val step = step(state, enteringKey)
     Box(
@@ -197,7 +196,6 @@ private fun Working() {
 private fun DeviceCodeStep(code: AuthState.DeviceCode, onOpenBrowser: (String) -> Boolean, onCancel: () -> Unit) {
     val colors = FactoryTheme.colors
     var browserMissing by remember { mutableStateOf(false) }
-    // Opening the browser at once matches `droid /login`; the button below reopens it.
     LaunchedEffect(code.userCode) { browserMissing = !onOpenBrowser(code.verificationUri) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(code.expiresAtMillis) {

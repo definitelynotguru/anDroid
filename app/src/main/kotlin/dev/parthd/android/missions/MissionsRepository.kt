@@ -74,7 +74,6 @@ class MissionsRepository(
     private val refreshRequests = MutableStateFlow(0)
     private val shown = MutableStateFlow(0)
 
-    /** Machines that have not finished a poll since the last [refresh]. */
     private val owing = MutableStateFlow<Set<MachineId>>(emptySet())
 
     /** True from [refresh] until every machine Ready at the time has finished a poll. */
@@ -108,9 +107,7 @@ class MissionsRepository(
                     .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
                 when {
                     ready.isEmpty() -> MissionsState.NoMachine
-                    // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
                     rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
-                    // A machine is known before it answers only when its poll failed, so "No missions yet" would not be true.
                     rows.isEmpty() && answered.size < ready.size -> MissionsState.Failed
                     else -> MissionsState.Loaded(rows)
                 }
@@ -120,7 +117,6 @@ class MissionsRepository(
             combine(connections, lists) { ready, known ->
                 ready.keys.flatMap { id ->
                     known[id]?.opened.orEmpty().mapNotNull { session ->
-                        // The list has no request times, so an approval wins over a question since it blocks a tool run.
                         val wait = when {
                             session.pendingPermissionRequestCount > 0 -> WorkerWait.Approval
                             session.pendingAskUserRequestCount > 0 -> WorkerWait.Question

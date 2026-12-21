@@ -39,14 +39,12 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 
-/** A custom model's name starts with its provider, as in "DroidProxy: GPT 6.1 Sol", which the chip has no room for. */
 internal fun chipModelLabel(modelId: String, models: List<ModelInfo>): String {
     val label = modelLabel(modelId, models)
     if (models.none { it.id == modelId && it.isCustom }) return label
     return label.substringAfter(": ").ifBlank { label }
 }
 
-/** Autonomy and mode in one chip, so the model chip keeps the rest of a phone's row. It opens [SessionSettingsList]. */
 @Composable
 internal fun SessionSettingsChip(settings: SessionSettings, enabled: Boolean = true, onClick: () -> Unit) {
     val level = settings.autonomyLevel
@@ -75,7 +73,6 @@ internal fun SessionSettingsChip(settings: SessionSettings, enabled: Boolean = t
     }
 }
 
-/** The settings chip's sheet. A row hands the sheet over to that setting's own list. */
 @Composable
 internal fun ColumnScope.SessionSettingsList(
     settings: SessionSettings,
@@ -110,7 +107,6 @@ internal fun ColumnScope.SessionSettingsList(
     Spacer(Modifier.height(8.dp))
 }
 
-/** The composer's "+" sheet (artboard H): Connectors, Skills, Spec Mode toggle, Add photos, Add files, Take a photo. */
 @Composable
 internal fun ColumnScope.ComposerMenuSheet(
     settings: SessionSettings?,

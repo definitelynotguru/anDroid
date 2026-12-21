@@ -63,7 +63,6 @@ class SessionsRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     private val onArchiveChanged: (key: SessionKey, archivedAt: String?) -> Unit = { _, _ -> },
 ) {
-    /** [kept] is a list from a connection that is gone, shown [SessionStatus.Offline] until a live connection lists its first page and its opened sessions. */
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>, val kept: Boolean = false)
 
     private sealed interface Edit {
@@ -76,18 +75,15 @@ class SessionsRepository(
         data class Fork(override val sessionId: String, val title: String, val cwd: String?, val updatedAt: Long) : Edit
     }
 
-    /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
     private class Watch(val stretch: ReadyStretch, val edits: MutableList<Edit>, val job: Job)
 
     private val lists = MutableStateFlow<Map<MachineId, Lists>>(emptyMap())
     private val watches = mutableMapOf<MachineId, Watch>()
 
-    /** Each machine's stored sessions once fully listed, with archives and renames applied. Confined to [scope]. */
     private val stored = mutableMapOf<MachineId, List<AvailableSession>>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
 
-    /** Machines that have not finished a pass since the last [refresh]. */
     private var owing: Set<MachineId> = emptySet()
     private val owingLock = Any()
 
@@ -143,17 +139,14 @@ class SessionsRepository(
                 for (id in watches.keys - ready.keys) {
                     watches.remove(id)?.job?.cancel()
                     val last = stored.remove(id)
-                    // A machine the account no longer lists, as after a sign-out, keeps nothing.
                     lists.update { all ->
                         if (id !in names.value) all - id else all[id]?.let { all + (id to Lists(last ?: it.available, it.opened, kept = true)) } ?: all
                     }
                 }
-                // No machine is left (sign-out, or every link down), so no list backs the stamp.
                 if (ready.isEmpty()) _updatedAt.value = null
                 for ((id, stretch) in ready) {
                     if (watches[id]?.stretch === stretch) continue
                     watches.remove(id)?.job?.cancel()
-                    // The last list stays shown, offline, until the new stretch's first page replaces it.
                     stored.remove(id)
                     lists.update { all -> all[id]?.let { all + (id to Lists(it.available, it.opened, kept = true)) } ?: all }
                     val edits = mutableListOf<Edit>()
@@ -251,7 +244,6 @@ class SessionsRepository(
     private fun OpenedSession.archivedAt(at: String) =
         AvailableSession(sessionId = sessionId, updatedAt = updatedAt, title = title, cwd = cwd, archivedAt = at, callingSessionId = callingSessionId)
 
-    /** Called after each pass; [seenRequest] is the latest request the pass served. */
     private fun passed(id: MachineId, seenRequest: Int) = synchronized(owingLock) {
         if (refreshRequests.value == seenRequest) updateOwing { it - id }
     }
@@ -275,7 +267,6 @@ class SessionsRepository(
         var tick = 0
         var seenRequest = refreshRequests.value
         var forced = false
-        // A kept list stays until this connection lists both a first page and its opened sessions, or an opened-only row would vanish.
         fun show(available: List<AvailableSession>, paged: Boolean) = lists.update { all ->
             val kept = all[id]?.kept == true && !(paged && openedListed)
             all + (id to Lists(available, if (kept && !openedListed) all.getValue(id).opened else opened, kept))
@@ -292,7 +283,6 @@ class SessionsRepository(
                     recordFailure(id, "opened", outcome)
             }
             val known = stored[id]
-            // A session known only from the opened list would blink out until the next refresh.
             val vanished = known != null && before.any { gone ->
                 opened.none { it.sessionId == gone.sessionId } && known.none { it.sessionId == gone.sessionId }
             }
@@ -322,7 +312,6 @@ class SessionsRepository(
             }
             opened = opened.with(edits)
             show(stored[id] ?: lists.value[id]?.available.orEmpty().with(edits, opened), paged = stored[id] != null)
-            // A failed first listing starts over, and its first page replaces the shown list.
             if (stored[id] != null) edits.clear()
             passed(id, seenRequest)
             tick++
@@ -332,7 +321,6 @@ class SessionsRepository(
         }
     }
 
-    /** Every page up to [MAX_SESSIONS]. [onPage] gets the list so far, so the first page shows without waiting for the rest. */
     private suspend fun listAvailable(stretch: ReadyStretch, onPage: (List<AvailableSession>) -> Unit): RpcOutcome<List<AvailableSession>> {
         val all = mutableListOf<AvailableSession>()
         var cursor: WireCursor? = null

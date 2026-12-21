@@ -242,10 +242,6 @@ private fun ModePicker(mode: ConnectionMode, onChange: (ConnectionMode) -> Unit)
     }
 }
 
-/**
- * Machine card row matching artboard I: icon (monitor/cloud), machine name + subtitle, and an
- * orange active dot on the selected machine.
- */
 @Composable
 internal fun MachineCardRow(
     ui: MachineUi,
@@ -293,7 +289,6 @@ internal fun MachineCardRow(
     }
 }
 
-/** Selectable project/folder row matching artboard I: rounded highlight + orange active dot. */
 @Composable
 internal fun ProjectPickRow(
     label: String,
@@ -325,10 +320,6 @@ internal fun ProjectPickRow(
     }
 }
 
-/**
- * Combined machine and project picker sheet body matching artboard I: machine cards, search box,
- * selectable project list, and "+ Add new project" custom path entry.
- */
 @Composable
 internal fun ColumnScope.MachineProjectPicker(
     machines: List<MachineUi>,

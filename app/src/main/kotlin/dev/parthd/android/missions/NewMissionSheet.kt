@@ -63,9 +63,6 @@ fun NewMissionSheet(
     val folder = rememberTextFieldState(initialFolder.orEmpty())
     val seedFolder = rememberMachineFolder(folder, machine?.machine?.id, suggestions)
     LaunchedEffect(visible, machine?.machine?.id) { if (visible) machine?.let(onCheckFolders) }
-    // The sheet stays composed while hidden. Back or the scrim keep a started draft for the next
-    // opening; Cancel, a started mission, or closing with nothing written clear it, and the next
-    // opening takes its origin's machine and folder.
     var seeded by rememberSaveable { mutableStateOf(false) }
     fun clear() {
         picked = null
@@ -161,10 +158,6 @@ fun NewMissionSheet(
 private val scratchRoots = listOf("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 private val homeRoots = setOf("home", "Users")
 
-/**
- * Folder suggestions without scratch space, droid's own state, or hidden folders in a home
- * directory, which recent sessions often ran in but are never where a mission belongs.
- */
 internal fun missionFolders(paths: List<String>): List<String> = paths
     .map { if (it.length > 1) it.trimEnd('/') else it }
     .distinct()

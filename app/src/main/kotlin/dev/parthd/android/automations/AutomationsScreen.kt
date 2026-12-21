@@ -101,10 +101,6 @@ private val SearchBoxShape = RoundedCornerShape(6.dp)
 private val CodeBoxShape = RoundedCornerShape(6.dp)
 private const val AGE_TICK_MILLIS = 30_000L
 
-/**
- * Desktop's Automations screen (artboard K), read-only over [AutomationsRepository].
- * A null [state] represents a signed-out session.
- */
 @Composable
 internal fun AutomationsScreen(
     state: CloudState<AutomationLists>?,

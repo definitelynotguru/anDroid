@@ -54,7 +54,6 @@ fun toolDiff(name: String, input: JsonObject): List<FileDiff> {
         }
         "MultiEdit" -> {
             val edits = (input["edits"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            // Each edit's position in the file is unknown, so its numbers would restart at 1; drop them.
             val lines = edits.flatMapIndexed { index, edit ->
                 val hunk = lineDiff(edit.text("old_str").orEmpty(), edit.text("new_str").orEmpty())
                     .map { it.copy(oldLine = null, newLine = null) }

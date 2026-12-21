@@ -408,13 +408,10 @@ private fun MissionContentBody(
     val cwdPath = mission?.workingDirectory?.value?.let(::shortPath) ?: listed?.workingDirectory?.let(::shortPath) ?: listed?.repository
     val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
     val elapsedText = activeTime(elapsed)
-    // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
     var resumedAt by rememberSaveable { mutableStateOf<String?>(null) }
     var resumeError by rememberSaveable { mutableStateOf<String?>(null) }
     var failedAt by rememberSaveable { mutableStateOf<String?>(null) }
     val key = resumeKey(mission?.takeIf { it.state != MissionState.Unknown } ?: listed?.let { MissionSnapshot(it.state) })
-    // A mark that moves on ends the hold and the failure shown for it, so a later pause that lands
-    // on a mark seen before starts clean.
     LaunchedEffect(key) {
         if (resumedAt != key) resumedAt = null
         if (failedAt != key) resumeError = null
@@ -427,7 +424,6 @@ private fun MissionContentBody(
     val shownMissionSettings = liveSettings ?: sessionSettings?.missionSettings
     val parentFocus = LocalSurfaceFocus.current
     val sheetOpen = controls != null && sheet != null
-    // Keeps the Chat tab's saveable state (including the composer draft) while switching tabs.
     val tabState = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || sheetOpen, autoFocusApprovals = false)) {
@@ -1097,7 +1093,6 @@ private fun WorkersPane(
     }
 }
 
-/** The daemon's reason, else plain copy for its failure code. */
 @Composable
 private fun failureText(status: WorkerStatus.Failed): String? = status.reason ?: when (status.failureReason) {
     "unrecoverable_usage_402" -> stringResource(R.string.mission_worker_out_of_usage)

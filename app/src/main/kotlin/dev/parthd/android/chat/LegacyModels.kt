@@ -3,10 +3,8 @@ package dev.parthd.android.chat
 
 import dev.parthd.protocol.ModelInfo
 
-/** One generation of a model family: its model and the variants, such as Fast Mode, that share its place. */
 internal data class ModelGeneration(val id: String, val variants: List<String> = emptyList())
 
-/** Desktop's model families, each newest generation first. */
 internal val MODEL_FAMILIES: List<List<ModelGeneration>> = listOf(
     listOf(ModelGeneration("auto", listOf("auto-fast"))),
     listOf(
@@ -94,10 +92,8 @@ internal val MODEL_FAMILIES: List<List<ModelGeneration>> = listOf(
     listOf(ModelGeneration("aster-07-15")),
 )
 
-/** Desktop's limit: a newer generation replaces a model only when it costs at most this many times the base rate. */
 internal const val REPLACEMENT_MAX_MULTIPLIER = 5.0
 
-/** Every model and variant in a family, mapped to the ids of its family's newer generations, newest first. */
 private val NEWER_GENERATIONS: Map<String, List<String>> = buildMap {
     for (family in MODEL_FAMILIES) {
         family.forEachIndexed { index, generation ->
@@ -108,11 +104,6 @@ private val NEWER_GENERATIONS: Map<String, List<String>> = buildMap {
     }
 }
 
-/**
- * The model that replaces [modelId], or null when it is not legacy: the newest generation of its
- * family in [available] whose multiplier is at most [REPLACEMENT_MAX_MULTIPLIER]. A model in no
- * family, or the newest generation of one, is never legacy.
- */
 internal fun replacementFor(modelId: String, available: Map<String, ModelInfo>): ModelInfo? =
     NEWER_GENERATIONS[modelId]?.firstNotNullOfOrNull { id ->
         available[id]?.takeIf { model -> model.tokenMultiplier.let { it != null && it <= REPLACEMENT_MAX_MULTIPLIER } }

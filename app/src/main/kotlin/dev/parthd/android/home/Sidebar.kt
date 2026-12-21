@@ -79,13 +79,11 @@ import dev.parthd.android.workstreams.working
 import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.delay
 
-/** Who is signed in, as the account footer and sheet name them. */
 @Immutable
 internal data class Account(val name: String) {
     val initial: String get() = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 }
 
-/** The account footer's second line. */
 internal sealed interface Connection {
     data class One(val machine: String) : Connection
     data class Many(val count: Int) : Connection
@@ -94,7 +92,6 @@ internal sealed interface Connection {
     data object NoComputers : Connection
 }
 
-/** One connected machine by name, several by count, else the nearest any machine is to connecting. */
 internal fun connectionOf(machines: List<MachineUi>, loaded: Boolean): Connection {
     val online = machines.filter { it.status == MachineStatus.Online }
     return when {
@@ -122,10 +119,6 @@ internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
 
 internal fun sessionRowKey(machineId: MachineId, sessionId: String) = "session ${machineId.value} $sessionId"
 
-/**
- * Desktop's sidebar: the mark and the toggle, the nav rows, the workstreams, the sessions grouped by project, and the account
- * footer. [selected] marks the open session. A null [workstreams] leaves the section out; [selectedWorkstream] marks the open one.
- */
 @Composable
 internal fun Sidebar(
     sessions: SessionsState,
@@ -252,7 +245,6 @@ internal fun Sidebar(
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             if (maxHeight < SHORT_BODY_HEIGHT) {
-                // Too short to split: the nav rows and both lists scroll as one, under the footer, with no list scrolling inside it.
                 PullToRefresh(refreshing, onRefresh, Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                         navRows()
@@ -267,7 +259,6 @@ internal fun Sidebar(
                 Column(Modifier.fillMaxSize()) {
                     navRows()
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                        // The workstream rows and the Projects list split what their headers leave.
                         val rowsHeight = ((maxHeight - SECTION_HEADERS_HEIGHT) / 2).coerceIn(0.dp, WORKSTREAMS_MAX_HEIGHT)
                         Column(Modifier.fillMaxSize()) {
                             if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream, rowsHeight)
@@ -288,11 +279,6 @@ internal fun Sidebar(
 
 private fun keyed(key: String, row: @Composable () -> Unit) = key to row
 
-/**
- * The Workstreams (Beta) header and its rows, above Projects. The rows scroll on their own past [rowsHeight], so a long list
- * leaves Projects room and the Projects list keeps its own scroll. A null [rowsHeight] shows every row, for a sidebar that
- * scrolls as one.
- */
 @Composable
 private fun WorkstreamsSection(
     workstreams: CloudState<List<Workstream>>,
@@ -330,7 +316,6 @@ private fun WorkstreamsSection(
     }
 }
 
-/** 40dp: the symbol, the title, a spinner while the orchestrator works, the agent count, then the age. */
 @Composable
 private fun WorkstreamRow(workstream: Workstream, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -452,7 +437,6 @@ private fun ProjectRow(group: ProjectGroup, open: Boolean, onToggle: () -> Unit)
     }
 }
 
-/** 40dp: the title, then a spinner, an orange dot, or "Offline" for the status, then the age. */
 @Composable
 internal fun SidebarSessionRow(session: SessionSummary, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -561,15 +545,11 @@ private fun AccountFooter(account: Account, connection: Connection, onAccount: (
     }
 }
 
-/** Desktop's sidebar shows five sessions per project before "Show more". */
 private const val SESSIONS_PER_PROJECT = 5
 private const val AGE_TICK_MILLIS = 30_000L
 
-/** Five rows. */
 private val WORKSTREAMS_MAX_HEIGHT = 200.dp
 
-/** The Workstreams header's 40dp and the Projects header's 52dp. */
 private val SECTION_HEADERS_HEIGHT = 92.dp
 
-/** Below this, the space between the mark and the footer is too short to split between the nav rows and two lists. */
 private val SHORT_BODY_HEIGHT = 480.dp

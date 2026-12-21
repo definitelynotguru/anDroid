@@ -29,10 +29,8 @@ const val MAX_FRAME_BYTES = 15L * 1024 * 1024
 /** A message's attachments stay under this, so a pick never fills the frame on its own and leaves room for the text. */
 const val MAX_MESSAGE_ATTACHMENT_BYTES = 12L * 1024 * 1024
 
-/** Room for the request envelope and the session id around the payloads. */
 private const val FRAME_ENVELOPE_BYTES = 64L * 1024
 
-/** What [attachment] adds to the `add_user_message` frame. */
 internal fun wireBytes(attachment: Attachment): Long = when (attachment) {
     is Attachment.Image -> base64Length(attachment.jpeg.size)
     is Attachment.Document -> jsonStringLength(attachment.name) + when (attachment.kind) {
@@ -44,7 +42,6 @@ internal fun wireBytes(attachment: Attachment): Long = when (attachment) {
 
 private fun base64Length(bytes: Int) = 4L * ((bytes + 2) / 3)
 
-/** Whether [text] and [attachments] fit one `add_user_message` frame. */
 internal fun fitsFrame(text: CharSequence, attachments: List<Attachment>): Boolean = fitsFrame(text, attachments.sumOf(::wireBytes))
 
 /** [attachmentBytes] is the attachments' [wireBytes], which the composer keeps rather than counting again per keystroke. The send trims [text], so this does too. */
@@ -66,7 +63,6 @@ private fun jsonStringLength(text: CharSequence): Long {
     return total
 }
 
-/** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and lists the rest. */
 internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
     var bytes = 0L
     val skipped = mutableListOf<SkippedFile>()
@@ -136,7 +132,6 @@ enum class PickedKind { Image, Pdf, Text }
 
 class Admission(val accepted: List<Pair<PickedFile, PickedKind>>, val skipped: Skipped)
 
-/** Every photo is encoded again as JPEG, so any format the phone decodes is taken. */
 private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif")
 
 private fun kindOf(file: PickedFile): PickedKind? {
@@ -183,7 +178,6 @@ fun encodeImage(bytes: ByteArray): EncodedImage? {
     return encoded
 }
 
-/** Decodes [bytes] at the smallest power-of-two step that still keeps the long edge at least [edge]. */
 internal fun decodeAtMost(bytes: ByteArray, edge: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -243,7 +237,6 @@ fun skippedText(resources: Resources, skipped: Skipped): String {
     }
 }
 
-/** Keeps the start and the extension of a long name. */
 private fun shortName(name: String): String = if (name.length <= 24) name else name.substring(0, name.codePointSafeEnd(14)) + "…" + name.substring(name.codePointSafeStart(name.length - 9))
 
 internal fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)

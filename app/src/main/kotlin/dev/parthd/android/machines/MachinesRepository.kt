@@ -189,7 +189,6 @@ class MachinesRepository(
         if (foreground || held) ownScope.launch { sync() }
     }
 
-    /** Open while the app is in front, or while [setHeld] keeps them open in the background. */
     private val live get() = !closed && (foreground || held)
 
     fun prefsFor(machineId: MachineId): MachinePrefs = prefs.value[machineId] ?: MachinePrefs()
@@ -291,7 +290,6 @@ class MachinesRepository(
                 if (id in waking.value || machine.mode != ConnectionMode.AUTO) continue
                 if (link.endpoint == Endpoint.Direct(direct.url) && link.connection.state.value is ConnectionState.Ready) continue
                 debug.record(Category.Machines, "network changed, choosing again", machine = machine.name)
-                // A Wake or a reopen queued ahead of this one owns the machine by the time it runs.
                 session.launch { if (id !in waking.value && links.value[id] === link) open(machine) }
             }
         }
@@ -447,7 +445,6 @@ class MachinesRepository(
         toOpen.forEach { open(it) }
     }
 
-    /** Coming back to the front, a connection waiting out its backoff tries again at once. */
     private fun retryBackedOff() {
         for (link in links.value.values) {
             if (link.connection.state.value is ConnectionState.Backoff) link.connectIfLive()
@@ -487,7 +484,6 @@ class MachinesRepository(
         if (drop) job.cancel()
     }
 
-    /** Connects [machine], settling Auto on one endpoint, and returns the connection it kept. */
     private suspend fun establish(machine: Machine, afterRefresh: Boolean = false): DaemonConnection? {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return null
         val id = machine.id
@@ -675,7 +671,6 @@ class MachinesRepository(
         if (unanswered != null && links.value[machine.id]?.connection?.state?.value !is ConnectionState.Ready) failWake(machine, unanswered)
     }
 
-    /** Shows why [machine] did not wake until it is Connected, through this wake or any later one. */
     private suspend fun failWake(machine: Machine, e: Exception) {
         val notice = "Could not wake ${machine.name}. ${describe(e)}"
         val id = machine.id
@@ -714,7 +709,6 @@ class MachinesRepository(
         else -> e.message ?: e.javaClass.simpleName
     }
 
-    /** A relay URL carries no token (it travels in `relay.authenticate`); a direct URL never has one. */
     private fun describeEndpoint(endpoint: Endpoint): String = when (endpoint) {
         is Endpoint.Relay -> {
             // HttpUrl only knows http(s), and a ws(s) URL is otherwise the same shape.

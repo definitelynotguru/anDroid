@@ -37,7 +37,6 @@ class MediaStoreDownloadSink(
     private val write: (Uri, File) -> Unit,
     private val update: (Uri, ContentValues) -> Unit,
     private val discard: (Uri) -> Unit,
-    /** Pre-API-29 Downloads home; MediaStore.Downloads does not exist there. Unused on 29+. */
     private val legacyDir: File? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DownloadSink {
@@ -65,7 +64,6 @@ class MediaStoreDownloadSink(
                 update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) })
             }
         } catch (e: Exception) {
-            // A half-written row would sit in Downloads forever.
             discard(uri)
             throw e
         }

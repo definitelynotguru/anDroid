@@ -97,7 +97,6 @@ class Notifier(
     ) {
         private var running = false
 
-        /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
         private var stopping = 0
 
         fun start() {
@@ -151,7 +150,6 @@ class Notifier(
 
     private var closed = false
 
-    /** Each posted request, with what it showed and whether it went out with sound. */
     private val posted = mutableMapOf<RequestKey, Posted>()
 
     private data class Posted(val alert: InputAlert, val loud: Boolean)
@@ -159,7 +157,6 @@ class Notifier(
     private val loading = mutableSetOf<SessionKey>()
     private val turns = TurnWatch()
 
-    /** Turns sent from this phone within [localTurnMillis], which the polled session list may not show yet. */
     private val sent = MutableStateFlow(0)
 
     init {
@@ -176,7 +173,6 @@ class Notifier(
                 when {
                     need.needed -> if (need.foreground) startService()
                     else -> {
-                        // A new turn or request within the grace period cancels this stop.
                         waitForStopGrace()
                         stopService()
                     }
@@ -240,13 +236,11 @@ class Notifier(
         val keys = current.map { it.key }.toSet()
         for (key in posted.keys - keys) manager.cancel(requestTag(key), INPUT_ID)
         posted.keys.retainAll(keys)
-        // In front a request still shows in the shade, which can cover the app, but without sound or a heads-up.
         val loud = !now.foreground
         for (alert in current) {
             val shown = Posted(alert, loud)
             val before = posted[alert.key]
             if (before == shown) continue
-            // A request can arrive before the list names its session, so a later title updates it, without sound unless it just went loud.
             if (post(alert.tag, INPUT_ID, inputNotification(alert, loud, onlyAlertOnce = before?.loud == loud))) posted[alert.key] = shown
         }
         if (now.foreground) {

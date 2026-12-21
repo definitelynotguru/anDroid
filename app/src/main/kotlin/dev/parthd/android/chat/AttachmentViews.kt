@@ -63,7 +63,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 
-/** The composer's attachments above the input, then what the last pick skipped and why Send is dimmed. */
 @Composable
 internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noPdfsModel: String? = null, onRemove: (String) -> Unit) {
     val colors = FactoryTheme.colors
@@ -105,7 +104,6 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noP
 
 private val StripItemHeight = 56.dp
 
-/** A user message's `image` and `document` blocks, above its text. */
 @Composable
 internal fun MessageAttachments(images: List<MessageImage>, files: List<MessageFile>) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -202,10 +200,6 @@ private fun FileChip(name: String, modifier: Modifier = Modifier, onRemove: (() 
     }
 }
 
-/**
- * "+" composer button (talkback: "Attach file"). When [onOpenMenu] is provided, tapping opens the
- * composer menu sheet (artboard H); otherwise it opens the standalone Photos / Files popup.
- */
 @Composable
 internal fun AttachButton(
     onOpenMenu: (() -> Unit)? = null,
@@ -296,7 +290,6 @@ internal fun Context.picked(uri: Uri, fallbackType: String? = null): PickedFile 
     }
 }
 
-/** A provider that gives no stream fails the read, so the file counts as unsupported rather than empty. */
 internal fun readPicked(stream: InputStream?): ByteArray =
     stream?.use { readAtMost(it, MAX_ATTACHMENT_BYTES + 1) } ?: throw IOException("the provider gave no stream")
 

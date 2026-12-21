@@ -120,7 +120,6 @@ class Probes(
         return withTcp.copy(tlsOk = true, tlsMs = msSince(tlsStart), tlsProtocol = tls.protocol, tlsCipher = tls.cipherSuite)
     }
 
-    /** A blocking step that must not outlive [stepTimeoutMs]. */
     private suspend fun <T> step(stepScope: CoroutineScope, name: String, block: () -> T): T {
         val deferred = stepScope.async { block() }
         val result = withTimeoutOrNull(stepTimeoutMs) { deferred.await() }

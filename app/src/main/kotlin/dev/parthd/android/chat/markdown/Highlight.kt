@@ -13,7 +13,6 @@ import dev.snipme.highlights.model.ColorHighlight
 import dev.snipme.highlights.model.SyntaxLanguage
 import dev.snipme.highlights.model.SyntaxTheme
 
-/** Desktop's fence aliases, folded onto the languages the highlighter knows. */
 private val languages: Map<String, SyntaxLanguage> = buildMap {
     fun put(language: SyntaxLanguage, vararg names: String) = names.forEach { put(it, language) }
     put(SyntaxLanguage.JAVASCRIPT, "js", "jsx", "mjs", "cjs", "javascript", "node")
@@ -35,16 +34,13 @@ private val languages: Map<String, SyntaxLanguage> = buildMap {
     put(SyntaxLanguage.COFFEESCRIPT, "coffee", "coffeescript")
 }
 
-/** A fence with no language stays plain, as on desktop; an unknown one gets the generic rules. */
 internal fun syntaxLanguage(name: String): SyntaxLanguage? =
     if (name.isBlank()) null else languages[name.lowercase()] ?: SyntaxLanguage.DEFAULT
 
-/** Highlighting a huge block costs more than it helps on a phone. */
 internal const val MAX_HIGHLIGHT_LINES = 2_000
 
 private fun Color.rgb(): Int = toArgb() and 0xFFFFFF
 
-/** Desktop's Core UI v2 highlight.js palette: keywords in accent, strings and functions in success, numbers in warning. */
 private fun theme(colors: FactoryColors) = SyntaxTheme(
     key = if (colors.isDark) "factory-dark" else "factory-light",
     code = colors.textPrimary.rgb(),

@@ -59,10 +59,6 @@ data class SearchMatch(
 /** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
 data class Snippet(val text: String, val marks: List<IntRange>)
 
-/**
- * Reads a daemon snippet, whose matched words sit in `<mark>` tags inside raw markdown, as plain words on one line.
- * The text before the first match is cut to a short lead, so the match shows within the two lines a row gives it.
- */
 internal fun snippetOf(raw: String): Snippet {
     val joined = raw.lines().filterNot { TABLE_RULE.matches(it) }.joinToString(" ") { it.replace(LINE_MARKER, "") }
     val text = StringBuilder()
@@ -72,7 +68,6 @@ internal fun snippetOf(raw: String): Snippet {
         when {
             token.value == "<mark>" -> markStart = text.length
             token.value == "</mark>" -> {
-                // A match can end in a space, which the text loses when it is trimmed.
                 val end = text.trimEnd().length
                 if (end > markStart) marks += markStart until end
             }
@@ -331,7 +326,6 @@ class SessionSearch(
         }
     }
 
-    /** Hands the listed machines in scope that have no Ready connection to [cloud]. True when the hosted search should start now. */
     private fun coverByCloud(searchTicket: Fenced.Ticket<SearchCore>, text: String, machineIds: Set<MachineId>?, ready: Map<MachineId, ReadyStretch>, listed: List<Machine>): Boolean {
         if (hosted == null || text.length < MIN_HOSTED_QUERY) return false
         var startCloud = false
@@ -363,7 +357,6 @@ class SessionSearch(
         }
     }
 
-    /** Shows [core.cloud]'s state as [machineId]'s. */
     private fun applyCloud(core: SearchCore, machineId: MachineId, listed: List<Machine>): SearchCore = when (val answer = core.cloud) {
         Cloud.Off -> core
         Cloud.Asking -> core.updateResults {
@@ -413,7 +406,6 @@ class SessionSearch(
         return copy(state = transform(current))
     }
 
-    /** The listed machine a session ran on: by its computer id, else by its host id. */
     private fun placed(host: SessionHost, listed: List<Machine>): MachineId? {
         return listed.firstOrNull { it.id.value == host.computerId }?.id ?: host.hostId?.let { id -> listed.firstOrNull { it.hostId == id }?.id }
     }

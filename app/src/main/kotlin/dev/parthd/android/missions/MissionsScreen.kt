@@ -97,7 +97,6 @@ fun MissionsScreen(
                 )
             }
         }
-        // Kept through rotation and a mission's detail, but a new entry or filter starts at the newest mission.
         val list = key(entry, filter) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
         val newest = (state as? MissionsState.Loaded)?.missions?.firstOrNull { filter.matches(it.state) }?.let(::rowKey)
         // Keyed rows anchor on the old first row, so a newer mission would land offscreen above a list sitting at its top.

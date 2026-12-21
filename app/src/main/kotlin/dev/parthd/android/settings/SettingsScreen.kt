@@ -130,7 +130,6 @@ internal fun SettingsScreen(
         }
         NavRow(R.drawable.ic_bell, stringResource(R.string.settings_notifications), onNotifications, help = stringResource(R.string.settings_notifications_help), external = true)
         NavRow(R.drawable.ic_palette, stringResource(R.string.settings_appearance), onAppearance, value = settings.appearance.preset(dark).label)
-        // Starts where the icon rows' labels do.
         Box(Modifier.padding(start = 44.dp, end = 16.dp)) {
             // The stored flag keeps desktop's negative name, while the switch reads on for the statuses showing.
             SwitchRow(
@@ -170,7 +169,6 @@ internal fun GeneralScreen(
     // Holds the id of the source whose values it opened on, so no other computer or connection, restored or not, gets its pick.
     @Suppress("UnkeyedEntityState")
     var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
-    // A sheet hidden by a dropped connection stays closed when the connection comes back.
     LaunchedEffect(live) { if (!live) open = null }
     Box(Modifier.fillMaxSize()) {
         // Page scroll covers the whole screen (account plus machine picker), so switching machines keeps scroll in place.
@@ -225,7 +223,6 @@ internal fun GeneralScreen(
             }
         }
         val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
-        // The model list scrolls under its own pinned search, so its sheet must not scroll too.
         BottomSheet(
             field != null && loaded != null,
             onDismiss = { open = null },
@@ -302,7 +299,6 @@ private fun Page(title: String, onBack: () -> Unit, scroll: ScrollState, content
     Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).safeDrawingPadding()) {
         MissionTopBar(title, onBack)
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 16.dp)) {
-            // A wide window keeps the rows at a reading width, as desktop's settings pane does.
             Column(Modifier.widthIn(max = 720.dp), content = content)
         }
     }

@@ -316,14 +316,23 @@ object MissionProgressEntrySerializer : KSerializer<MissionProgressEntry> {
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
     override fun serialize(encoder: Encoder, value: MissionProgressEntry) {
         val json = (encoder as JsonEncoder).json
-        if (value is MissionProgressEntry.Unknown) return encoder.encodeJsonElement(value.raw)
-        val type = typeOf(value)
-        val serializer = serializerFor(type) as KSerializer<MissionProgressEntry>
-        val body = json.encodeToJsonElement(serializer, value).jsonObject
-        encoder.encodeJsonElement(JsonObject(mapOf("type" to JsonPrimitive(type)) + body))
+        val (type, element) = when (value) {
+            is MissionProgressEntry.Unknown -> return encoder.encodeJsonElement(value.raw)
+            is MissionProgressEntry.MissionAccepted -> "mission_accepted" to json.encodeToJsonElement(MissionProgressEntry.MissionAccepted.serializer(), value)
+            is MissionProgressEntry.MissionPaused -> "mission_paused" to json.encodeToJsonElement(MissionProgressEntry.MissionPaused.serializer(), value)
+            is MissionProgressEntry.MissionResumed -> "mission_resumed" to json.encodeToJsonElement(MissionProgressEntry.MissionResumed.serializer(), value)
+            is MissionProgressEntry.MissionRunStarted -> "mission_run_started" to json.encodeToJsonElement(MissionProgressEntry.MissionRunStarted.serializer(), value)
+            is MissionProgressEntry.WorkerStarted -> "worker_started" to json.encodeToJsonElement(MissionProgressEntry.WorkerStarted.serializer(), value)
+            is MissionProgressEntry.WorkerSelectedFeature -> "worker_selected_feature" to json.encodeToJsonElement(MissionProgressEntry.WorkerSelectedFeature.serializer(), value)
+            is MissionProgressEntry.WorkerCompleted -> "worker_completed" to json.encodeToJsonElement(MissionProgressEntry.WorkerCompleted.serializer(), value)
+            is MissionProgressEntry.WorkerFailed -> "worker_failed" to json.encodeToJsonElement(MissionProgressEntry.WorkerFailed.serializer(), value)
+            is MissionProgressEntry.WorkerPaused -> "worker_paused" to json.encodeToJsonElement(MissionProgressEntry.WorkerPaused.serializer(), value)
+            is MissionProgressEntry.HandoffItemsDismissed -> "handoff_items_dismissed" to json.encodeToJsonElement(MissionProgressEntry.HandoffItemsDismissed.serializer(), value)
+            is MissionProgressEntry.MilestoneValidationTriggered -> "milestone_validation_triggered" to json.encodeToJsonElement(MissionProgressEntry.MilestoneValidationTriggered.serializer(), value)
+        }
+        encoder.encodeJsonElement(JsonObject(mapOf("type" to JsonPrimitive(type)) + element.jsonObject))
     }
 
     private fun serializerFor(type: String): KSerializer<out MissionProgressEntry>? = when (type) {
@@ -339,21 +348,6 @@ object MissionProgressEntrySerializer : KSerializer<MissionProgressEntry> {
         "handoff_items_dismissed" -> MissionProgressEntry.HandoffItemsDismissed.serializer()
         "milestone_validation_triggered" -> MissionProgressEntry.MilestoneValidationTriggered.serializer()
         else -> null
-    }
-
-    private fun typeOf(value: MissionProgressEntry): String = when (value) {
-        is MissionProgressEntry.MissionAccepted -> "mission_accepted"
-        is MissionProgressEntry.MissionPaused -> "mission_paused"
-        is MissionProgressEntry.MissionResumed -> "mission_resumed"
-        is MissionProgressEntry.MissionRunStarted -> "mission_run_started"
-        is MissionProgressEntry.WorkerStarted -> "worker_started"
-        is MissionProgressEntry.WorkerSelectedFeature -> "worker_selected_feature"
-        is MissionProgressEntry.WorkerCompleted -> "worker_completed"
-        is MissionProgressEntry.WorkerFailed -> "worker_failed"
-        is MissionProgressEntry.WorkerPaused -> "worker_paused"
-        is MissionProgressEntry.HandoffItemsDismissed -> "handoff_items_dismissed"
-        is MissionProgressEntry.MilestoneValidationTriggered -> "milestone_validation_triggered"
-        is MissionProgressEntry.Unknown -> value.type
     }
 }
 

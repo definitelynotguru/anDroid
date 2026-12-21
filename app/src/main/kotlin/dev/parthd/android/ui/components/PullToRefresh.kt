@@ -28,7 +28,6 @@ internal const val PULL_INDICATOR_TAG = "pull indicator"
 private val PullThreshold = 64.dp
 private val RefreshingHeight = 32.dp
 
-/** Drag-resistance, so the indicator moves at half the finger's speed. */
 private const val PULL_RESISTANCE = 0.5f
 
 /**
