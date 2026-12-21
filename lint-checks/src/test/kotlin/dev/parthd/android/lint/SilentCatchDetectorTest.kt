@@ -1278,6 +1278,169 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun flagsSubjectedBooleanWhenAndPreservesSubjectlessTrueWhen() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class SubjectedWhenCases {
+                    fun onFailure(e: Exception) {}
+
+                    suspend fun subjectedBooleanWhen(flag: Boolean): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        when (flag) {
+                            true -> throw e
+                            false -> null
+                        }
+                    }
+
+                    suspend fun subjectlessTrueWhen() {
+                        try {
+                            Unit
+                        } catch (e: Exception) {
+                            when {
+                                true -> throw e
+                            }
+                        }
+                    }
+
+                    suspend fun subjectedFalseWhenNotStrippedAsGuard(flag: Boolean): String? = try {
+                        "ok"
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        when (flag) {
+                            false -> onFailure(e)
+                        }
+                        null
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/SubjectedWhenCases.kt:10: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun evaluatesCancellationReachabilityInStdlibScopeLambdas() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                class ScopeLambdaReachability {
+                    suspend fun guardedNonLocalReturnInCastRun(candidate: Any?): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            val s = (run { if (e !is CancellationException) return "failed"; candidate } as? String)
+                            throw e
+                        }
+                    }
+
+                    suspend fun unguardedNonLocalReturnInCastRun(stop: Boolean, candidate: Any?): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            val s = (run { if (stop) return "failed"; candidate } as? String)
+                            throw e
+                        }
+                    }
+
+                    suspend fun localLabeledReturnWithoutOuterThrow(cond: Boolean): Int = try {
+                        0
+                    } catch (e: Exception) {
+                        run {
+                            if (cond) return@run 1
+                            throw e
+                        }
+                    }
+
+                    suspend fun localLabeledReturnWithOuterThrow(cond: Boolean): Int {
+                        try {
+                            return 0
+                        } catch (e: Exception) {
+                            run {
+                                if (cond) return@run 1
+                                throw e
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun localReturnFollowedByNonLocalReturn(cond: Boolean, stop: Boolean): String {
+                        try {
+                            return "ok"
+                        } catch (e: Exception) {
+                            run {
+                                if (cond) return@run 1
+                                if (stop) return "failed"
+                                throw e
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun nestedRunOuterLabeledReturnWithOuterThrow(cond: Boolean): Int {
+                        try {
+                            return 0
+                        } catch (e: Exception) {
+                            val v: Int = run outer@{
+                                run inner@{
+                                    if (cond) return@outer 1
+                                    throw e
+                                }
+                                throw e
+                            }
+                            throw e
+                        }
+                    }
+
+                    suspend fun nestedRunOuterLabeledReturnWithoutOuterThrow(cond: Boolean): Int = try {
+                        0
+                    } catch (e: Exception) {
+                        run outer@{
+                            run inner@{
+                                if (cond) return@outer 1
+                                throw e
+                            }
+                            throw e
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/ScopeLambdaReachability.kt:18: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/ScopeLambdaReachability.kt:26: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            src/dev/parthd/android/chat/ScopeLambdaReachability.kt:48: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                    } catch (e: Exception) {
+                      ^
+            src/dev/parthd/android/chat/ScopeLambdaReachability.kt:75: Error: Catching Exception in a suspend context swallows CancellationException and breaks structured concurrency. Rethrow CancellationException before catching Exception, or use callOutcome / runRpcOutcome. [SwallowedCancellation]
+                } catch (e: Exception) {
+                  ^
+            4 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun ignoresSilentBroadCatchOutsideAppPackage() {
         check(
             kotlin(
