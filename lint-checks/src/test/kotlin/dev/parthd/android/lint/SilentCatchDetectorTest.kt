@@ -1147,6 +1147,43 @@ class SilentCatchDetectorTest {
     }
 
     @Test
+    fun handlesDeepQualifiedCallChainWithoutExponentialTraversal() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import kotlinx.coroutines.CancellationException
+
+                sealed interface LoadResult {
+                    data class Ok(val v: String) : LoadResult
+                    data class Failed(val msg: String) : LoadResult
+                }
+
+                class Builder {
+                    fun step(): Builder = this
+                }
+
+                class DeepChain {
+                    suspend fun runChain(builder: Builder): LoadResult = try {
+                        LoadResult.Ok("ok")
+                    } catch (e: Exception) {
+                        builder
+                            .step().step().step().step().step()
+                            .step().step().step().step().step()
+                            .step().step().step().step().step()
+                            .step().step().step().step().step()
+                            .step().step().step().step().step()
+                        if (e is CancellationException) throw e
+                        LoadResult.Failed(e.message ?: "err")
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
     fun ignoresSilentBroadCatchOutsideAppPackage() {
         check(
             kotlin(
