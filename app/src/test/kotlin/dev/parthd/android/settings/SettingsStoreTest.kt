@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.parthd.android.ui.theme.Appearance
+import dev.parthd.android.ui.theme.FACTORY
 import dev.parthd.android.ui.theme.MIDNIGHT
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -48,7 +49,7 @@ class SettingsStoreTest {
     @Test
     fun aFreshInstallIsMidnightWithPhrasesOn() {
         val (store, scope) = open(File(folder.root, "settings.preferences_pb"))
-        assertEquals(AppSettings(Appearance(MIDNIGHT, MIDNIGHT), disableDynamicLoadingStatuses = false), store.await { true })
+        assertEquals(AppSettings(Appearance(FACTORY, MIDNIGHT), disableDynamicLoadingStatuses = false), store.await { true })
         runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 
@@ -65,7 +66,7 @@ class SettingsStoreTest {
         runBlocking { firstScope.coroutineContext[Job]!!.cancelAndJoin() }
 
         val (second, secondScope) = open(file)
-        assertEquals(AppSettings(Appearance(light = MIDNIGHT, dark = "dracula"), disableDynamicLoadingStatuses = true), second.await { true })
+        assertEquals(AppSettings(Appearance(light = FACTORY, dark = "dracula"), disableDynamicLoadingStatuses = true), second.await { true })
         second.pickPreset("nord", dark = false)
         assertEquals(Appearance(light = "nord", dark = "nord"), second.await { it.appearance.light == "nord" }.appearance)
         runBlocking { secondScope.coroutineContext[Job]!!.cancelAndJoin() }
@@ -126,7 +127,19 @@ class SettingsStoreTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = SettingsStore(FakeStore(data) { saved }, scope)
         assertEquals(AppSettings(), store.await { true })
-        assertEquals(Appearance(light = MIDNIGHT, dark = "dracula"), store.await { it.appearance.dark == "dracula" }.appearance)
+        assertEquals(Appearance(light = FACTORY, dark = "dracula"), store.await { it.appearance.dark == "dracula" }.appearance)
+        runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    @Test
+    fun aLegacyMidnightLightPresetResolvesToFactoryOnLoad() {
+        val saved = preferencesOf(
+            stringPreferencesKey("appearance.light.preset") to MIDNIGHT,
+            stringPreferencesKey("appearance.dark.preset") to "dracula",
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = SettingsStore(FakeStore(flowOf(saved)) { saved }, scope)
+        assertEquals(Appearance(light = FACTORY, dark = "dracula"), store.await { true }.appearance)
         runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 }

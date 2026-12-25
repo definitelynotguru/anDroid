@@ -15,8 +15,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.parthd.android.ui.theme.Appearance
+import dev.parthd.android.ui.theme.FACTORY
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.ui.theme.MIDNIGHT
+import dev.parthd.android.ui.theme.presetById
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -75,7 +77,10 @@ class SettingsStore(private val store: DataStore<Preferences>, private val scope
     }
 
     private fun read(prefs: Preferences) = AppSettings(
-        appearance = Appearance(light = prefs[LIGHT] ?: MIDNIGHT, dark = prefs[DARK] ?: MIDNIGHT),
+        appearance = Appearance(
+            light = presetById(prefs[LIGHT] ?: FACTORY, dark = false).id,
+            dark = presetById(prefs[DARK] ?: MIDNIGHT, dark = true).id,
+        ),
         disableDynamicLoadingStatuses = prefs[DISABLE_DYNAMIC_STATUSES] ?: false,
     )
 

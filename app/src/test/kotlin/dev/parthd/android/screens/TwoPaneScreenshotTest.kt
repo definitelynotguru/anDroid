@@ -149,7 +149,7 @@ class TwoPaneScreenshotTest {
     )
 
     private fun missions(dark: Boolean) = shot("missions", dark, Screen.Missions) {
-        MissionsScreen(MissionsState.Loaded(missionRows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+        MissionsScreen(MissionsState.Loaded(missionRows), onMission = {}, onNewMission = {}, canStart = true)
     }
 
     private fun mission(dark: Boolean) = shot("mission", dark, Screen.Mission(OpenSession(MachineId("box"), "o1", "Checkout redesign"))) {

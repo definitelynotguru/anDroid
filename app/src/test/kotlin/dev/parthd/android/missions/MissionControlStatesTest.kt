@@ -71,7 +71,7 @@ class MissionControlStatesTest {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
                     val state by repo.state.collectAsState()
-                    MissionsScreen(state, onBack = {}, onMission = {}, onNewMission = {}, canStart = true, onRefresh = repo::refresh)
+                    MissionsScreen(state, onMission = {}, onNewMission = {}, canStart = true, onRefresh = repo::refresh)
                 }
             }
         }
@@ -94,7 +94,7 @@ class MissionControlStatesTest {
                 Box(Modifier.size(400.dp, 800.dp)) {
                     val state by repo.state.collectAsState()
                     val refreshing by repo.refreshing.collectAsState()
-                    MissionsScreen(state, onBack = {}, onMission = {}, onNewMission = {}, canStart = true, refreshing = refreshing, onRefresh = repo::refresh)
+                    MissionsScreen(state, onMission = {}, onNewMission = {}, canStart = true, refreshing = refreshing, onRefresh = repo::refresh)
                 }
             }
         }

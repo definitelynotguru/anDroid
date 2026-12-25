@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocusable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -336,7 +338,7 @@ class R4SessionUiTest {
 
     @Test
     fun machineProjectPickerFiltersAndAddsCustomProject() {
-        val local = MachineUi(Machine(MachineId("m-local"), "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val local = MachineUi(Machine(MachineId("m-local"), "Local", Kind.BYOM, "", "", listOf("/home/dev/Projects/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val cloud = MachineUi(Machine(MachineId("m-cloud"), "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val pickedMachines = mutableListOf<MachineId>()
         val pickedProjects = mutableListOf<String>()
@@ -347,7 +349,7 @@ class R4SessionUiTest {
                         machines = listOf(local, cloud),
                         selectedMachineId = local.machine.id,
                         projects = local.machine.repoDirs,
-                        selectedProject = "/workspace/anDroid",
+                        selectedProject = "/home/dev/Projects/anDroid",
                         onSelectMachine = { pickedMachines += it.machine.id },
                         onSelectProject = { pickedProjects += it },
                     )
@@ -355,6 +357,8 @@ class R4SessionUiTest {
             }
         }
         compose.waitForIdle()
+        compose.onNodeWithText("~/Projects").assertIsDisplayed()
+        compose.onNodeWithText("/workspace").assertIsDisplayed()
         compose.onNodeWithText("Cloud").performClick()
         assertEquals(listOf(MachineId("m-cloud")), pickedMachines)
 
@@ -366,6 +370,49 @@ class R4SessionUiTest {
         compose.onAllNodes(hasSetTextAction())[1].performScrollTo().performTextInput("/workspace/custom-app")
         compose.onNode(hasText("Save") and hasClickAction()).performScrollTo().performClick()
         assertEquals(listOf("/workspace/forge", "/workspace/custom-app"), pickedProjects)
+    }
+
+    @Test
+    fun machineProjectPickerDisambiguatesCollidingShortParentsAndMatchesShortFullPath() {
+        val local = MachineUi(
+            Machine(
+                MachineId("m-local"),
+                "Local",
+                Kind.BYOM,
+                "",
+                "",
+                listOf("/home/alice/Projects/app", "/home/bob/Projects/app", "/home/dev/Projects/anDroid"),
+                null,
+                ConnectionMode.RELAY,
+            ),
+            MachineStatus.Online,
+        )
+        val pickedProjects = mutableListOf<String>()
+        compose.setContent {
+            FactoryTheme {
+                BottomSheet(visible = true, onDismiss = {}) {
+                    MachineProjectPicker(
+                        machines = listOf(local),
+                        selectedMachineId = local.machine.id,
+                        projects = local.machine.repoDirs,
+                        selectedProject = "/home/dev/Projects/anDroid",
+                        onSelectMachine = {},
+                        onSelectProject = { pickedProjects += it },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("/home/alice/Projects").assertIsDisplayed()
+        compose.onNodeWithText("/home/bob/Projects").assertIsDisplayed()
+        compose.onNodeWithText("~/Projects").assertIsDisplayed()
+
+        compose.onNode(hasSetTextAction()).performTextInput("~/Projects/anDroid")
+        compose.waitForIdle()
+        compose.onAllNodesWithText("/home/alice/Projects").assertCountEquals(0)
+        compose.onAllNodesWithText("/home/bob/Projects").assertCountEquals(0)
+        compose.onNodeWithText("anDroid").performClick()
+        assertEquals(listOf("/home/dev/Projects/anDroid"), pickedProjects)
     }
 
     @Test

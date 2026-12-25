@@ -15,6 +15,7 @@ data class AppearancePreset(val id: String, val label: String, val light: Palett
     fun allows(dark: Boolean): Boolean = limit != if (dark) ModeLimit.LightOnly else ModeLimit.DarkOnly
 }
 
+const val FACTORY = "factory"
 const val MIDNIGHT = "midnight"
 
 private const val LOW_CONTRAST = 50
@@ -29,7 +30,7 @@ private fun palette(accent: Long, background: Long, foreground: Long, bubble: Lo
 /** Desktop 0.195.0's presets, in its order. */
 val AppearancePresets: List<AppearancePreset> = listOf(
     AppearancePreset(
-        "factory", "Factory",
+        FACTORY, "Factory",
         palette(0xFFFF5A00, 0xFFFFFFFF, 0xFF181818, 0xFFECECEC, LOW_CONTRAST),
         palette(0xFFFF5A00, 0xFF121212, 0xFFFFFFFF, 0xFF212121, LOW_CONTRAST),
     ),
@@ -63,22 +64,22 @@ val AppearancePresets: List<AppearancePreset> = listOf(
     AppearancePreset("synthwave-84", "Synthwave '84", MidnightLight, palette(0xFFFF7EDB, 0xFF262335, 0xFFFFFFFF, 0xFF34294F), ModeLimit.DarkOnly),
 )
 
+private val Factory = AppearancePresets.single { it.id == FACTORY }
 private val Midnight = AppearancePresets.single { it.id == MIDNIGHT }
 
-fun presetById(id: String): AppearancePreset = AppearancePresets.firstOrNull { it.id == id } ?: Midnight
+fun presetById(id: String, dark: Boolean = true): AppearancePreset =
+    AppearancePresets.firstOrNull { it.id == id && it.allows(dark) } ?: if (dark) Midnight else Factory
 
 @Immutable
-data class Appearance(val light: String = MIDNIGHT, val dark: String = MIDNIGHT) {
-    fun preset(dark: Boolean): AppearancePreset = presetById(if (dark) this.dark else light)
+data class Appearance(val light: String = FACTORY, val dark: String = MIDNIGHT) {
+    fun preset(dark: Boolean): AppearancePreset = presetById(if (dark) this.dark else light, dark)
 
     /** Desktop's rule: a pick sets the mode on screen, and the other mode only when that mode allows the preset. */
     fun pick(id: String, dark: Boolean): Appearance {
-        val other = presetById(id).allows(!dark)
-        return if (dark) Appearance(light = if (other) id else light, dark = id) else Appearance(light = id, dark = if (other) id else this.dark)
+        val picked = presetById(id, dark)
+        val other = picked.allows(!dark)
+        return if (dark) Appearance(light = if (other) picked.id else light, dark = picked.id) else Appearance(light = picked.id, dark = if (other) picked.id else this.dark)
     }
 
-    fun choices(dark: Boolean): List<AppearancePreset> {
-        val current = preset(dark).id
-        return AppearancePresets.filter { it.id == current || it.allows(dark) }
-    }
+    fun choices(dark: Boolean): List<AppearancePreset> = AppearancePresets.filter { it.allows(dark) }
 }

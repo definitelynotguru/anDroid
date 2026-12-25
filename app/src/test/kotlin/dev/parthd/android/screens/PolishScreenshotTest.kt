@@ -184,7 +184,7 @@ class PolishScreenshotTest {
     fun missionControlAtTheTop() {
         val rows = (1..12).map { MissionRow("o$it", MachineId("box"), "Workstation", "Mission %02d".format(it), MissionState.Running, "shop", 0, 0, 1_000L - it, 0, null) }
         compose.screenshot("qa-c-mission-control-top") {
-            Box(Modifier.size(400.dp, 800.dp)) { MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true) }
+            Box(Modifier.size(400.dp, 800.dp)) { MissionsScreen(MissionsState.Loaded(rows), onMission = {}, onNewMission = {}, canStart = true) }
         }
     }
 }

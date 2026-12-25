@@ -40,7 +40,7 @@ class MissionsScreenshotTest {
             MissionRow("o4", MachineId("box"), "Workstation", "Onboarding emails", MissionState.OrchestratorTurn, "growth", 0, 0, now - 600, now - 30, null),
         )
         Box(Modifier.height(700.dp)) {
-            MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+            MissionsScreen(MissionsState.Loaded(rows), onMission = {}, onNewMission = {}, canStart = true)
         }
     }
 

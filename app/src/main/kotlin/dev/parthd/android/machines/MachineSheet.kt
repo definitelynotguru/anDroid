@@ -51,6 +51,7 @@ import dev.parthd.android.home.KindBadge
 import dev.parthd.android.home.statusColor
 import dev.parthd.android.home.statusText
 import dev.parthd.android.missions.lastSegment
+import dev.parthd.android.missions.shortPath
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -289,12 +290,27 @@ internal fun MachineCardRow(
     }
 }
 
+private fun projectRawParent(path: String): String? {
+    val trimmed = path.trimEnd('/', '\\')
+    val slash = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
+    if (slash < 0) return null
+    return if (slash == 0) trimmed.substring(0, 1) else trimmed.substring(0, slash)
+}
+
+private data class ProjectRow(
+    val path: String,
+    val label: String,
+    val subtitle: String?,
+    val shortFullPath: String,
+)
+
 @Composable
 internal fun ProjectPickRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
 ) {
     val colors = FactoryTheme.colors
     Row(
@@ -309,13 +325,22 @@ internal fun ProjectPickRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(
-            label,
-            Modifier.weight(1f),
-            style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BasicText(
+                label,
+                style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                BasicText(
+                    subtitle,
+                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (selected) Box(Modifier.size(7.dp).background(colors.accentFill, CircleShape))
     }
 }
@@ -354,20 +379,44 @@ internal fun ColumnScope.MachineProjectPicker(
                     val current = selectedProject?.trim().orEmpty()
                     if (current.isNotEmpty() && current !in projects) listOf(current) + projects else projects
                 }
-                val segmentCounts = remember(allProjects) { allProjects.groupingBy { lastSegment(it).ifBlank { it } }.eachCount() }
+                val projectRows = remember(allProjects) {
+                    val entries = allProjects.map { path ->
+                        val label = lastSegment(path).ifBlank { path }
+                        val rawParent = projectRawParent(path)
+                        val shortParent = rawParent?.let(::shortPath)
+                        Triple(path, label, rawParent to shortParent)
+                    }
+                    val colliding = entries
+                        .groupBy { (_, label, parents) -> label to parents.second }
+                        .filterValues { group -> group.mapTo(mutableSetOf()) { it.first }.size > 1 }
+                        .keys
+                    entries.map { (path, label, parents) ->
+                        val (rawParent, shortParent) = parents
+                        ProjectRow(
+                            path = path,
+                            label = label,
+                            subtitle = if ((label to shortParent) in colliding) rawParent else shortParent,
+                            shortFullPath = shortPath(path),
+                        )
+                    }
+                }
                 val filter = query.text.toString().trim()
                 val shownProjects = if (filter.isEmpty()) {
-                    allProjects
+                    projectRows
                 } else {
-                    allProjects.filter { it.contains(filter, ignoreCase = true) || lastSegment(it).contains(filter, ignoreCase = true) }
+                    projectRows.filter { row ->
+                        row.path.contains(filter, ignoreCase = true) ||
+                            row.shortFullPath.contains(filter, ignoreCase = true) ||
+                            row.label.contains(filter, ignoreCase = true) ||
+                            row.subtitle?.contains(filter, ignoreCase = true) == true
+                    }
                 }
-                shownProjects.forEach { path ->
-                    val seg = lastSegment(path).ifBlank { path }
-                    val label = if ((segmentCounts[seg] ?: 0) > 1) path else seg
+                shownProjects.forEach { row ->
                     ProjectPickRow(
-                        label = label,
-                        selected = path == selectedProject,
-                        onClick = { onSelectProject(path) },
+                        label = row.label,
+                        selected = row.path == selectedProject,
+                        onClick = { onSelectProject(row.path) },
+                        subtitle = row.subtitle,
                     )
                 }
                 Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))

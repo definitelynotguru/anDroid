@@ -179,7 +179,7 @@ class R9ScreenshotTest {
             MissionRow("m3", MachineId("macbook"), "macbook", "Billing Export Pipeline", MissionState.Completed, "billing", 6, 6, now - 120_000, now - 86_400, 4_200_000L, workingDirectory = "/Users/dev/work/billing"),
             MissionRow("m4", MachineId("workstation"), "workstation", "Onboarding Emails", MissionState.Planning, "growth", 0, 0, now - 1_800, now - 600, null, workingDirectory = "/home/dev/Projects/growth"),
         )
-        MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+        MissionsScreen(MissionsState.Loaded(rows), onMission = {}, onNewMission = {}, canStart = true)
     }
 
     private fun missionDetail(dark: Boolean) = capture("M-mission-detail", dark) {

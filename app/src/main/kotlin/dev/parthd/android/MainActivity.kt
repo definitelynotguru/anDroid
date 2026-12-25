@@ -360,7 +360,6 @@ class MainActivity : ComponentActivity() {
                                     }
                                     MissionsScreen(
                                         state = missions,
-                                        onBack = { router.requestClose(screen) },
                                         onMission = { router.requestPush(Screen.Mission(OpenSession(it.machineId, it.sessionId, it.title))) },
                                         onNewMission = {
                                             if (creatingMission is NewMissionState.Failed) session.newMission.acknowledge()
@@ -479,6 +478,7 @@ class MainActivity : ComponentActivity() {
                                         onLoad = session.sessionDefaults::load,
                                         onWrite = session.sessionDefaults::write,
                                         onBack = { router.requestClose(screen) },
+                                        onLogOut = { router.requestLogOut(sidebar) },
                                     )
                                 }
                                 Screen.SettingsAppearance -> AppearanceScreen(

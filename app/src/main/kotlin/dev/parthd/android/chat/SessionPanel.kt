@@ -746,7 +746,9 @@ internal fun SessionPanel(
                 ) {
                     panel.tabs.forEach { tab -> PanelPill(tab, tab == shown) { panel.open(tab) } }
                 }
-                PanelButton(R.drawable.ic_plus, stringResource(R.string.panel_add), onClick = onAddPanel)
+                if (PanelTab.entries.any { it !in panel.tabs }) {
+                    PanelButton(R.drawable.ic_plus, stringResource(R.string.panel_add), onClick = onAddPanel)
+                }
                 if (placement != PanelPlacement.Page) PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_close), panel::close, mirrored = true)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))

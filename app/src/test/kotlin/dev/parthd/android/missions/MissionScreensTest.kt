@@ -1,5 +1,7 @@
 package dev.parthd.android.missions
 
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.MachineId
 
 import androidx.compose.foundation.layout.Box
@@ -310,7 +312,7 @@ class MissionScreensTest {
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
-                    MissionsScreen(state, onBack = {}, onMission = { opened += it.sessionId }, onNewMission = {}, canStart = true)
+                    MissionsScreen(state, onMission = { opened += it.sessionId }, onNewMission = {}, canStart = true)
                 }
             }
         }
@@ -400,7 +402,7 @@ class MissionScreensTest {
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
-                    MissionsScreen(MissionsState.Loaded(rows), onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+                    MissionsScreen(MissionsState.Loaded(rows), onMission = {}, onNewMission = {}, canStart = true)
                 }
             }
         }
@@ -611,5 +613,27 @@ class MissionScreensTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun missionsScreenUsesSidebarToggleWhenProvidedAndOmitsItWhenDocked() {
+        var toggled = 0
+        var toggle: (() -> Unit)? by mutableStateOf({ toggled++ })
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(LocalSidebarToggle provides toggle) {
+                    Box(Modifier.size(400.dp, 800.dp)) {
+                        MissionsScreen(MissionsState.Loaded(emptyList()), onMission = {}, onNewMission = {}, canStart = true)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Toggle sidebar").assertIsDisplayed().performClick()
+        assertEquals(1, toggled)
+        assertEquals(0, compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Back")).fetchSemanticsNodes().size)
+
+        toggle = null
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Toggle sidebar")).fetchSemanticsNodes().size)
     }
 }

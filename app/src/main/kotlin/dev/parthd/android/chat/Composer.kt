@@ -711,37 +711,43 @@ private fun ColumnScope.ModelPicker(
     @Composable
     fun row(model: ModelInfo) = ModelRow(model, model.id == selected, if (model.id == selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier) { pick(model) }
     val text = query.text.toString()
-    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
-        if (text.isNotBlank()) {
-            val matches = groups.all.filter { matchesModel(text, it) }
-            if (matches.isEmpty()) Empty(stringResource(R.string.model_no_match, text.trim()))
-            matches.forEach { row(it) }
-            Spacer(Modifier.height(8.dp))
-        } else {
-            if (groups.top.isNotEmpty()) {
-                SectionLabel(stringResource(R.string.model_section_recent), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
-                groups.top.forEach { row(it) }
-            }
-            if (groups.providers.isNotEmpty()) {
+    val listScroll = rememberScrollState()
+    Box(Modifier.weight(1f, fill = false)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(listScroll), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
+            if (text.isNotBlank()) {
+                val matches = groups.all.filter { matchesModel(text, it) }
+                if (matches.isEmpty()) Empty(stringResource(R.string.model_no_match, text.trim()))
+                matches.forEach { row(it) }
+                Spacer(Modifier.height(8.dp))
+            } else {
                 if (groups.top.isNotEmpty()) {
-                    SectionLabel(stringResource(R.string.model_section_all), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
+                    SectionLabel(stringResource(R.string.model_section_recent), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
+                    groups.top.forEach { row(it) }
                 }
-                groups.providers.forEach { (group, inGroup) ->
-                    GroupHeader(providerLabel(group))
-                    inGroup.forEach { row(it) }
+                if (groups.providers.isNotEmpty()) {
+                    if (groups.top.isNotEmpty()) {
+                        SectionLabel(stringResource(R.string.model_section_all), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
+                    }
+                    groups.providers.forEach { (group, inGroup) ->
+                        GroupHeader(providerLabel(group))
+                        inGroup.forEach { row(it) }
+                    }
                 }
+                if (groups.custom.isNotEmpty()) {
+                    GroupHeader(stringResource(R.string.model_custom))
+                    groups.custom.forEach { row(it) }
+                }
+                if (groups.legacy.isNotEmpty()) {
+                    GroupHeader(stringResource(R.string.model_legacy))
+                    LegacyToggle(legacyOpen, groups.legacy.size) { legacyToggled = !legacyOpen }
+                    if (legacyOpen) groups.legacy.forEach { row(it) }
+                }
+                Spacer(Modifier.height(8.dp))
             }
-            if (groups.custom.isNotEmpty()) {
-                GroupHeader(stringResource(R.string.model_custom))
-                groups.custom.forEach { row(it) }
-            }
-            if (groups.legacy.isNotEmpty()) {
-                GroupHeader(stringResource(R.string.model_legacy))
-                LegacyToggle(legacyOpen, groups.legacy.size) { legacyToggled = !legacyOpen }
-                if (legacyOpen) groups.legacy.forEach { row(it) }
-            }
-            Spacer(Modifier.height(8.dp))
+        }
+        if (listScroll.canScrollBackward) {
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(1.dp).background(FactoryTheme.colors.borderOuter))
         }
     }
     val currentModel = models.firstOrNull { it.id == selected }
