@@ -174,7 +174,7 @@ internal fun filterSessions(
     sortBy: SessionSortBy = SessionSortBy.Recent,
 ): List<SessionSummary> {
     val filtered = sessions.filter {
-        val atMillis = it.updatedAt * 1000
+        val atMillis = it.activityAt * 1000
         (machineId == null || it.machineId == machineId) &&
             (project == null || it.cwd?.let(::lastSegment) == project) &&
             (status == null || it.status == status) &&
@@ -182,8 +182,8 @@ internal fun filterSessions(
             matchesLookBack(nowMillis, atMillis, lookBack)
     }
     return when (sortBy) {
-        SessionSortBy.Recent -> filtered.sortedWith(compareByDescending<SessionSummary> { it.updatedAt }.thenBy { it.id })
-        SessionSortBy.Title -> filtered.sortedWith(compareBy<SessionSummary> { it.title.lowercase() }.thenByDescending { it.updatedAt }.thenBy { it.id })
+        SessionSortBy.Recent -> filtered.sortedWith(compareByDescending<SessionSummary> { it.activityAt }.thenBy { it.id })
+        SessionSortBy.Title -> filtered.sortedWith(compareBy<SessionSummary> { it.title.lowercase() }.thenByDescending { it.activityAt }.thenBy { it.id })
     }
 }
 
@@ -230,10 +230,10 @@ private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSum
     val matched = search.matches.mapTo(mutableSetOf()) { it.key }
     return known
         .filter { it.machineId in titlesOnly && it.key !in matched && it.title.contains(search.query, ignoreCase = true) }
-        .map { SearchMatch(it.machineId, it.id, it.title, it.updatedAt * 1000, null) }
+        .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
 }
 
-private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.updatedAt?.times(1000), match.updatedAt).maxOrNull()
+private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = session?.activityAt?.times(1000) ?: match.updatedAt
 
 internal const val SEARCH_FILTERS_BUTTON_TAG = "search-filters-button"
 
@@ -423,7 +423,7 @@ fun AllSessionsScreen(
                     actionsCount = matchedActions.size.takeIf { queryText.isNotEmpty() && matchedActions.isNotEmpty() },
                     onSelect = { scope = it },
                 )
-                val list = key(effectiveScope, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, groupBy, sortBy) {
+                val list = key(effectiveScope, queryText, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, groupBy, sortBy) {
                     rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
                 }
                 LazyColumn(
@@ -974,7 +974,7 @@ private fun SearchSessionRow(
     val colors = FactoryTheme.colors
     val haptics = LocalHapticFeedback.current
     val actionsLabel = stringResource(R.string.session_row_actions)
-    val age = relativeAge(nowSeconds, session.updatedAt)
+    val age = relativeAge(nowSeconds, session.activityAt)
     val ageText = if (age == "now") age else stringResource(R.string.search_relative_ago, age)
     val meta = listOfNotNull(session.cwd?.let(::lastSegment), machine, ageText).joinToString(" · ")
     Row(

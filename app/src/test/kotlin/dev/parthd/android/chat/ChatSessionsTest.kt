@@ -1,7 +1,13 @@
 package dev.parthd.android.chat
 
 import dev.parthd.android.MachineId
+import dev.parthd.android.NavRouter
+import dev.parthd.android.NavStack
+import dev.parthd.android.OpenSession
+import dev.parthd.android.Screen
 import dev.parthd.android.SessionKey
+import dev.parthd.android.sessions.SearchState
+import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.ReadyStretch
@@ -426,6 +432,140 @@ class ChatSessionsTest {
         assertNull(params["modelId"])
         assertNull(params["reasoningEffort"])
         assertNull(params["autonomyLevel"])
+    }
+
+    @Test
+    fun rowArchiveAndFailureEventsSurviveZeroCollectorGapAndPruneStackedSessions() = runBlocking {
+        val archivedKey = SessionKey(MachineId("box"), "s-buried")
+        val failedKey = SessionKey(MachineId("box"), "s-fail")
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, params ->
+            when {
+                method == "daemon.archive_session" && params["sessionId"]?.jsonPrimitive?.content == "s-buried" ->
+                    """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""
+                method == "daemon.archive_session" && params["sessionId"]?.jsonPrimitive?.content == "s-fail" ->
+                    """{"success":false,"archivedAt":""}"""
+                else -> null
+            }
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+
+        // No collector attached (simulating the gap while Activity #1 is destroyed and Activity #2 is recreating).
+        sessions.archiveSession(archivedKey)
+        sessions.archiveSession(failedKey)
+        sessions.awaitWorkIdle()
+
+        // Recreated Activity's fresh collector and restored NavRouter consume all buffered outcomes.
+        val firstEvent = withTimeout(5_000) { sessions.actionEvents.first() }
+        val secondEvent = withTimeout(5_000) { sessions.actionEvents.first() }
+        val events = setOf(firstEvent, secondEvent)
+        assertTrue(SessionActionEvent.Archived(archivedKey) in events)
+        assertTrue(SessionActionEvent.Failed(ChatController.FAILED_TO_ARCHIVE) in events)
+
+        val closed = mutableListOf<String>()
+        val recreatedRouter = NavRouter(
+            initial = NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), "s-buried", "Buried")), Screen.Settings)),
+            closeChat = { m, s -> closed += "${m.value}:$s" },
+        )
+        recreatedRouter.requestRemoveSession(archivedKey, refreshSessions = true)
+        assertEquals(NavStack(listOf(Screen.Settings)), recreatedRouter.stack)
+        assertEquals(listOf("box:s-buried"), closed)
+    }
+
+    @Test
+    fun concurrentRenamesPerSessionSerializeAndFenceSupersededAttempts() = runBlocking {
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, params ->
+            when (method) {
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                "daemon.list_available_sessions" -> """{"sessions":[{"sessionId":"$SESSION","updatedAt":1700000100,"title":"Start","cwd":"/repo"}],"hasMore":false}"""
+                "daemon.search_sessions" -> """{"query":"start","sessions":[{"sessionId":"$SESSION","title":"Start","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["<mark>start</mark>"]}]}]}"""
+                "daemon.rename_session" -> {
+                    val requested = params.getValue("title").jsonPrimitive.content
+                    if (requested == "First") {
+                        firstStarted.countDown()
+                        releaseFirst.await(5, TimeUnit.SECONDS)
+                    }
+                    """{"success":true}"""
+                }
+                else -> null
+            }
+        }
+        val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        try {
+            connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+            val repo = SessionsRepository(listScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1.hours, availableInterval = 1.hours)
+            val search = SessionSearch(scope, connections)
+            val synced = ChatSessions(
+                scope,
+                connections,
+                syntheticCredentials,
+                broker,
+                onRenamed = { key, title ->
+                    repo.markRenamed(key, title)
+                    search.renamed(key, title)
+                },
+            )
+            repo.state.await { (it as? SessionsState.Loaded)?.groups?.isNotEmpty() == true }
+            search.search("start", setOf(MachineId("box")))
+            search.state.await { (it as? SearchState.Results)?.matches?.isNotEmpty() == true }
+            val chat = synced.open("box", SESSION)
+            chat.status.await { it == ChatStatus.Ready }
+            val key = SessionKey(MachineId("box"), SESSION)
+
+            synced.renameSession(key, "First")
+            assertTrue("First rename must reach daemon", firstStarted.await(5, TimeUnit.SECONDS))
+
+            // Fire two newer renames while "First" is still blocked on the daemon.
+            synced.renameSession(key, "Second")
+            synced.renameSession(key, "Third")
+            delay(100)
+            assertEquals(listOf("First"), daemon.calls.filter { it.first == "daemon.rename_session" }.map { it.second.getValue("title").jsonPrimitive.content })
+
+            releaseFirst.countDown()
+            synced.awaitWorkIdle()
+
+            // "Second" was superseded before sending; "First" ran strictly before "Third".
+            assertEquals(
+                listOf("First", "Third"),
+                daemon.calls.filter { it.first == "daemon.rename_session" }.map { it.second.getValue("title").jsonPrimitive.content },
+            )
+            assertEquals("Third", chat.state.value.title)
+            val listed = repo.state.await { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.single()?.title == "Third" }
+            assertEquals("Third", (listed as SessionsState.Loaded).groups.flatMap { it.sessions }.single().title)
+            val matched = search.state.await { (it as? SearchState.Results)?.matches?.single()?.title == "Third" }
+            assertEquals("Third", (matched as SearchState.Results).matches.single().title)
+
+            // A failing in-flight rename superseded by a newer rename does not emit a stale failure event.
+            val failStarted = CountDownLatch(1)
+            val releaseFail = CountDownLatch(1)
+            daemon.answerFor = { method, params ->
+                if (method == "daemon.rename_session") {
+                    val requested = params.getValue("title").jsonPrimitive.content
+                    if (requested == "WillFail") {
+                        failStarted.countDown()
+                        releaseFail.await(5, TimeUnit.SECONDS)
+                        """{"success":false}"""
+                    } else {
+                        """{"success":true}"""
+                    }
+                } else {
+                    null
+                }
+            }
+            synced.renameSession(key, "WillFail")
+            assertTrue(failStarted.await(5, TimeUnit.SECONDS))
+            synced.renameSession(key, "Fourth")
+            releaseFail.countDown()
+            synced.awaitWorkIdle()
+            assertEquals("Fourth", chat.state.value.title)
+            val nextEvent = kotlinx.coroutines.withTimeoutOrNull(150) { synced.actionEvents.first() }
+            assertNull("superseded failed rename must not emit stale failure", nextEvent)
+        } finally {
+            listScope.cancel()
+        }
     }
 
     private companion object {

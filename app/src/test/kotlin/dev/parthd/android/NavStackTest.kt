@@ -372,6 +372,7 @@ class NavStackTest {
             PendingMove.Back,
             PendingMove.Push(s2),
             PendingMove.Close(s1, refreshSessions = true),
+            PendingMove.RemoveSession(SessionKey(MachineId("box"), "s1"), refreshSessions = true),
             PendingMove.FromHome(null),
             PendingMove.FromHome(Screen.Settings),
             PendingMove.ShowSession(s2.open),
@@ -518,5 +519,66 @@ class NavStackTest {
         openConnectionSettings(MachineId("missing"), machines, sheets::show) { router.requestPush(Screen.Settings) }
         assertEquals(HomeSheet.Machine(MachineId("box")), sheets.open)
         assertEquals(NavStack(listOf(s1, Screen.Settings)), router.stack)
+    }
+
+    @Test
+    fun requestRemoveSessionPrunesTopAndBuriedRoutesAcrossSessionAndMissionStacks() {
+        val ended = mutableListOf<String>()
+        var refreshes = 0
+        val router = NavRouter(
+            initial = NavStack(listOf(s1, Screen.Settings)),
+            closeChat = { machine, session -> ended += "chat ${machine.value} $session" },
+            onRefreshSessions = { refreshes++ },
+        )
+
+        assertTrue(router.requestRemoveSession(SessionKey(MachineId("box"), "s1"), refreshSessions = true))
+        assertEquals(NavStack(listOf(Screen.Settings)), router.stack)
+        assertEquals(listOf("chat box s1"), ended)
+        assertEquals(1, refreshes)
+
+        val missionEnded = mutableListOf<String>()
+        val missionRouter = NavRouter(
+            initial = NavStack(listOf(Screen.Missions, mission, s1)),
+            closeChat = { machine, session -> missionEnded += "chat ${machine.value} $session" },
+        )
+        assertTrue(missionRouter.requestRemoveSession(SessionKey(MachineId("box"), "m1")))
+        assertEquals(NavStack(listOf(Screen.Missions, s1)), missionRouter.stack)
+        assertEquals(listOf("chat box m1"), missionEnded)
+
+        val guardedEnded = mutableListOf<String>()
+        val guarded = NavRouter(
+            initial = NavStack(listOf(s1, s2)),
+            closeChat = { machine, session -> guardedEnded += "chat ${machine.value} $session" },
+        )
+        guarded.registerLeaveGuard(s2) { false }
+        assertFalse(guarded.requestBack())
+        assertEquals(PendingMove.Back, guarded.pending)
+        assertTrue(guarded.requestRemoveSession(SessionKey(MachineId("box"), "s1")))
+        assertEquals(NavStack(listOf(s2)), guarded.stack)
+        assertEquals(PendingMove.Back, guarded.pending)
+        assertEquals(listOf("chat box s1"), guardedEnded)
+
+        assertFalse(guarded.requestRemoveSession(SessionKey(MachineId("box"), "s2"), refreshSessions = true))
+        assertEquals(PendingMove.RemoveSession(SessionKey(MachineId("box"), "s2"), refreshSessions = true), guarded.pending)
+        assertTrue(guarded.proceedHeld())
+        assertEquals(NavStack(), guarded.stack)
+        assertEquals(listOf("chat box s1", "chat box s2"), guardedEnded)
+    }
+
+    @Test
+    fun routerSaverDropsRemoveSessionPendingMoveWithBlankIds() {
+        val router = NavRouter(
+            NavStack(listOf(Screen.Inbox)),
+            PendingMove.RemoveSession(SessionKey(MachineId("blank-m"), "s1"), refreshSessions = true),
+        )
+        val blankMachine = ArrayList(
+            with(NavRouter.Saver) { SaverScope { true }.save(router) }!!.map { if (it == "blank-m") "" else it },
+        )
+        assertNull(NavRouter.Saver.restore(blankMachine)!!.pending)
+
+        val blankSession = ArrayList(
+            with(NavRouter.Saver) { SaverScope { true }.save(router) }!!.map { if (it == "s1") "   " else it },
+        )
+        assertNull(NavRouter.Saver.restore(blankSession)!!.pending)
     }
 }

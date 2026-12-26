@@ -93,6 +93,12 @@ private fun Screen.routeKey(): String = when (this) {
 
 private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
 
+private fun Screen.matchesSession(key: SessionKey): Boolean = when (this) {
+    is Screen.Session -> open.machineId == key.machineId && open.sessionId == key.sessionId
+    is Screen.Mission -> open.machineId == key.machineId && open.sessionId == key.sessionId
+    else -> false
+}
+
 /**
  * Read-only snapshot of the screens over the New session screen, bottom first. Empty is New session
  * alone. All transitions live inside [NavRouter] so no caller can mutate the stack without
@@ -123,6 +129,11 @@ private fun NavStack.pop(): NavStack = NavStack(screens.dropLast(1))
 private fun NavStack.learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
 
 private fun NavStack.close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
+
+private fun NavStack.removeSession(key: SessionKey): NavStack {
+    val kept = screens.filterNot { it.matchesSession(key) }
+    return if (kept.size == screens.size) this else NavStack(kept)
+}
 
 private fun NavStack.showSession(open: OpenSession): NavStack {
     val top = top
@@ -168,6 +179,7 @@ internal sealed interface PendingMove {
     data object Back : PendingMove
     data class Push(val screen: Screen) : PendingMove
     data class Close(val screen: Screen, val refreshSessions: Boolean = false) : PendingMove
+    data class RemoveSession(val key: SessionKey, val refreshSessions: Boolean = false) : PendingMove
     data class FromHome(val screen: Screen?) : PendingMove
     data class ShowSession(val open: OpenSession) : PendingMove
     data class LandMission(val created: OpenSession, val closeOrigin: Screen? = null) : PendingMove
@@ -232,6 +244,9 @@ internal class NavRouter(
     fun requestClose(screen: Screen, refreshSessions: Boolean = false): Boolean =
         request(PendingMove.Close(screen, refreshSessions))
 
+    fun requestRemoveSession(key: SessionKey, refreshSessions: Boolean = false): Boolean =
+        request(PendingMove.RemoveSession(key, refreshSessions))
+
     fun requestShowSession(open: OpenSession): Boolean =
         request(PendingMove.ShowSession(open))
 
@@ -270,10 +285,11 @@ internal class NavRouter(
         val next = targetFor(move)
         if (next == stack && move !is PendingMove.LogOut) {
             if (move is PendingMove.Close && move.refreshSessions) onRefreshSessions()
+            if (move is PendingMove.RemoveSession && move.refreshSessions) onRefreshSessions()
             return true
         }
         val blocking = stack.top?.takeIf { current -> next.top?.sameAs(current) != true }
-        if (pending != null && blocking == null && move !is PendingMove.LogOut) return true
+        if (pending != null && blocking == null && move !is PendingMove.LogOut && move !is PendingMove.RemoveSession) return true
         val guard = blocking?.let { current -> guards.lastOrNull { it.first.sameAs(current) }?.second }
         if (guard != null && !guard.requestLeave()) {
             pending = move
@@ -295,6 +311,10 @@ internal class NavRouter(
                 commit(next)
                 if (move.refreshSessions) onRefreshSessions()
             }
+            is PendingMove.RemoveSession -> {
+                commit(next)
+                if (move.refreshSessions) onRefreshSessions()
+            }
             else -> commit(next)
         }
     }
@@ -303,6 +323,7 @@ internal class NavRouter(
         PendingMove.Back -> stack.pop()
         is PendingMove.Push -> stack.push(move.screen)
         is PendingMove.Close -> stack.close(move.screen)
+        is PendingMove.RemoveSession -> stack.removeSession(move.key)
         is PendingMove.FromHome -> stack.fromHome(move.screen)
         is PendingMove.ShowSession -> stack.showSession(move.open)
         is PendingMove.LandMission -> (if (move.closeOrigin != null) stack.close(move.closeOrigin) else stack).landMission(move.created)
@@ -381,6 +402,12 @@ internal class NavRouter(
             is PendingMove.Push -> listOf(MOVE_PUSH) + savedScreen(move.screen)
             PendingMove.LogOut -> listOf(MOVE_LOG_OUT)
             is PendingMove.Close -> listOf(MOVE_CLOSE, if (move.refreshSessions) "1" else "0") + savedScreen(move.screen)
+            is PendingMove.RemoveSession -> listOf(
+                MOVE_REMOVE_SESSION,
+                if (move.refreshSessions) "1" else "0",
+                move.key.machineId.value,
+                move.key.sessionId,
+            )
             is PendingMove.FromHome -> if (move.screen == null) listOf(MOVE_HOME_EMPTY) else listOf(MOVE_HOME) + savedScreen(move.screen)
             is PendingMove.ShowSession -> listOf(MOVE_SHOW, move.open.machineId.value, move.open.sessionId, move.open.title)
             is PendingMove.LandMission -> listOf(
@@ -398,6 +425,15 @@ internal class NavRouter(
             MOVE_PUSH -> readScreen(saved, 1).first?.let(PendingMove::Push)
             MOVE_LOG_OUT -> PendingMove.LogOut
             MOVE_CLOSE -> readScreen(saved, 2).first?.let { PendingMove.Close(it, refreshSessions = saved[1] == "1") }
+            MOVE_REMOVE_SESSION -> {
+                val machineId = saved.getOrNull(2)?.takeIf(String::isNotBlank)
+                val sessionId = saved.getOrNull(3)?.takeIf(String::isNotBlank)
+                if (machineId != null && sessionId != null) {
+                    PendingMove.RemoveSession(SessionKey(MachineId(machineId), sessionId), refreshSessions = saved.getOrNull(1) == "1")
+                } else {
+                    null
+                }
+            }
             MOVE_HOME_EMPTY -> PendingMove.FromHome(null)
             MOVE_HOME -> readScreen(saved, 1).first?.let(PendingMove::FromHome)
             MOVE_SHOW -> readOpenSession(saved, 1)?.let(PendingMove::ShowSession)
@@ -422,6 +458,7 @@ internal class NavRouter(
         private const val MOVE_PUSH = "move:push"
         private const val MOVE_LOG_OUT = "move:logout"
         private const val MOVE_CLOSE = "move:close"
+        private const val MOVE_REMOVE_SESSION = "move:remove-session"
         private const val MOVE_HOME = "move:home"
         private const val MOVE_HOME_EMPTY = "move:home-empty"
         private const val MOVE_SHOW = "move:show"

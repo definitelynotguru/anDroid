@@ -34,6 +34,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
@@ -67,6 +68,10 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.groupProjects
+import dev.parthd.android.sessions.mergeSessions
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.ListAvailableSessionsResult
+import dev.parthd.protocol.ListOpenedSessionsResult
 import dev.parthd.android.sessions.snippetOf
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
@@ -288,11 +293,11 @@ class AllSessionsScreenTest {
             SessionSummary("two", localId, "Two days", SessionStatus.Idle, null, now - day - 1),
             SessionSummary("week", remoteId, "A week", SessionStatus.Working, null, now - 7 * day),
             SessionSummary("old", localId, "Old", SessionStatus.Working, null, now - 30 * day - 1),
-            SessionSummary("peeked", remoteId, "Peeked old", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
+            SessionSummary("live", remoteId, "Live again", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
         )
         val nowMillis = now * 1000
-        assertEquals(listOf("fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
-        assertEquals(listOf("old", "peeked"), filterSessions(aged, null, null, setOf(AgeBucket.Older), nowMillis).map { it.id })
+        assertEquals(listOf("live", "fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
+        assertEquals(listOf("old"), filterSessions(aged, null, null, setOf(AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, localId, null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("fresh", "old"), filterSessions(aged, localId, SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("week"), filterSessions(aged, null, null, setOf(AgeBucket.Week), nowMillis).map { it.id })
@@ -447,30 +452,59 @@ class AllSessionsScreenTest {
     }
 
     @Test
-    fun aRowShowsUpdatedAtMatchingSidebarEvenWhenActivityAtIsNewer() {
+    fun sidebarIdleSearchAndActiveSearchShowOneAuthoritativeActivityAgeAndKeepRecentStoredIn7dLookBack() {
         val now = 1_700_000_000L
         val threeWeeksAgo = now - 21 * 86_400
-        val peeked = SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, null, threeWeeksAgo, activityAt = now - 180)
+        val threeMinutesAgo = now - 180
+        val stored = FrameCodec.json.decodeFromString(
+            ListAvailableSessionsResult.serializer(),
+            """{"sessions":[{"sessionId":"s1","updatedAt":$threeMinutesAgo,"title":"Fix CI"}],"hasMore":false,"nextCursor":null}""",
+        ).sessions
+        val live = FrameCodec.json.decodeFromString(
+            ListOpenedSessionsResult.serializer(),
+            """{"sessions":[{"sessionId":"s1","updatedAt":$threeWeeksAgo,"workingState":"idle"}]}""",
+        ).sessions
+        val merged = mergeSessions(localId, stored, live).single()
+        assertEquals(threeMinutesAgo, merged.activityAt)
+        assertEquals(
+            listOf("s1"),
+            filterSessions(listOf(merged), null, null, emptySet(), now * 1000, LookBackWindow.SevenDays).map { it.id },
+        )
+
+        var searchState by mutableStateOf<SearchState>(SearchState.Idle)
         compose.setContent {
             FactoryTheme {
                 Column {
-                    SidebarSessionRow(peeked, nowSeconds = now, selected = false, onClick = {})
+                    SidebarSessionRow(merged, nowSeconds = now, selected = false, onClick = {})
                     AllSessionsScreen(
-                        sessions = SessionsState.Loaded(groupProjects(listOf(peeked), emptyMap())),
+                        sessions = SessionsState.Loaded(groupProjects(listOf(merged), emptyMap())),
                         machines = machines,
-                        search = SearchState.Idle,
+                        search = searchState,
                         onSearch = { _, _ -> },
                         onRetry = {},
                         onBack = {},
                         onOpen = { _, _, _ -> },
                         clock = { now * 1000 },
+                        initialLookBack = LookBackWindow.SevenDays,
                     )
                 }
             }
         }
-        compose.onNodeWithText("3w").assertIsDisplayed()
-        compose.onNodeWithText("3w ago", substring = true).assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("3m", substring = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText("3m").assertIsDisplayed()
+        compose.onNodeWithText("3m ago", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("3w", substring = true).fetchSemanticsNodes().size)
+
+        // Even when the search backend reports a different match timestamp (older or newer), a listed
+        // session keeps the same authoritative activityAt age across Sidebar, idle Search, and active Search.
+        searchState = SearchState.Results(
+            query = "flaky",
+            matches = listOf(SearchMatch(localId, "s1", "Fix CI", (now - 10) * 1000, snippetOf("why is it flaky"))),
+            asked = setOf(localId),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("3m").assertIsDisplayed()
+        compose.onNodeWithText("3m ago", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("now", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -1306,7 +1340,7 @@ class AllSessionsScreenTest {
     fun onAllTabMatchingPagesAndSettingsRenderAboveSessions() {
         val nowMs = 1_760_980_000_000L
         val matches = (1..20).map { i ->
-            SearchMatch(localId, "s$i", "Appearance notes $i", nowMs - i * 60_000L, snippetOf("tune <mark>appearance</mark> $i"))
+            SearchMatch(localId, "match-$i", "Appearance notes $i", nowMs - i * 60_000L, snippetOf("tune <mark>appearance</mark> $i"))
         }
         compose.setContent {
             FactoryTheme {
@@ -1370,5 +1404,47 @@ class AllSessionsScreenTest {
         compose.onNodeWithText("Fix CI").performTouchInput { longClick() }
         assertEquals(Triple(localId, "s1", "Fix CI"), longPressed.last())
         assertEquals(1, opened.size)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    fun typingAQueryFromScrollableIdleSearchRevealsNewlyInsertedTopSectionsInViewport() {
+        val nowMs = 1_760_980_000_000L
+        val many = (1..25).map { i ->
+            SessionSummary("s$i", localId, "Session item $i", SessionStatus.Idle, "/repo", nowMs / 1000 - i * 60L)
+        }
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = SessionsState.Loaded(groupProjects(many, emptyMap())),
+                    machines = machines,
+                    search = SearchState.Idle,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    clock = { nowMs },
+                    onNavigateTarget = {},
+                )
+            }
+        }
+        compose.onNodeWithText("SESSIONS (25)").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("SETTINGS").fetchSemanticsNodes().size)
+
+        compose.onNode(hasSetTextAction()).performTextInput("appearance")
+        compose.waitForIdle()
+        val rootBounds = compose.onRoot().getUnclippedBoundsInRoot()
+        val settingsHeader = compose.onNodeWithText("SETTINGS").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val appearanceRow = compose.onNodeWithText("Appearance").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("SETTINGS header must be visible inside viewport", settingsHeader.top >= rootBounds.top && settingsHeader.bottom <= rootBounds.bottom)
+        assertTrue("Appearance row must be visible inside viewport", appearanceRow.top >= rootBounds.top && appearanceRow.bottom <= rootBounds.bottom)
+
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.onNode(hasSetTextAction()).performTextInput("missions")
+        compose.waitForIdle()
+        val pagesHeader = compose.onNodeWithText("PAGES").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val missionRow = compose.onNodeWithText("Mission Control").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("PAGES header must be visible inside viewport", pagesHeader.top >= rootBounds.top && pagesHeader.bottom <= rootBounds.bottom)
+        assertTrue("Mission Control row must be visible inside viewport", missionRow.top >= rootBounds.top && missionRow.bottom <= rootBounds.bottom)
     }
 }

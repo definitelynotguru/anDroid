@@ -43,11 +43,13 @@ import dev.parthd.android.automations.AutomationsScreen
 import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.BindSessionDrafts
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.LocalSessionDraftStore
 import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelDraftSpills
+import dev.parthd.android.chat.SessionActionEvent
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -58,12 +60,9 @@ import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.ExportRows
 import dev.parthd.android.home.SearchTarget
-import dev.parthd.android.home.SessionRowActionOutcome
 import dev.parthd.android.home.SessionRowActionSheet
 import dev.parthd.android.home.Sidebar
-import dev.parthd.android.home.archiveSessionRow
 import dev.parthd.android.home.connectionOf
-import dev.parthd.android.home.renameSessionRow
 import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
@@ -91,10 +90,7 @@ import dev.parthd.android.workstreams.machineOf
 import dev.parthd.android.workstreams.reachOf
 import dev.parthd.android.workstreams.sidebarWorkstreams
 import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     // Denied still exports: the sink then fails with a message that says what to allow.
@@ -245,6 +241,18 @@ class MainActivity : ComponentActivity() {
                             router.requestLandNewSession(made, onListed = session.sessions::refresh)
                         }
                     }
+                    LaunchedEffect(session, router) {
+                        session.chats.actionEvents.collect { event ->
+                            when (event) {
+                                is SessionActionEvent.Archived ->
+                                    router.requestRemoveSession(event.key, refreshSessions = true)
+                                SessionActionEvent.Offline ->
+                                    Toast.makeText(this@MainActivity, R.string.session_action_offline, Toast.LENGTH_LONG).show()
+                                is SessionActionEvent.Failed ->
+                                    Toast.makeText(this@MainActivity, event.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)
                     ReportOnScreen(session.unread, router.session?.let { SessionKey(it.machineId, it.sessionId) })
@@ -329,7 +337,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onOpenSession = { forked -> router.requestShowSession(current.onSameMachine(forked)) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
-                                            onArchived = { router.requestClose(screen, refreshSessions = true) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(current.machineId, current.sessionId), refreshSessions = true) },
                                             onSpecHandoff = { handoff -> router.requestShowSession(current.onSameMachine(handoff.sessionId)) },
                                             onRewound = { rewound ->
                                                 session.chats.rewound(current.machineId.value, current.sessionId, rewound, myTaskId)
@@ -365,6 +373,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
                                             onReconnect = { session.machines.reconnect(mission.machineId) },
                                             onOpenSettings = { openConnectionSettings(mission.machineId) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(mission.machineId, mission.sessionId), refreshSessions = true) },
                                         )
                                     }
                                 }
@@ -568,51 +577,16 @@ class MainActivity : ComponentActivity() {
                                 session = sessionActionTarget,
                                 online = sessionActionTarget?.machineId?.let { it in ready } == true,
                                 onRename = { machineId, sessionId, newTitle ->
-                                    val key = SessionKey(machineId, sessionId)
-                                    session.scope.launch {
-                                        val result = renameSessionRow(session.machines.readyConnections, key, newTitle) { renamedKey, title ->
-                                            session.sessions.markRenamed(renamedKey, title)
-                                            session.search.renamed(renamedKey, title)
-                                        }
-                                        val error = when (result) {
-                                            SessionRowActionOutcome.Ok -> null
-                                            SessionRowActionOutcome.Offline -> getString(R.string.session_action_offline)
-                                            is SessionRowActionOutcome.Failed -> result.message
-                                        }
-                                        if (error != null) {
-                                            withContext(Dispatchers.Main.immediate) {
-                                                if (!isDestroyed) Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }
+                                    session.chats.renameSession(SessionKey(machineId, sessionId), newTitle)
                                 },
                                 onArchive = { machineId, sessionId ->
-                                    val key = SessionKey(machineId, sessionId)
-                                    session.scope.launch {
-                                        val result = archiveSessionRow(session.machines.readyConnections, key) { archivedKey, archivedAt ->
-                                            session.sessions.markArchived(archivedKey, archivedAt)
-                                            session.search.archived(archivedKey, archivedAt)
-                                        }
-                                        withContext(Dispatchers.Main.immediate) {
-                                            when (result) {
-                                                SessionRowActionOutcome.Ok -> {
-                                                    val active = router.top
-                                                    val activeSession = when (active) {
-                                                        is Screen.Session -> active.open
-                                                        is Screen.Mission -> active.open
-                                                        else -> null
-                                                    }
-                                                    if (active != null && activeSession?.machineId == machineId && activeSession.sessionId == sessionId) {
-                                                        router.requestClose(active, refreshSessions = true)
-                                                    }
-                                                }
-                                                SessionRowActionOutcome.Offline ->
-                                                    if (!isDestroyed) Toast.makeText(this@MainActivity, R.string.session_action_offline, Toast.LENGTH_LONG).show()
-                                                is SessionRowActionOutcome.Failed ->
-                                                    if (!isDestroyed) Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }
+                                    requestSessionRowArchive(
+                                        key = SessionKey(machineId, sessionId),
+                                        activeSession = router.session,
+                                        chats = session.chats,
+                                        taskId = myTaskId,
+                                        sidebar = sidebar,
+                                    )
                                 },
                                 onDismiss = { sessionActionTarget?.let { sheets.close(HomeSheet.SessionActions(it)) } },
                             )
@@ -763,6 +737,24 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+internal fun requestSessionRowArchive(
+    key: SessionKey,
+    activeSession: OpenSession?,
+    chats: ChatSessions,
+    taskId: Int,
+    sidebar: SidebarState? = null,
+): Boolean {
+    val isOnScreen = activeSession != null &&
+        activeSession.machineId == key.machineId &&
+        activeSession.sessionId == key.sessionId
+    if (isOnScreen && !chats.requestArchiveLeave(key, taskId)) {
+        sidebar?.closeDrawer()
+        return false
+    }
+    chats.archiveSession(key)
+    return true
 }
 
 internal fun openConnectionSettings(

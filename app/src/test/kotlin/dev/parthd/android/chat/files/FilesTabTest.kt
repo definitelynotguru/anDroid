@@ -73,7 +73,9 @@ import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
 import dev.parthd.android.SIDEBAR_TAG
+import dev.parthd.android.SessionKey
 import dev.parthd.android.SidebarState
+import dev.parthd.android.requestSessionRowArchive
 import dev.parthd.android.WindowClass
 import dev.parthd.android.onSameMachine
 import dev.parthd.android.chat.ApprovalsBroker
@@ -1137,6 +1139,52 @@ class FilesTabTest {
 
         compose.closePanel()
         openMenu("Archive")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText(HOME)
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun rowArchiveWithUnsavedEditRunsLeaveGuardBeforeSendingArchiveRpc() {
+        val daemon = editInSessionRoute()
+        compose.closePanel()
+        compose.runOnUiThread { sidebar.toggle(WindowClass.Compact) }
+        compose.waitForIdle()
+        assertTrue(sidebar.drawerOpen)
+
+        val key = SessionKey(MachineId("box"), SESSION)
+        var startedImmediately = true
+        compose.runOnUiThread {
+            startedImmediately = requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        assertFalse("row archive must pause at unsaved-file leave guard before sending RPC", startedImmediately)
+        assertFalse("drawer must close so the leave prompt is visible", sidebar.drawerOpen)
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.archive_session").size)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+
+        compose.closePanel()
+        compose.runOnUiThread {
+            startedImmediately = requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        assertFalse(startedImmediately)
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
         awaitText(HOME)

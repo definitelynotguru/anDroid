@@ -46,9 +46,14 @@ import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.OpenSession
 import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionActionEvent
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -557,7 +562,9 @@ class HomeScreenTest {
     @Test
     fun rowRenameAndArchiveCallDaemonWithoutLoadingSessionAndPatchRepository() = runBlocking {
         val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
-        val daemons = DaemonHarness(ApprovalsBroker())
+        val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val broker = ApprovalsBroker()
+        val daemons = DaemonHarness(broker)
         try {
             val daemon = ScriptedDaemon(
                 "[]",
@@ -571,18 +578,27 @@ class HomeScreenTest {
             val machineId = MachineId("box")
             val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(machineId to daemons.connect(daemon)))
             val repo = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1_000.seconds, availableInterval = 1_000.seconds)
+            val chats = ChatSessions(
+                scope = chatScope,
+                connections = connections,
+                credentials = syntheticCredentials,
+                broker = broker,
+                onRenamed = repo::markRenamed,
+                onArchived = repo::markArchived,
+            )
             val key = SessionKey(machineId, "s-1")
             withTimeout(5_000) {
                 repo.state.first { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.map { s -> s.title } == listOf("Old title") }
             }
 
-            assertEquals(SessionRowActionOutcome.Ok, renameSessionRow(connections, key, "New title", repo::markRenamed))
+            chats.renameSession(key, "New title")
             withTimeout(5_000) {
                 repo.state.first { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.map { s -> s.title } == listOf("New title") }
             }
             assertEquals("New title", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
 
-            assertEquals(SessionRowActionOutcome.Ok, archiveSessionRow(connections, key, repo::markArchived))
+            chats.archiveSession(key)
+            assertEquals(SessionActionEvent.Archived(key), withTimeout(5_000) { chats.actionEvents.first() })
             withTimeout(5_000) {
                 repo.state.first { (it as? SessionsState.Loaded)?.groups?.isEmpty() == true }
             }
@@ -592,10 +608,54 @@ class HomeScreenTest {
             assertTrue("row actions must not load the session", daemon.calls.none { it.first == "daemon.load_session" })
 
             connections.value = emptyMap()
-            assertEquals(SessionRowActionOutcome.Offline, renameSessionRow(connections, key, "Nope") { _, _ -> })
-            assertEquals(SessionRowActionOutcome.Offline, archiveSessionRow(connections, key) { _, _ -> })
+            chats.renameSession(key, "Nope")
+            assertEquals(SessionActionEvent.Offline, withTimeout(5_000) { chats.actionEvents.first() })
+            chats.archiveSession(key)
+            assertEquals(SessionActionEvent.Offline, withTimeout(5_000) { chats.actionEvents.first() })
         } finally {
+            chatScope.cancel()
             repoScope.cancel()
+            daemons.close()
+        }
+    }
+
+    @Test
+    fun renamingAnOpenSessionFromSidebarUpdatesChatHeaderAndRenameDialog(): Unit = runBlocking {
+        val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val broker = ApprovalsBroker()
+        val daemons = DaemonHarness(broker)
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.rename_session" to """{"success":true}""",
+                ),
+            )
+            val machineId = MachineId("box")
+            val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(machineId to daemons.connect(daemon)))
+            val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
+            val chat = chats.open("box", "s-1")
+            withTimeout(5_000) { chat.status.first { it == ChatStatus.Ready } }
+            val key = SessionKey(machineId, "s-1")
+
+            compose.setContent {
+                FactoryTheme {
+                    ChatScreen(controller = chat, fallbackTitle = "Original title", onBack = {})
+                }
+            }
+            compose.waitForIdle()
+            chats.renameSession(key, "Renamed from sidebar")
+            compose.waitUntil(5_000) {
+                chat.state.value.title == "Renamed from sidebar" &&
+                    compose.onAllNodesWithText("Renamed from sidebar").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Renamed from sidebar").assertIsDisplayed()
+
+            compose.onNode(hasContentDescription("Session menu")).performClick()
+            compose.onNodeWithText("Rename").performClick()
+            compose.onNode(hasSetTextAction() and hasText("Renamed from sidebar")).assertIsDisplayed()
+        } finally {
+            chatScope.cancel()
             daemons.close()
         }
     }

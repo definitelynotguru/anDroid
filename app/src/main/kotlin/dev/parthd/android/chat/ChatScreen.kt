@@ -387,15 +387,17 @@ private fun ChatScreenBody(
         val dispose = controller.onAttachmentEdit { restoredRetry = null }
         onDispose(dispose)
     }
+    val isArchived by controller.isArchived.collectAsStateWithLifecycle()
     val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
-        // Read `attached` so snapshotFlow reacts to attachment edits while using the live StateFlow
-        // value so synchronous clears on send or archive cannot write stale attachments on dispose.
+        // Read `attached` and `isArchived` so snapshotFlow reacts while checking live StateFlow
+        // values so synchronous clears on send or archive cannot write stale drafts on dispose.
         attached
+        isArchived
         val current = draft.text.toString()
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
-        if (ownedByFirstTurn) {
+        if (controller.isArchived.value || ownedByFirstTurn) {
             SessionDraft.Empty
         } else {
             SessionDraft(current, controller.draft.value.items, restoredRetry)
@@ -409,7 +411,11 @@ private fun ChatScreenBody(
     }
     DisposableEffect(draftStore, controller.key, draft) {
         onDispose {
-            draftStore?.put(controller.key, currentDraftToStore())
+            if (controller.isArchived.value) {
+                draftStore?.clear(controller.key)
+            } else {
+                draftStore?.put(controller.key, currentDraftToStore())
+            }
         }
     }
     val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
@@ -491,11 +497,23 @@ private fun ChatScreenBody(
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
-    LaunchedEffect(controller) {
-        controller.archived.collect {
+    LaunchedEffect(isArchived) {
+        if (isArchived) {
             draft.clearText()
+            restoredRetry = null
+            firstTurnInComposer = null
             draftStore?.clear(controller.key)
-            onArchived()
+        }
+    }
+    if (!embedded) {
+        LaunchedEffect(controller) {
+            controller.archived.collect {
+                draft.clearText()
+                restoredRetry = null
+                firstTurnInComposer = null
+                draftStore?.clear(controller.key)
+                onArchived()
+            }
         }
     }
     val renameField = rememberTextFieldState()

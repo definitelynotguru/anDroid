@@ -73,10 +73,8 @@ import androidx.compose.ui.unit.sp
 import dev.parthd.android.MachineId
 import dev.parthd.android.OpenSession
 import dev.parthd.android.R
-import dev.parthd.android.SessionKey
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.ArchiveConfirm
-import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.RenameSession
 import dev.parthd.android.chat.clipSafeText
 import dev.parthd.android.cloud.CloudState
@@ -96,16 +94,8 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.workstreams.WORKSTREAMS_SECTION_TAG
 import dev.parthd.android.workstreams.symbolIcon
 import dev.parthd.android.workstreams.working
-import dev.parthd.protocol.ArchiveSessionParams
-import dev.parthd.protocol.DaemonMethods
-import dev.parthd.protocol.ReadyStretch
-import dev.parthd.protocol.RenameSessionParams
-import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.Workstream
-import dev.parthd.protocol.callOutcome
-import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -530,7 +520,7 @@ internal fun SidebarSessionRow(
             SessionStatus.Idle -> {}
         }
         BasicText(
-            relativeAge(nowSeconds, session.updatedAt),
+            relativeAge(nowSeconds, session.activityAt),
             Modifier.padding(start = 8.dp).widthIn(min = 20.dp),
             style = FactoryTheme.type.label.copy(color = colors.textTertiary, textAlign = TextAlign.End),
         )
@@ -605,49 +595,6 @@ private fun AccountFooter(account: Account, connection: Connection, onAccount: (
 }
 
 private enum class SessionRowSheetStep { Menu, Rename, Archive }
-
-internal sealed interface SessionRowActionOutcome {
-    data object Ok : SessionRowActionOutcome
-    data object Offline : SessionRowActionOutcome
-    data class Failed(val message: String) : SessionRowActionOutcome
-}
-
-internal suspend fun renameSessionRow(
-    connections: StateFlow<Map<MachineId, ReadyStretch>>,
-    key: SessionKey,
-    title: String,
-    onRenamed: (SessionKey, String) -> Unit,
-): SessionRowActionOutcome {
-    val stretch = connections.value[key.machineId] ?: return SessionRowActionOutcome.Offline
-    return when (val outcome = stretch.callOutcome(DaemonMethods.RenameSession, RenameSessionParams(key.sessionId, title))) {
-        is RpcOutcome.Ok -> if (outcome.value.success) {
-            onRenamed(key, title)
-            SessionRowActionOutcome.Ok
-        } else {
-            SessionRowActionOutcome.Failed(ChatController.FAILED_TO_RENAME)
-        }
-        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
-            SessionRowActionOutcome.Failed(outcome.describeFailure())
-    }
-}
-
-internal suspend fun archiveSessionRow(
-    connections: StateFlow<Map<MachineId, ReadyStretch>>,
-    key: SessionKey,
-    onArchived: (SessionKey, String) -> Unit,
-): SessionRowActionOutcome {
-    val stretch = connections.value[key.machineId] ?: return SessionRowActionOutcome.Offline
-    return when (val outcome = stretch.callOutcome(DaemonMethods.ArchiveSession, ArchiveSessionParams(key.sessionId))) {
-        is RpcOutcome.Ok -> if (outcome.value.success) {
-            onArchived(key, outcome.value.archivedAt)
-            SessionRowActionOutcome.Ok
-        } else {
-            SessionRowActionOutcome.Failed(ChatController.FAILED_TO_ARCHIVE)
-        }
-        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
-            SessionRowActionOutcome.Failed(outcome.describeFailure())
-    }
-}
 
 @Composable
 internal fun SessionRowActionSheet(

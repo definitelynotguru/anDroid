@@ -46,7 +46,7 @@ internal fun SessionRow(
     nowSeconds: Long,
     onClick: () -> Unit,
     machine: String? = null,
-    at: Long = session.updatedAt,
+    at: Long = session.activityAt,
 ) {
     val colors = FactoryTheme.colors
     Row(

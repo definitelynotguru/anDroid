@@ -32,6 +32,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
@@ -612,6 +613,68 @@ class DraftRestoreTest {
             assertNotEquals("recreating ChatScreen with differing live attachments must clear retry messageId", lostId2, freshId)
         } finally {
             chat.close()
+        }
+    }
+
+    @Test
+    fun rowArchiveClearsUnsentDraftAndComposerDisposalDoesNotResaveIt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val openKey = SessionKey(MachineId("box"), SESSION)
+        val unopenedKey = SessionKey(MachineId("box"), "s-unopened")
+        store.put(unopenedKey, "Saved draft on unopened row")
+
+        val chat = chats.open("box", SESSION)
+        var screenMounted by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (screenMounted) {
+                            ChatScreen(chat, "Draft archive", onBack = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Unsent composer text")
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
+            compose.waitUntil(5_000) {
+                store.get(openKey).text == "Unsent composer text" && store.get(openKey).attachments.size == 1
+            }
+
+            chats.archiveSession(openKey)
+            assertEquals(SessionActionEvent.Archived(openKey), withTimeout(5_000) { chats.actionEvents.first() })
+
+            // Dispose ChatScreen immediately as NavRouter.requestRemoveSession does on archive.
+            screenMounted = false
+            compose.waitForIdle()
+            assertTrue("composer disposal must not resurrect archived session draft", store.get(openKey).isEmpty)
+            assertTrue("controller attachment draft must be cleared", chat.draft.value.items.isEmpty())
+
+            // Archiving an unopened row also clears any stored draft without loading the session.
+            chats.archiveSession(unopenedKey)
+            assertEquals(SessionActionEvent.Archived(unopenedKey), withTimeout(5_000) { chats.actionEvents.first() })
+            assertTrue("unopened archived session draft must be cleared", store.get(unopenedKey).isEmpty)
+        } finally {
+            chats.close(purge = false)
         }
     }
 }
