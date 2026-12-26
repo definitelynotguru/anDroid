@@ -2,4 +2,7 @@
 <resources>
     <string name="chat_jump_to_latest">Jump to latest</string>
     <string name="chat_jump_to_latest_new_output">Jump to latest, new output</string>
+    <string name="git_disabled_no_remote_request">Add a remote to open a %1$s</string>
+    <string name="git_disabled_no_remote_push">Add a remote to push</string>
+    <string name="diff_binary_stat">Binary</string>
 </resources>
