@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 data class FactoryShapes(
     val control: RoundedCornerShape = RoundedCornerShape(2.dp),
     val surface: RoundedCornerShape = RoundedCornerShape(4.dp),
+    val card: RoundedCornerShape = RoundedCornerShape(8.dp),
+    val sheet: RoundedCornerShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
 )
 
 private val LocalFactoryColors = staticCompositionLocalOf { DarkFactoryColors }

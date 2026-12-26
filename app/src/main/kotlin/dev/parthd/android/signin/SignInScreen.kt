@@ -212,8 +212,8 @@ private fun DeviceCodeStep(code: AuthState.DeviceCode, onOpenBrowser: (String) -
         BasicText(
             text = code.userCode,
             modifier = Modifier
-                .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
-                .background(colors.surfaceRaised, FactoryTheme.shapes.surface)
+                .border(1.dp, colors.borderInner, FactoryTheme.shapes.card)
+                .background(colors.surfaceRaised, FactoryTheme.shapes.card)
                 .padding(horizontal = 20.dp, vertical = 14.dp)
                 .semantics { contentDescription = spokenCode },
             style = FactoryTheme.type.mono.copy(color = colors.textPrimary, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 0.08.em),
