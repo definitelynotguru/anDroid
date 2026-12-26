@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -101,6 +103,8 @@ fun KindBadge(kind: Kind) {
             .border(1.dp, colors.borderInner, FactoryTheme.shapes.control)
             .padding(horizontal = 4.dp, vertical = 1.dp),
         style = FactoryTheme.type.label.copy(color = colors.textSecondary),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -122,6 +126,7 @@ fun statusText(status: MachineStatus) = stringResource(
     },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MachineRow(ui: MachineUi, onClick: () -> Unit, onWake: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -130,33 +135,44 @@ internal fun MachineRow(ui: MachineUi, onClick: () -> Unit, onWake: () -> Unit) 
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusDot(statusColor(ui.status))
         Spacer(Modifier.width(10.dp))
-        BasicText(
-            text = ui.machine.name,
-            modifier = Modifier.weight(1f, fill = false),
-            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.width(8.dp))
-        KindBadge(ui.machine.kind)
-        Spacer(Modifier.weight(1f).width(8.dp))
-        when {
-            ui.waking -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spinner()
-                BasicText(stringResource(R.string.machine_waking), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
-            }
-            ui.canWake -> FactoryButton(stringResource(R.string.machine_wake), onWake, style = ButtonStyle.Secondary)
-            else -> BasicText(
-                text = statusText(ui.status),
-                style = FactoryTheme.type.caption.copy(
-                    color = if (ui.status == MachineStatus.AuthRejected) colors.errorText else colors.textTertiary,
-                ),
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = ui.machine.name,
+                modifier = Modifier.padding(end = 8.dp),
+                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                KindBadge(ui.machine.kind)
+                when {
+                    ui.waking -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        BasicText(stringResource(R.string.machine_waking), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+                    }
+                    ui.canWake -> FactoryButton(stringResource(R.string.machine_wake), onWake, style = ButtonStyle.Secondary)
+                    else -> BasicText(
+                        text = statusText(ui.status),
+                        style = FactoryTheme.type.caption.copy(
+                            color = if (ui.status == MachineStatus.AuthRejected) colors.errorText else colors.textTertiary,
+                        ),
+                    )
+                }
+            }
         }
     }
 }

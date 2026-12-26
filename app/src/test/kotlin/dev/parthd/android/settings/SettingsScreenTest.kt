@@ -1,6 +1,7 @@
 package dev.parthd.android.settings
 
 import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,7 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
@@ -377,5 +382,94 @@ class SettingsScreenTest {
         compose.onNodeWithText("Log out").performClick()
         compose.onAllNodesWithText("Log out?").assertCountEquals(0)
         assertEquals(1, loggedOut)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h800dp-xxhdpi")
+    fun at320dpAndTwiceTheTextConnectionLabelStaysSingleLineWithALongMachineName() {
+        val longMachine = "Production Build Workstation East-01"
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                FactoryTheme(dark = true) {
+                    SettingsScreen(
+                        account = Account("ada@example.com"),
+                        connection = Connection.One(longMachine),
+                        settings = AppSettings(),
+                        dark = true,
+                        onGeneral = {},
+                        onAppearance = {},
+                        onNotifications = {},
+                        onOpenWeb = {},
+                        onDisableDynamicLoadingStatuses = {},
+                        exportRows = {},
+                        onBack = {},
+                    )
+                }
+            }
+        }
+        val width = compose.onRoot().getUnclippedBoundsInRoot().right
+        val label = compose.onNodeWithText("Connection", useUnmergedTree = true).assertIsDisplayed()
+        val labelLayouts = mutableListOf<TextLayoutResult>()
+        label.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(labelLayouts)
+        val labelLayout = labelLayouts.single()
+        assertEquals("Connection label must stay on one line", 1, labelLayout.lineCount)
+        assertTrue("Connection label must not ellipsize", !labelLayout.isLineEllipsized(0))
+        val labelBounds = label.getUnclippedBoundsInRoot()
+        assertTrue("Connection label clipped past root width", labelBounds.right <= width)
+
+        val status = compose.onNodeWithText("Connected · $longMachine", useUnmergedTree = true).assertIsDisplayed()
+        val statusLayouts = mutableListOf<TextLayoutResult>()
+        status.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(statusLayouts)
+        assertEquals("Connection status must stay on one line", 1, statusLayouts.single().lineCount)
+        val statusBounds = status.getUnclippedBoundsInRoot()
+        assertTrue("Connection status clipped past root width", statusBounds.right <= width)
+    }
+
+    @Test
+    fun pressingBackWhilePresetListIsOpenClosesTheListBeforeLeavingAppearance() {
+        var left = 0
+        var back: OnBackPressedDispatcher? = null
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            FactoryTheme(dark = true) {
+                BackHandler(onBack = { left++ })
+                AppearanceScreen(AppSettings(), dark = true, onPickPreset = {}, onBack = { left++ })
+            }
+        }
+        openPresets()
+        preset("Dracula").performScrollTo().assertIsDisplayed()
+
+        compose.runOnUiThread { back!!.onBackPressed() }
+        compose.waitForIdle()
+        compose.onAllNodes(hasText("Dracula") and isSelectable()).assertCountEquals(0)
+        assertEquals(0, left)
+
+        compose.runOnUiThread { back!!.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(1, left)
+    }
+
+    @Test
+    fun appearanceColorValuesAreReadOnlyAndDistinctFromTheInteractivePresetField() {
+        compose.setContent {
+            FactoryTheme(dark = true) {
+                AppearanceScreen(AppSettings(Appearance(dark = FACTORY)), dark = true, onPickPreset = {}, onBack = {})
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Preset", substring = true).assert(hasClickAction())
+        for (text in listOf("Accent", "#FF5A00", "Background", "#121212", "User message bubble", "#212121")) {
+            compose.onNodeWithText(text).assertIsDisplayed().assert(hasClickAction().not())
+        }
+
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val px = { dp: Float -> (dp * bitmap.density / 160f).toInt() }
+        fun pixelHex(xDp: Float, yDp: Float): String = "#%06x".format(bitmap.getPixel(px(xDp), px(yDp)) and 0xFFFFFF)
+        val page = cornerPixel()
+        for (hex in listOf("#FF5A00", "#121212", "#212121")) {
+            val bounds = compose.onNodeWithText(hex).getUnclippedBoundsInRoot()
+            val above = pixelHex((bounds.left.value + bounds.right.value) / 2f, bounds.top.value - 4f)
+            assertEquals("Read-only $hex should sit on page background without a Field box", page, above)
+        }
     }
 }

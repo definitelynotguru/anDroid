@@ -13,9 +13,21 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityOptionsCompat
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import dev.parthd.protocol.GitDiff
+import dev.parthd.protocol.GitDiffFile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -822,5 +834,64 @@ class R4SessionUiTest {
         compose.waitForIdle()
         assertTrue("Expected TakePicture launch", launched.last().first is ActivityResultContracts.TakePicture)
         assertTrue("Expected FileProvider Uri", launched.last().second is Uri)
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun changesChipKeepsReviewSingleLineAndBoundedAtLargeFontScales() {
+        var fontScale by mutableStateOf(1.5f)
+        var reviews = 0
+        val diff = GitDiff(
+            diff = "",
+            branch = "main",
+            baseBranch = "main",
+            unstagedFiles = listOf(
+                GitDiffFile("app/A.kt", 60, 20, "modified"),
+                GitDiffFile("app/B.kt", 48, 17, "modified"),
+                GitDiffFile("app/C.kt", 20, 10, "modified"),
+            ),
+            unstagedTotalAdditions = 128,
+            unstagedTotalDeletions = 47,
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme(dark = true) {
+                    Box(Modifier.width(328.dp).testTag("chip-host")) {
+                        ChangesChip(diff) { reviews++ }
+                    }
+                }
+            }
+        }
+        for (scale in listOf(1.5f, 2.0f)) {
+            fontScale = scale
+            compose.waitForIdle()
+            val chipBounds = compose.onNodeWithTag("chip-host").getUnclippedBoundsInRoot()
+            val review = compose.onNodeWithText("Review", useUnmergedTree = true).assertIsDisplayed()
+            val reviewLayouts = mutableListOf<TextLayoutResult>()
+            review.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(reviewLayouts)
+            val reviewLayout = reviewLayouts.single()
+            val reviewBounds = review.getUnclippedBoundsInRoot()
+            assertEquals("Review must stay on one line at ${scale}x", 1, reviewLayout.lineCount)
+            assertTrue("Review must not ellipsize at ${scale}x", !reviewLayout.isLineEllipsized(0))
+            assertTrue(
+                "Review glyphs clipped at ${scale}x: lineRight=${reviewLayout.getLineRight(0)} width=${reviewLayout.size.width}",
+                reviewLayout.getLineRight(0) <= reviewLayout.size.width + 1f,
+            )
+            assertTrue(
+                "Review clipped horizontally at ${scale}x: $reviewBounds vs $chipBounds",
+                reviewBounds.right <= chipBounds.right,
+            )
+            assertTrue(
+                "Review overflowed chip vertically at ${scale}x: $reviewBounds vs $chipBounds",
+                reviewBounds.bottom <= chipBounds.bottom,
+            )
+            val maxChipHeight = if (scale >= 2.0f) 150f else 110f
+            assertTrue(
+                "ChangesChip grew unbounded at ${scale}x: height=${chipBounds.bottom - chipBounds.top}",
+                (chipBounds.bottom - chipBounds.top).value <= maxChipHeight,
+            )
+        }
+        compose.onNodeWithText("Review").performClick()
+        assertEquals(1, reviews)
     }
 }

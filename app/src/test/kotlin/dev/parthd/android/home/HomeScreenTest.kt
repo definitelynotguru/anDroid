@@ -10,22 +10,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.PendingRequest
@@ -53,6 +60,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -363,5 +371,71 @@ class HomeScreenTest {
         compose.waitForIdle()
         compose.onNodeWithTag(PULL_INDICATOR_TAG).assertDoesNotExist()
         assertEquals(0, refreshes)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun accountSheetMachineRowKeepsNameReadableAndWakeTappableAtTwiceTheText() {
+        val woken = mutableListOf<MachineId>()
+        val tapped = mutableListOf<MachineId>()
+        val machine = MachineUi(
+            Machine(MachineId("m1"), "factory-aevum", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY),
+            MachineStatus.Paused,
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                FactoryTheme {
+                    Box(Modifier.size(360.dp, 800.dp)) {
+                        AccountSheet(
+                            visible = true,
+                            onDismiss = {},
+                            account = Account("Parth"),
+                            connection = Connection.Offline,
+                            machines = listOf(machine),
+                            loaded = true,
+                            notice = null,
+                            onMachine = { tapped += it },
+                            onWake = { woken += it },
+                            onRetry = {},
+                            exportState = ExportState.Idle,
+                            exportOpenUnhandled = false,
+                            onExport = {},
+                            onShareExport = {},
+                            onOpenExport = {},
+                            onDismissExport = {},
+                            onShareDiagnostics = {},
+                            onSettings = {},
+                            onLogOut = {},
+                            updatedAt = null,
+                        )
+                    }
+                }
+            }
+        }
+        val width = compose.onRoot().getUnclippedBoundsInRoot().right
+        val nameText = compose.onNodeWithText("factory-aevum", useUnmergedTree = true).assertIsDisplayed()
+        val nameLayouts = mutableListOf<TextLayoutResult>()
+        nameText.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(nameLayouts)
+        val nameLayout = nameLayouts.single()
+        assertEquals("Machine name must stay on one line", 1, nameLayout.lineCount)
+        assertTrue("Machine name must not truncate to ellipsis at 2.0x", !nameLayout.isLineEllipsized(0))
+        val nameBounds = nameText.getUnclippedBoundsInRoot()
+        assertTrue("Machine name clipped past root width", nameBounds.right <= width)
+
+        val badgeText = compose.onNodeWithText("Droid Computer", useUnmergedTree = true).assertIsDisplayed()
+        val badgeLayouts = mutableListOf<TextLayoutResult>()
+        badgeText.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(badgeLayouts)
+        assertEquals("Kind badge must stay on one line", 1, badgeLayouts.single().lineCount)
+        assertTrue("Kind badge clipped past root width", badgeText.getUnclippedBoundsInRoot().right <= width)
+
+        val wake = compose.onNodeWithText("Wake").assertIsDisplayed()
+        val wakeBounds = wake.getUnclippedBoundsInRoot()
+        assertTrue("Wake button clipped past root width", wakeBounds.right <= width)
+        assertTrue("Wake touch target shorter than 48dp: ${wakeBounds.bottom - wakeBounds.top}", (wakeBounds.bottom - wakeBounds.top).value >= 48f)
+
+        wake.performClick()
+        assertEquals(listOf(MachineId("m1")), woken)
+        compose.onNodeWithText("factory-aevum").performClick()
+        assertEquals(listOf(MachineId("m1")), tapped)
     }
 }
