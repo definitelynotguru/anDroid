@@ -214,12 +214,14 @@
     <string name="session_copy_id">Copy Session ID</string>
     <string name="session_copy_directory">Copy Working Directory</string>
     <string name="session_details">Session details</string>
+    <string name="session_row_actions">Session actions</string>
     <string name="session_action_not_ready">Available once the session loads</string>
+    <string name="session_action_offline">Available when the computer is online</string>
     <string name="session_no_directory">The working directory is not known yet</string>
     <string name="session_rename_title">Rename session</string>
     <string name="session_fork_title">Fork session</string>
     <string name="session_archive_title">Archive this session?</string>
-    <string name="session_archive_body">It leaves Home and All sessions. Only desktop can unarchive it.</string>
+    <string name="session_archive_body">It leaves the sidebar and Search. Only desktop can unarchive it.</string>
     <string name="session_rename_placeholder">Session title</string>
     <string name="session_unknown">Unknown</string>
     <string name="session_detail_id">Session ID</string>
@@ -915,6 +917,10 @@
     <string name="tabletop_working_duration">%1$s · %2$s</string>
     <string name="tabletop_view_switcher">Top pane view</string>
     <string name="search_clear">Clear search</string>
+    <string name="search_placeholder_all">Search</string>
+    <string name="search_placeholder_pages">Search pages</string>
+    <string name="search_placeholder_settings">Search settings</string>
+    <string name="search_placeholder_actions">Search actions</string>
     <string name="search_scope_all">All</string>
     <string name="search_scope_sessions">Sessions</string>
     <string name="search_scope_pages">Pages</string>
@@ -953,6 +959,7 @@
     <string name="search_window_90d">90 days</string>
     <string name="search_relative_ago">%1$s ago</string>
     <string name="search_no_targets">No matching items.</string>
+    <string name="search_no_actions">No actions available right now.</string>
     <string name="search_action_clear_filters">Clear filters</string>
     <string name="search_action_clear_filters_body">Reset active session filters</string>
     <string name="search_action_all_history_body">Expand the look back window to All</string>

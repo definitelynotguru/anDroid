@@ -2,6 +2,8 @@ package dev.parthd.android.home
 
 import dev.parthd.android.MachineId
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,21 +23,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.OpenSession
+import dev.parthd.android.SessionKey
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PendingRequest
+import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -45,6 +58,7 @@ import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.ProjectGroup
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.components.PULL_INDICATOR_TAG
 import dev.parthd.android.ui.components.PullToRefresh
@@ -52,15 +66,23 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.NonBlankString
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -437,5 +459,144 @@ class HomeScreenTest {
         assertEquals(listOf(MachineId("m1")), woken)
         compose.onNodeWithText("factory-aevum").performClick()
         assertEquals(listOf(MachineId("m1")), tapped)
+    }
+
+    @Test
+    fun longPressingASidebarSessionOpensActionsWhileSingleTapStillOpensIt() {
+        val now = System.currentTimeMillis() / 1000
+        val row = session("s1", "Tidy old logs", now - 300)
+        val group = ProjectGroup(MachineId("box"), null, "/work/app", "app", listOf(row))
+        val opened = mutableListOf<String>()
+        var target by mutableStateOf<OpenSession?>(null)
+        val renamed = mutableListOf<Triple<MachineId, String, String>>()
+        val archived = mutableListOf<Pair<MachineId, String>>()
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(360.dp, 800.dp)) {
+                    Sidebar(
+                        sessions = SessionsState.Loaded(listOf(group)),
+                        account = Account("Parth"),
+                        connection = Connection.One("desktop daemon"),
+                        inboxCount = 0,
+                        onToggle = {},
+                        onNewSession = {},
+                        onSearch = {},
+                        onMissions = {},
+                        onInbox = {},
+                        onSession = { opened += it.id },
+                        onAccount = {},
+                        onSettings = {},
+                        onSessionLongPress = { target = OpenSession(it.machineId, it.id, it.title) },
+                    )
+                    SessionRowActionSheet(
+                        session = target,
+                        online = true,
+                        onRename = { m, s, title -> renamed += Triple(m, s, title) },
+                        onArchive = { m, s -> archived += m to s },
+                        onDismiss = { target = null },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Tidy old logs").performClick()
+        assertEquals(listOf("s1"), opened)
+        assertNull(target)
+
+        compose.onNodeWithText("Tidy old logs").performTouchInput { longClick() }
+        compose.onNodeWithText("Rename").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Archive").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Copy Session ID").assertIsDisplayed().assertIsEnabled()
+
+        compose.onNodeWithText("Rename").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Tidy old logs")).performTextReplacement("Cleaned logs")
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(listOf(Triple(MachineId("box"), "s1", "Cleaned logs")), renamed)
+        assertNull(target)
+
+        compose.onNodeWithText("Tidy old logs").performTouchInput { longClick() }
+        compose.onNodeWithText("Archive").performClick()
+        compose.onNodeWithText("Archive this session?").assertIsDisplayed()
+        compose.onNodeWithText("It leaves the sidebar and Search. Only desktop can unarchive it.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Home", substring = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Cancel").performClick()
+        assertTrue(archived.isEmpty())
+
+        compose.onNodeWithText("Tidy old logs").performTouchInput { longClick() }
+        compose.onNodeWithText("Archive").performClick()
+        compose.onNodeWithText("Archive").performClick()
+        assertEquals(listOf(MachineId("box") to "s1"), archived)
+    }
+
+    @Test
+    fun offlineSessionRowActionsDisableRenameAndArchiveWhileCopySessionIdStillCopies() {
+        var target by mutableStateOf<OpenSession?>(OpenSession(MachineId("box"), "session-abc-123", "Offline work"))
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(360.dp, 800.dp)) {
+                    SessionRowActionSheet(
+                        session = target,
+                        online = false,
+                        onRename = { _, _, _ -> },
+                        onArchive = { _, _ -> },
+                        onDismiss = { target = null },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Rename").assertIsNotEnabled()
+        compose.onNodeWithText("Archive").assertIsNotEnabled()
+        assertEquals(2, compose.onAllNodesWithText("Available when the computer is online").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Copy Session ID").assertIsEnabled().performClick()
+
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        compose.waitUntil(5_000) { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == "session-abc-123" }
+        assertNull(target)
+    }
+
+    @Test
+    fun rowRenameAndArchiveCallDaemonWithoutLoadingSessionAndPatchRepository() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.list_opened_sessions" to """{"sessions":[]}""",
+                    "daemon.list_available_sessions" to """{"sessions":[{"sessionId":"s-1","updatedAt":1700000100,"title":"Old title","cwd":"/repo"}],"hasMore":false}""",
+                    "daemon.rename_session" to """{"success":true}""",
+                    "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+                ),
+            )
+            val machineId = MachineId("box")
+            val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(machineId to daemons.connect(daemon)))
+            val repo = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1_000.seconds, availableInterval = 1_000.seconds)
+            val key = SessionKey(machineId, "s-1")
+            withTimeout(5_000) {
+                repo.state.first { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.map { s -> s.title } == listOf("Old title") }
+            }
+
+            assertEquals(SessionRowActionOutcome.Ok, renameSessionRow(connections, key, "New title", repo::markRenamed))
+            withTimeout(5_000) {
+                repo.state.first { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.map { s -> s.title } == listOf("New title") }
+            }
+            assertEquals("New title", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
+
+            assertEquals(SessionRowActionOutcome.Ok, archiveSessionRow(connections, key, repo::markArchived))
+            withTimeout(5_000) {
+                repo.state.first { (it as? SessionsState.Loaded)?.groups?.isEmpty() == true }
+            }
+            val archiveParams = daemon.calls.single { it.first == "daemon.archive_session" }.second
+            assertEquals("s-1", archiveParams.getValue("sessionId").jsonPrimitive.content)
+            assertNull(archiveParams["force"])
+            assertTrue("row actions must not load the session", daemon.calls.none { it.first == "daemon.load_session" })
+
+            connections.value = emptyMap()
+            assertEquals(SessionRowActionOutcome.Offline, renameSessionRow(connections, key, "Nope") { _, _ -> })
+            assertEquals(SessionRowActionOutcome.Offline, archiveSessionRow(connections, key) { _, _ -> })
+        } finally {
+            repoScope.cancel()
+            daemons.close()
+        }
     }
 }

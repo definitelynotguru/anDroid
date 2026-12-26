@@ -1,10 +1,13 @@
 package dev.parthd.android.home
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +18,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -56,12 +61,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -112,7 +122,13 @@ import kotlinx.coroutines.flow.collectLatest
 
 internal val STATUS_FILTERS = listOf(SessionStatus.Working, SessionStatus.WaitingForYou, SessionStatus.Unread, SessionStatus.Idle)
 
-internal enum class SearchScope { All, Sessions, Pages, Settings, Actions }
+internal enum class SearchScope(@StringRes val placeholder: Int, val showsSessions: Boolean) {
+    All(R.string.search_placeholder_all, showsSessions = true),
+    Sessions(R.string.all_sessions_search, showsSessions = true),
+    Pages(R.string.search_placeholder_pages, showsSessions = false),
+    Settings(R.string.search_placeholder_settings, showsSessions = false),
+    Actions(R.string.search_placeholder_actions, showsSessions = false),
+}
 
 enum class LookBackWindow(val days: Long?) {
     SevenDays(7),
@@ -158,7 +174,7 @@ internal fun filterSessions(
     sortBy: SessionSortBy = SessionSortBy.Recent,
 ): List<SessionSummary> {
     val filtered = sessions.filter {
-        val atMillis = it.activityAt * 1000
+        val atMillis = it.updatedAt * 1000
         (machineId == null || it.machineId == machineId) &&
             (project == null || it.cwd?.let(::lastSegment) == project) &&
             (status == null || it.status == status) &&
@@ -166,8 +182,8 @@ internal fun filterSessions(
             matchesLookBack(nowMillis, atMillis, lookBack)
     }
     return when (sortBy) {
-        SessionSortBy.Recent -> filtered.sortedWith(compareByDescending<SessionSummary> { it.activityAt }.thenBy { it.id })
-        SessionSortBy.Title -> filtered.sortedWith(compareBy<SessionSummary> { it.title.lowercase() }.thenByDescending { it.activityAt }.thenBy { it.id })
+        SessionSortBy.Recent -> filtered.sortedWith(compareByDescending<SessionSummary> { it.updatedAt }.thenBy { it.id })
+        SessionSortBy.Title -> filtered.sortedWith(compareBy<SessionSummary> { it.title.lowercase() }.thenByDescending { it.updatedAt }.thenBy { it.id })
     }
 }
 
@@ -214,10 +230,10 @@ private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSum
     val matched = search.matches.mapTo(mutableSetOf()) { it.key }
     return known
         .filter { it.machineId in titlesOnly && it.key !in matched && it.title.contains(search.query, ignoreCase = true) }
-        .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
+        .map { SearchMatch(it.machineId, it.id, it.title, it.updatedAt * 1000, null) }
 }
 
-private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt?.times(1000), match.updatedAt).maxOrNull()
+private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.updatedAt?.times(1000), match.updatedAt).maxOrNull()
 
 internal const val SEARCH_FILTERS_BUTTON_TAG = "search-filters-button"
 
@@ -241,6 +257,7 @@ fun AllSessionsScreen(
     initialQuery: String = "",
     initialLookBack: LookBackWindow = LookBackWindow.All,
     initialFiltersOpen: Boolean = false,
+    onSessionLongPress: ((machineId: MachineId, sessionId: String, title: String) -> Unit)? = null,
 ) {
     val known = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
     val colors = FactoryTheme.colors
@@ -313,8 +330,10 @@ fun AllSessionsScreen(
     val listedByKey = remember(known) { known.associateBy { it.key } }
 
     val queryText = query.text.toString().trim()
+    val canExpandHistory = lookBack != LookBackWindow.All || activityFilter.isNotEmpty()
     val localItems = localSearchItems(
         filtered = filtered,
+        canExpandHistory = canExpandHistory,
         onClearFilters = clearFilters,
         onSearchAllHistory = expandAllHistory,
     )
@@ -370,7 +389,10 @@ fun AllSessionsScreen(
     val covered = parentFocus.covered || filtersOpen
     var contentFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val searchFocus = remember { FocusRequester() }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Box(Modifier.fillMaxSize().background(colors.page)) {
+        LaunchedEffect(Unit) { if (!covered) searchFocus.requestFocus() }
         LaunchedEffect(covered) { if (covered && contentFocused) focusManager.clearFocus() }
         CompositionLocalProvider(
             LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
@@ -386,6 +408,8 @@ fun AllSessionsScreen(
             ) {
                 SearchTopBar(
                     state = query,
+                    placeholder = stringResource(effectiveScope.placeholder),
+                    focusRequester = searchFocus,
                     onClear = { query.clearText() },
                     onCancel = onBack,
                 )
@@ -407,7 +431,57 @@ fun AllSessionsScreen(
                     state = list,
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
-                    if (effectiveScope == SearchScope.All || effectiveScope == SearchScope.Sessions) {
+                    val showPages = onNavigateTarget != null && (effectiveScope == SearchScope.Pages || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedPages.isNotEmpty()))
+                    if (showPages) {
+                        item(key = "pages-header") {
+                            SearchSectionHeader(label = stringResource(R.string.search_section_pages), showFilterAction = false, filterActive = false, onOpenFilters = {})
+                        }
+                        if (matchedPages.isEmpty()) {
+                            item(key = "pages-empty") { Empty(stringResource(R.string.search_no_targets)) }
+                        } else {
+                            items(matchedPages, key = { it.id }) { item ->
+                                LocalTargetRow(item, queryText) {
+                                    item.target?.let(onNavigateTarget)
+                                    item.onLocalAction?.invoke()
+                                }
+                            }
+                        }
+                    }
+
+                    val showSettings = onNavigateTarget != null && (effectiveScope == SearchScope.Settings || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedSettings.isNotEmpty()))
+                    if (showSettings) {
+                        item(key = "settings-header") {
+                            SearchSectionHeader(label = stringResource(R.string.search_section_settings), showFilterAction = false, filterActive = false, onOpenFilters = {})
+                        }
+                        if (matchedSettings.isEmpty()) {
+                            item(key = "settings-empty") { Empty(stringResource(R.string.search_no_targets)) }
+                        } else {
+                            items(matchedSettings, key = { it.id }) { item ->
+                                LocalTargetRow(item, queryText) {
+                                    item.target?.let(onNavigateTarget)
+                                    item.onLocalAction?.invoke()
+                                }
+                            }
+                        }
+                    }
+
+                    val showActions = effectiveScope == SearchScope.Actions || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedActions.isNotEmpty())
+                    if (showActions) {
+                        item(key = "actions-header") {
+                            SearchSectionHeader(label = stringResource(R.string.search_section_actions), showFilterAction = false, filterActive = false, onOpenFilters = {})
+                        }
+                        if (matchedActions.isEmpty()) {
+                            item(key = "actions-empty") {
+                                Empty(stringResource(if (queryText.isEmpty()) R.string.search_no_actions else R.string.search_no_targets))
+                            }
+                        } else {
+                            items(matchedActions, key = { it.id }) { item ->
+                                LocalTargetRow(item, queryText) { item.onLocalAction?.invoke() }
+                            }
+                        }
+                    }
+
+                    if (effectiveScope.showsSessions) {
                         item(key = "sessions-header") {
                             SearchSectionHeader(
                                 label = if (exactTotalMatchCount != null) {
@@ -437,6 +511,7 @@ fun AllSessionsScreen(
                                                         session = session,
                                                         machine = names[session.machineId] ?: session.machineId.value,
                                                         nowSeconds = now,
+                                                        onLongClick = onSessionLongPress?.let { handler -> { handler(session.machineId, session.id, session.title) } },
                                                         onClick = { onOpen(session.machineId, session.id, session.title) },
                                                     )
                                                 }
@@ -452,6 +527,7 @@ fun AllSessionsScreen(
                                                             session = session,
                                                             machine = names[session.machineId] ?: session.machineId.value,
                                                             nowSeconds = now,
+                                                            onLongClick = onSessionLongPress?.let { handler -> { handler(session.machineId, session.id, session.title) } },
                                                             onClick = { onOpen(session.machineId, session.id, session.title) },
                                                         )
                                                     }
@@ -469,6 +545,7 @@ fun AllSessionsScreen(
                                                             session = session,
                                                             machine = null,
                                                             nowSeconds = now,
+                                                            onLongClick = onSessionLongPress?.let { handler -> { handler(session.machineId, session.id, session.title) } },
                                                             onClick = { onOpen(session.machineId, session.id, session.title) },
                                                         )
                                                     }
@@ -543,6 +620,7 @@ fun AllSessionsScreen(
                                                 atMillis = matchTime(match, listedSession),
                                                 nowSeconds = now,
                                                 highlighted = index == 0,
+                                                onLongClick = onSessionLongPress?.let { handler -> { handler(match.machineId, match.sessionId, title) } },
                                                 onClick = { onOpen(match.machineId, match.sessionId, title) },
                                             )
                                         }
@@ -565,6 +643,7 @@ fun AllSessionsScreen(
                                                     atMillis = matchTime(match, listedSession),
                                                     nowSeconds = now,
                                                     highlighted = match.key == topMatchKey,
+                                                    onLongClick = onSessionLongPress?.let { handler -> { handler(match.machineId, match.sessionId, title) } },
                                                     onClick = { onOpen(match.machineId, match.sessionId, title) },
                                                 )
                                             }
@@ -589,13 +668,14 @@ fun AllSessionsScreen(
                                                     atMillis = matchTime(match, listedSession),
                                                     nowSeconds = now,
                                                     highlighted = match.key == topMatchKey,
+                                                    onLongClick = onSessionLongPress?.let { handler -> { handler(match.machineId, match.sessionId, title) } },
                                                     onClick = { onOpen(match.machineId, match.sessionId, title) },
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                if (shownMatches.isNotEmpty() || lookBack != LookBackWindow.All || activityFilter.isNotEmpty()) {
+                                if (canExpandHistory) {
                                     item(key = "search-all-history") {
                                         SearchAllHistoryRow(onClick = expandAllHistory)
                                     }
@@ -603,56 +683,10 @@ fun AllSessionsScreen(
                             }
                         }
                     }
-
-                    val showPages = onNavigateTarget != null && (effectiveScope == SearchScope.Pages || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedPages.isNotEmpty()))
-                    if (showPages) {
-                        item(key = "pages-header") {
-                            SearchSectionHeader(label = stringResource(R.string.search_section_pages), showFilterAction = false, filterActive = false, onOpenFilters = {})
-                        }
-                        if (matchedPages.isEmpty()) {
-                            item(key = "pages-empty") { Empty(stringResource(R.string.search_no_targets)) }
-                        } else {
-                            items(matchedPages, key = { it.id }) { item ->
-                                LocalTargetRow(item, queryText) {
-                                    item.target?.let(onNavigateTarget)
-                                    item.onLocalAction?.invoke()
-                                }
-                            }
-                        }
-                    }
-
-                    val showSettings = onNavigateTarget != null && (effectiveScope == SearchScope.Settings || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedSettings.isNotEmpty()))
-                    if (showSettings) {
-                        item(key = "settings-header") {
-                            SearchSectionHeader(label = stringResource(R.string.search_section_settings), showFilterAction = false, filterActive = false, onOpenFilters = {})
-                        }
-                        if (matchedSettings.isEmpty()) {
-                            item(key = "settings-empty") { Empty(stringResource(R.string.search_no_targets)) }
-                        } else {
-                            items(matchedSettings, key = { it.id }) { item ->
-                                LocalTargetRow(item, queryText) {
-                                    item.target?.let(onNavigateTarget)
-                                    item.onLocalAction?.invoke()
-                                }
-                            }
-                        }
-                    }
-
-                    val showActions = effectiveScope == SearchScope.Actions || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedActions.isNotEmpty())
-                    if (showActions) {
-                        item(key = "actions-header") {
-                            SearchSectionHeader(label = stringResource(R.string.search_section_actions), showFilterAction = false, filterActive = false, onOpenFilters = {})
-                        }
-                        if (matchedActions.isEmpty()) {
-                            item(key = "actions-empty") { Empty(stringResource(R.string.search_no_targets)) }
-                        } else {
-                            items(matchedActions, key = { it.id }) { item ->
-                                LocalTargetRow(item, queryText) { item.onLocalAction?.invoke() }
-                            }
-                        }
-                    }
                 }
-                LookBackBar(selected = lookBack, onSelect = pickLookBack)
+                if (effectiveScope.showsSessions && !imeVisible) {
+                    LookBackBar(selected = lookBack, onSelect = pickLookBack)
+                }
             }
         }
 
@@ -683,6 +717,8 @@ fun AllSessionsScreen(
 @Composable
 private fun SearchTopBar(
     state: TextFieldState,
+    placeholder: String,
+    focusRequester: FocusRequester,
     onClear: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -698,7 +734,7 @@ private fun SearchTopBar(
     ) {
         BasicTextField(
             state = state,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).focusRequester(focusRequester),
             textStyle = style,
             lineLimits = TextFieldLineLimits.SingleLine,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
@@ -723,7 +759,7 @@ private fun SearchTopBar(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (state.text.isEmpty()) {
                             BasicText(
-                                stringResource(R.string.all_sessions_search),
+                                placeholder,
                                 style = style.copy(color = colors.textTertiary),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -926,22 +962,36 @@ private fun GroupSubheader(title: String) {
 private fun sessionItemKey(machineId: MachineId, sessionId: String): String =
     "${machineId.value.length}:${machineId.value}:$sessionId"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchSessionRow(
     session: SessionSummary,
     machine: String?,
     nowSeconds: Long,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    val age = relativeAge(nowSeconds, session.activityAt)
+    val haptics = LocalHapticFeedback.current
+    val actionsLabel = stringResource(R.string.session_row_actions)
+    val age = relativeAge(nowSeconds, session.updatedAt)
     val ageText = if (age == "now") age else stringResource(R.string.search_relative_ago, age)
     val meta = listOfNotNull(session.cwd?.let(::lastSegment), machine, ageText).joinToString(" · ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClickLabel = onLongClick?.let { actionsLabel },
+                onLongClick = onLongClick?.let { trigger ->
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        trigger()
+                    }
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
@@ -991,6 +1041,7 @@ private fun SearchSessionRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchMatchRow(
     match: SearchMatch,
@@ -1001,26 +1052,40 @@ private fun SearchMatchRow(
     atMillis: Long?,
     nowSeconds: Long,
     highlighted: Boolean,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val actionsLabel = stringResource(R.string.session_row_actions)
     val highlightColor = if (colors.isDark) colors.accentFill else colors.accentText
     val ageText = atMillis?.let {
         val age = relativeAge(nowSeconds, it / 1000)
         if (age == "now") age else stringResource(R.string.search_relative_ago, age)
     }
     val meta = listOfNotNull(projectName, machineName?.takeIf { it.isNotBlank() }, ageText).joinToString(" · ")
+    val press = Modifier.combinedClickable(
+        role = Role.Button,
+        onClick = onClick,
+        onLongClickLabel = onLongClick?.let { actionsLabel },
+        onLongClick = onLongClick?.let { trigger ->
+            {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                trigger()
+            }
+        },
+    )
     val cardModifier = if (highlighted) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .background(colors.surface, RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(press)
             .padding(horizontal = 10.dp, vertical = 10.dp)
     } else {
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(press)
             .padding(horizontal = 18.dp, vertical = 10.dp)
     }
     Row(
@@ -1497,6 +1562,7 @@ private fun FilterChoiceRow(label: String, selected: Boolean, multiSelect: Boole
 @Composable
 private fun localSearchItems(
     filtered: Boolean,
+    canExpandHistory: Boolean,
     onClearFilters: () -> Unit,
     onSearchAllHistory: () -> Unit,
 ): List<LocalSearchItem> {
@@ -1573,7 +1639,9 @@ private fun localSearchItems(
             keywords = "settings notifications alerts foreground",
             target = SearchTarget.SettingsNotifications,
         ),
-        LocalSearchItem(
+    )
+    if (canExpandHistory) {
+        items += LocalSearchItem(
             id = "action-all-history",
             scope = SearchScope.Actions,
             icon = R.drawable.ic_clock,
@@ -1581,8 +1649,8 @@ private fun localSearchItems(
             subtitle = stringResource(R.string.search_action_all_history_body),
             keywords = "search all history look back window",
             onLocalAction = onSearchAllHistory,
-        ),
-    )
+        )
+    }
     if (filtered) {
         items += LocalSearchItem(
             id = "action-clear-filters",
