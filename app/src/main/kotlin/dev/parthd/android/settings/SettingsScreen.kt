@@ -1,5 +1,6 @@
 package dev.parthd.android.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -91,6 +92,7 @@ import dev.parthd.protocol.SessionSettings
 /** Where the Org group sends the user, since the app has no data source for organization settings. */
 const val ORG_SETTINGS_URL = "https://app.factory.ai/settings/organization"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsScreen(
     account: Account,
@@ -126,17 +128,32 @@ internal fun SettingsScreen(
             Chevron()
         }
         GroupLabel(stringResource(R.string.settings_this_device))
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { StatusDot(connectionColor(connection)) }
             Spacer(Modifier.width(12.dp))
-            BasicText(stringResource(R.string.settings_connection), Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
-            BasicText(
-                connectionText(connection),
-                Modifier.padding(start = 8.dp),
-                style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            FlowRow(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    stringResource(R.string.settings_connection),
+                    Modifier.padding(end = 8.dp),
+                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                    connectionText(connection),
+                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         NavRow(R.drawable.ic_bell, stringResource(R.string.settings_notifications), onNotifications, help = stringResource(R.string.settings_notifications_help), external = true)
         NavRow(R.drawable.ic_palette, stringResource(R.string.settings_appearance), onAppearance, value = settings.appearance.preset(dark).label)
@@ -322,6 +339,7 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
     val colors = FactoryTheme.colors
     val current = settings.appearance.preset(dark)
     var listing by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = !LocalSurfaceFocus.current.covered && listing) { listing = false }
     Page(stringResource(R.string.settings_appearance), onBack, rememberScrollState()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Heading(stringResource(if (dark) R.string.settings_dark_theme else R.string.settings_light_theme))
@@ -451,7 +469,11 @@ private fun Rule() = Box(Modifier.fillMaxWidth().height(1.dp).background(Factory
 @Composable
 private fun ValueRow(label: String, help: String?, value: @Composable () -> Unit) {
     val colors = FactoryTheme.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
             help?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
@@ -462,9 +484,12 @@ private fun ValueRow(label: String, help: String?, value: @Composable () -> Unit
 }
 
 @Composable
-private fun ColorValue(color: Color) = Field {
+private fun ColorValue(color: Color) = Row(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
     Box(Modifier.size(14.dp).background(color, FactoryTheme.shapes.control).border(1.dp, FactoryTheme.colors.borderInner, FactoryTheme.shapes.control))
-    BasicText("#%06X".format(color.toArgb() and 0xFFFFFF), style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textPrimary))
+    BasicText("#%06X".format(color.toArgb() and 0xFFFFFF), style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary))
 }
 
 @Composable
