@@ -12,6 +12,7 @@ import dev.parthd.android.SessionKey
 internal data class SessionDraft(
     val text: String = "",
     val attachments: List<Attachment> = emptyList(),
+    val retry: RetryAttempt? = null,
 ) {
     val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty()
 
@@ -53,7 +54,7 @@ internal class SessionDraftStore(
         synchronized(lock) {
             if (closed) return
             val normalized = if (draft.attachments.isNotEmpty() && attachmentBytes(draft.attachments) > maxAttachmentBytes) {
-                draft.copy(attachments = emptyList())
+                draft.copy(attachments = emptyList(), retry = null)
             } else {
                 draft
             }
@@ -66,8 +67,8 @@ internal class SessionDraftStore(
         }
     }
 
-    fun put(key: SessionKey, text: String, attachments: List<Attachment> = emptyList()) =
-        put(key, SessionDraft(text, attachments))
+    fun put(key: SessionKey, text: String, attachments: List<Attachment> = emptyList(), retry: RetryAttempt? = null) =
+        put(key, SessionDraft(text, attachments, retry))
 
     fun clear(key: SessionKey) {
         synchronized(lock) { drafts.remove(key) }
@@ -94,6 +95,12 @@ internal class SessionDraftStore(
                 if (text.isEmpty() || text.length > remaining) continue
                 val encoded = encodeKey(key)
                 out.putString(encoded, text)
+                if (draft.attachments.isEmpty()) {
+                    draft.retry?.let { retry ->
+                        out.putString("$PREFIX_RETRY_ID$encoded", retry.messageId)
+                        out.putString("$PREFIX_RETRY_FP$encoded", retry.fingerprint)
+                    }
+                }
                 order.add(encoded)
                 remaining -= text.length
             }
@@ -115,7 +122,10 @@ internal class SessionDraftStore(
                 val key = decodeKey(rawKey) ?: continue
                 val text = saved.getString(rawKey) ?: continue
                 if (text.isNotEmpty() && key !in drafts) {
-                    drafts[key] = SessionDraft(text = text)
+                    val retryId = saved.getString("$PREFIX_RETRY_ID$rawKey")
+                    val retryFp = saved.getString("$PREFIX_RETRY_FP$rawKey")
+                    val retry = if (!retryId.isNullOrEmpty() && !retryFp.isNullOrEmpty()) RetryAttempt(retryId, retryFp) else null
+                    drafts[key] = SessionDraft(text = text, retry = retry)
                 }
             }
             trimLocked()
@@ -138,7 +148,7 @@ internal class SessionDraftStore(
             if (entry.value.text.isEmpty()) {
                 iter.remove()
             } else {
-                entry.setValue(entry.value.copy(attachments = emptyList()))
+                entry.setValue(entry.value.copy(attachments = emptyList(), retry = null))
             }
         }
     }
@@ -150,6 +160,8 @@ internal class SessionDraftStore(
         internal const val REGISTRY_KEY = "chat-session-drafts"
         private const val KEY_ACCOUNT_ID = "account_id"
         private const val KEY_ORDER = "order"
+        private const val PREFIX_RETRY_ID = "retry_id:"
+        private const val PREFIX_RETRY_FP = "retry_fp:"
 
         internal fun attachmentBytes(attachments: List<Attachment>): Long = attachments.sumOf { item ->
             when (item) {

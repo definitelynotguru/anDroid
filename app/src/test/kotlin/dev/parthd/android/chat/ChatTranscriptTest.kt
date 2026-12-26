@@ -228,6 +228,29 @@ class ChatTranscriptTest {
     }
 
     @Test
+    fun transcriptOutputSignatureDetectsSameLengthGroupedAndToolOutputChanges() {
+        val run1 = TranscriptItem.ToolRun("r1", "Read", "Read", "a.kt", ToolStatus.Done, result = "TEXT1")
+        val run2 = run1.copy(result = "TEXT2")
+        assertTrue(
+            "same-length ExploredGroup result change must alter signature",
+            transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(run1)))) !=
+                transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(run2)))),
+        )
+
+        val mid1 = TranscriptItem.ToolRun("r2", "Read", "Read", "b.kt", ToolStatus.Done, result = "abc1xyz")
+        val mid2 = mid1.copy(result = "abc2xyz")
+        assertTrue(
+            "interior same-length ExploredGroup result change must alter signature",
+            transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(mid1)))) !=
+                transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(mid2)))),
+        )
+        assertTrue(
+            "interior same-length ToolRun result change must alter signature",
+            transcriptOutputSignature(listOf(mid1)) != transcriptOutputSignature(listOf(mid2)),
+        )
+    }
+
+    @Test
     fun aReaderInScrollbackStaysThereAcrossRecreation() {
         var items by mutableStateOf<List<TranscriptItem>>(messages(60))
         val restoration = StateRestorationTester(compose)

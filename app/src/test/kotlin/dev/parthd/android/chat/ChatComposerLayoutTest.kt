@@ -460,4 +460,72 @@ class ChatComposerLayoutTest {
         compose.waitForIdle()
         assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("/compress ")).fetchSemanticsNodes().size)
     }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun landscapeTightHeightPrioritizesSuggestionsOverRefusedFirstTurnBanner() {
+        val filesJson = """{"files":["src/main/kotlin/File1.kt","src/main/kotlin/File2.kt"]}"""
+        val daemon = ScriptedDaemon(
+            transcript = "[]",
+            answers = mapOf(
+                "daemon.list_files" to filesJson,
+                "daemon.search_files" to filesJson,
+            ),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val turns = MutableStateFlow(
+            listOf(FirstTurn("a1", "Earlier refused prompt", "box", "/repo", phase = FirstTurnPhase.Refused(SESSION, "daemon busy"))),
+        )
+        val chat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf(MachineId("box") to connection)),
+            syntheticCredentials,
+            broker,
+            scope,
+            firstTurns = turns,
+        )
+        cleanups += { chat.close() }
+        runBlocking {
+            chat.status.await { it == ChatStatus.Ready }
+            chat.state.await { it.settings != null }
+        }
+        compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasSetTextAction() and hasText("Earlier refused prompt")).fetchSemanticsNodes().isNotEmpty()
+        }
+        chat.attach(listOf(PickedFile("report.txt", "text/plain", 6L) { "report".toByteArray() }))
+        runBlocking { chat.draft.await { it.pending == 0 && it.items.size == 1 } }
+        // Clear the refused prompt so it becomes the tall separate Retry/Discard banner above the composer.
+        compose.onNode(hasSetTextAction()).performTextReplacement("")
+        compose.waitForIdle()
+        compose.onNodeWithText("Earlier refused prompt").assertIsDisplayed()
+
+        val imeDp = 190
+        dispatchIme(imeDp)
+        val visibleBottom = (360 - imeDp).dp
+
+        compose.onNode(hasSetTextAction()).performTextInput("/")
+        compose.waitForIdle()
+        val slashRow = compose.onNodeWithText("/compress")
+        slashRow.assertIsDisplayed()
+        val slashBounds = slashRow.getBoundsInRoot()
+        assertTrue("/ row starved by refused-first-turn banner: $slashBounds", (slashBounds.bottom - slashBounds.top) >= 44.dp)
+        assertTrue("/ row fell behind IME: $slashBounds", slashBounds.bottom <= visibleBottom + 1.dp)
+        slashRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("/compress ")).fetchSemanticsNodes().size)
+
+        // Open `@` with the refused-first-turn banner competing for tight landscape height.
+        compose.onNode(hasSetTextAction()).performTextReplacement("@")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("src/main/kotlin/File1.kt").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        val mentionRow = compose.onNodeWithText("src/main/kotlin/File1.kt")
+        mentionRow.assertIsDisplayed()
+        val mentionBounds = mentionRow.getBoundsInRoot()
+        assertTrue("@ row starved by refused-first-turn banner: $mentionBounds", (mentionBounds.bottom - mentionBounds.top) >= 44.dp)
+        mentionRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("@src/main/kotlin/File1.kt ")).fetchSemanticsNodes().size)
+    }
 }

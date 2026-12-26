@@ -422,4 +422,87 @@ class DraftRestoreTest {
         compose.waitForIdle()
         assertEquals("", observed)
     }
+
+    @Test
+    fun restoredRetryDraftSurvivesLeavingAndReturningToChat(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to firstConn))
+        val store = SessionDraftStore("acct-a")
+        var active by mutableStateOf<ChatController?>(ChatController("box", SESSION, connections, syntheticCredentials, broker, scope))
+        val firstChat = active!!
+        var reopened: ChatController? = null
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        active?.let { ChatScreen(it, "Retry", onBack = { active = null }) }
+                    }
+                }
+            }
+            firstChat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Retry after drop")
+            firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            firstChat.draft.await { it.pending == 0 && it.items.size == 1 }
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (dropping.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val lostId = dropping.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+
+            connections.value = emptyMap()
+            firstConn.connection.close()
+            held.countDown()
+            compose.waitUntil(5_000) {
+                firstChat.draft.value.items.size == 1 &&
+                    compose.onAllNodes(hasSetTextAction() and hasText("Retry after drop")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+
+            active = null
+            compose.waitForIdle()
+            firstChat.close()
+
+            val after = ScriptedDaemon("[]")
+            connections.value = mapOf(MachineId("box") to daemons.connect(after))
+            reopened = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+            active = reopened
+            reopened.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Retry after drop")).fetchSemanticsNodes().size)
+            compose.onNodeWithText("notes.txt").assertIsDisplayed()
+
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (after.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val retriedId = after.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+            assertEquals("leaving and returning with a restored retry draft must preserve its retry messageId", lostId, retriedId)
+
+            val savedKey = SessionKey(MachineId("box"), "s-retry-saved")
+            val retry = RetryAttempt("msg-1", "fp-1")
+            store.put(savedKey, "Text only retry", retry = retry)
+            val attachKey = SessionKey(MachineId("box"), "s-retry-attach")
+            val doc = Attachment.Document("d1", "a.txt", DocumentKind.Text, "hi".toByteArray())
+            store.put(attachKey, "With attachment", listOf(doc), retry = RetryAttempt("msg-2", "fp-2"))
+            val saved = store.saveState()
+
+            val restoredSame = SessionDraftStore("acct-a")
+            restoredSame.restoreState(saved)
+            assertEquals(retry, restoredSame.get(savedKey).retry)
+            assertEquals(null, restoredSame.get(attachKey).retry)
+            assertEquals("With attachment", restoredSame.get(attachKey).text)
+
+            val restoredOther = SessionDraftStore("acct-b")
+            restoredOther.restoreState(saved)
+            assertTrue(restoredOther.get(savedKey).isEmpty)
+        } finally {
+            firstChat.close()
+            reopened?.close()
+        }
+    }
 }

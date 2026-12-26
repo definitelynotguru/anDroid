@@ -59,7 +59,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -354,28 +353,39 @@ private fun ChatScreenBody(
                 }
             }
     }
-    val draftStore = LocalSessionDraftStore.current
-    val initialDraft = remember(draftStore, controller) {
-        val saved = draftStore?.get(controller.key) ?: SessionDraft.Empty
-        if (saved.attachments.isNotEmpty() && controller.draft.value.items.isEmpty() && controller.draft.value.pending == 0) {
-            controller.restoreAttachments(saved.attachments)
-        }
-        saved
-    }
-    val attached by controller.draft.collectAsStateWithLifecycle()
-    val draft = remember(controller) { TextFieldState(initialText = initialDraft.text) }
-    var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
-        mutableStateOf<RetryAttempt?>(null)
-    }
-    DisposableEffect(controller) {
-        val dispose = controller.onAttachmentEdit { restoredRetry = null }
-        onDispose(dispose)
-    }
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
     val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
+    val draftStore = LocalSessionDraftStore.current
+    val initialDraft = remember(draftStore, controller) {
+        val saved = draftStore?.get(controller.key) ?: SessionDraft.Empty
+        if (saved.attachments.isNotEmpty()) {
+            if (controller.draft.value.items.isEmpty() && controller.draft.value.pending == 0) {
+                controller.restoreAttachments(saved.attachments)
+                saved
+            } else {
+                saved.copy(attachments = emptyList(), retry = null)
+            }
+        } else {
+            saved
+        }
+    }
+    val attached by controller.draft.collectAsStateWithLifecycle()
+    val draft = remember(controller) {
+        val initialText = initialDraft.text.ifEmpty {
+            firstTurn?.takeIf { it.attempt == firstTurnInComposer }?.text.orEmpty()
+        }
+        TextFieldState(initialText = initialText)
+    }
+    var restoredRetry by remember(controller) {
+        mutableStateOf(if (initialDraft.text.isNotEmpty() || initialDraft.attachments.isNotEmpty()) initialDraft.retry else null)
+    }
+    DisposableEffect(controller) {
+        val dispose = controller.onAttachmentEdit { restoredRetry = null }
+        onDispose(dispose)
+    }
     val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
         // Read `attached` so snapshotFlow reacts to attachment edits while using the live StateFlow
         // value so synchronous clears on send or archive cannot write stale attachments on dispose.
@@ -384,10 +394,10 @@ private fun ChatScreenBody(
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
-        if (ownedByFirstTurn || restoredRetry != null) {
+        if (ownedByFirstTurn) {
             SessionDraft.Empty
         } else {
-            SessionDraft(current, controller.draft.value.items)
+            SessionDraft(current, controller.draft.value.items, restoredRetry)
         }
     }
     LaunchedEffect(draftStore, controller.key, draft) {
@@ -424,7 +434,12 @@ private fun ChatScreenBody(
             firstTurnInComposer = null
             return@LaunchedEffect
         }
-        if (waiting.attempt == shownFirstTurn) return@LaunchedEffect
+        if (waiting.attempt == shownFirstTurn) {
+            if (firstTurnInComposer == waiting.attempt && draft.text.isEmpty() && restoredRetry == null) {
+                draft.setTextAndPlaceCursorAtEnd(waiting.text)
+            }
+            return@LaunchedEffect
+        }
         shownFirstTurn = waiting.attempt
         saveFailed = false
         if (draft.text.isBlank()) {
@@ -749,12 +764,17 @@ private fun ChatScreenBody(
                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
             )
         }
-        if (state.queued.isNotEmpty() && !suggestionOpen) {
+        if (state.queued.isNotEmpty() && (!scrollableQueued || !suggestionOpen)) {
             QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
         }
+    }
+
+    val renderSuggestions: @Composable () -> Unit = {
         if (permission == null && question == null) {
-            SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
-            MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
+            Column(Modifier.fillMaxWidth()) {
+                SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
+                MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
+            }
         }
     }
 
@@ -960,7 +980,10 @@ private fun ChatScreenBody(
                         ) { renderPane(openTab) }
                     }
                 },
-                bannersAboveComposer = { renderBannersAboveComposer(false) },
+                bannersAboveComposer = {
+                    renderBannersAboveComposer(false)
+                    renderSuggestions()
+                },
                 composer = { renderComposer(pendingPermission || pendingQuestion, false) },
             )
         } else {
@@ -1020,6 +1043,9 @@ private fun ChatScreenBody(
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         renderBannersAboveComposer(true)
                     }
+                },
+                suggestions = {
+                    renderSuggestions()
                 },
                 composer = {
                     renderComposer(true, true)
@@ -1735,6 +1761,7 @@ private fun ChatScreenLayout(
     transcript: @Composable () -> Unit,
     chips: @Composable () -> Unit,
     banners: @Composable () -> Unit,
+    suggestions: @Composable () -> Unit,
     composer: @Composable () -> Unit,
 ) {
     val bodyStyle = FactoryTheme.type.body
@@ -1746,6 +1773,7 @@ private fun ChatScreenLayout(
             Box(Modifier.fillMaxSize()) { transcript() }
             Box(Modifier.fillMaxWidth()) { chips() }
             Box(Modifier.fillMaxWidth().clipToBounds()) { banners() }
+            Box(Modifier.fillMaxWidth().clipToBounds()) { suggestions() }
             Box(Modifier.fillMaxWidth()) { composer() }
         },
     ) { measurables, constraints ->
@@ -1780,7 +1808,7 @@ private fun ChatScreenLayout(
         val availableAbovePad = (bodyHeight - effectiveBottomPad).coerceAtLeast(0)
 
         val tightSuggestion = suggestionOpen && availableAbovePad < minComposerPx + minMenuRowPx + gapPx
-        val bannersGapPx = if (tightSuggestion) 4.dp.roundToPx() else gapPx
+        val suggestionsGapPx = if (tightSuggestion) 4.dp.roundToPx() else gapPx
 
         // Measure composer first so banners, suggestion menus, and chips never starve the text field;
         // when both attachments and a suggestion menu compete in tight landscape height, share space
@@ -1788,33 +1816,48 @@ private fun ChatScreenLayout(
         val composerMaxH = if (suggestionOpen) {
             if (tightSuggestion) {
                 val tightFloor = composerTightInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
-                (availableAbovePad - minMenuRowPx - bannersGapPx)
+                (availableAbovePad - minMenuRowPx - suggestionsGapPx)
                     .coerceIn(minOf(tightFloor, availableAbovePad), minOf(minComposerPx, availableAbovePad))
             } else {
-                maxOf(minComposerPx, availableAbovePad - minMenuPx - bannersGapPx).coerceAtMost(availableAbovePad)
+                maxOf(minComposerPx, availableAbovePad - minMenuPx - suggestionsGapPx).coerceAtMost(availableAbovePad)
             }
         } else {
             availableAbovePad
         }
-        val composerP = measurables[5].measure(
+        val composerP = measurables[6].measure(
             Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = composerMaxH),
         )
 
-        val bannersGapIfShown = if (composerP.height > 0) bannersGapPx else 0
-        val bannersBudget = (availableAbovePad - composerP.height - bannersGapIfShown).coerceAtLeast(0)
-        val bannersP = measurables[4].measure(
-            Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = bannersBudget),
+        // Measure suggestions ahead of competing banners so refused-first-turn or status banners
+        // cannot starve `/` or `@` rows in tight landscape height.
+        val suggestionsGapIfShown = if (composerP.height > 0) suggestionsGapPx else 0
+        val suggestionsBudget = (availableAbovePad - composerP.height - suggestionsGapIfShown).coerceAtLeast(0)
+        val suggestionsP = measurables[5].measure(
+            Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = suggestionsBudget),
         )
-        val bannersUsed = if (bannersP.height > 0) bannersP.height + bannersGapIfShown else 0
+        val suggestionsUsed = if (suggestionsP.height > 0) suggestionsP.height + suggestionsGapIfShown else 0
 
-        val chipsGapIfShown = if (composerP.height > 0 || bannersP.height > 0) gapPx else 0
-        val chipsBudget = (availableAbovePad - composerP.height - bannersUsed - chipsGapIfShown).coerceAtLeast(0)
+        val bannersGapIfShown = if (composerP.height > 0 || suggestionsP.height > 0) gapPx else 0
+        val bannersBudget = (availableAbovePad - composerP.height - suggestionsUsed - bannersGapIfShown).coerceAtLeast(0)
+        val bannersP = measurables[4].measure(
+            Constraints(
+                minWidth = colWidth,
+                maxWidth = colWidth,
+                minHeight = 0,
+                maxHeight = if (suggestionsP.height > 0) availableAbovePad else bannersBudget,
+            ),
+        )
+        val placeBanners = bannersP.height > 0 && (suggestionsP.height == 0 || bannersP.height <= bannersBudget)
+        val bannersUsed = if (placeBanners) bannersP.height + bannersGapIfShown else 0
+
+        val chipsGapIfShown = if (composerP.height > 0 || suggestionsP.height > 0 || placeBanners) gapPx else 0
+        val chipsBudget = (availableAbovePad - composerP.height - suggestionsUsed - bannersUsed - chipsGapIfShown).coerceAtLeast(0)
         val chipsP = measurables[3].measure(
             Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = chipsBudget),
         )
         val chipsUsed = if (chipsP.height > 0) chipsP.height + chipsGapIfShown else 0
 
-        val transcriptHeight = (availableAbovePad - composerP.height - bannersUsed - chipsUsed).coerceAtLeast(0)
+        val transcriptHeight = (availableAbovePad - composerP.height - suggestionsUsed - bannersUsed - chipsUsed).coerceAtLeast(0)
         val transcriptP = measurables[2].measure(Constraints.fixed(width, transcriptHeight))
 
         layout(width, height) {
@@ -1826,9 +1869,13 @@ private fun ChatScreenLayout(
                 chipsP.placeRelative(colX, y)
                 y += chipsUsed
             }
-            if (bannersP.height > 0) {
+            if (placeBanners) {
                 bannersP.placeRelative(colX, y)
                 y += bannersUsed
+            }
+            if (suggestionsP.height > 0) {
+                suggestionsP.placeRelative(colX, y)
+                y += suggestionsUsed
             }
             if (composerP.height > 0) {
                 composerP.placeRelative(colX, y)
@@ -1926,12 +1973,9 @@ internal fun Transcript(
 private fun mixHash(hash: Long, value: Long): Long = (hash xor value) * 1099511628211L
 
 private fun mixTextHash(hash: Long, text: String): Long {
-    val len = text.length
-    var h = mixHash(hash, len.toLong())
-    if (len > 0) {
-        h = mixHash(h, text[0].code.toLong())
-        h = mixHash(h, text[len ushr 1].code.toLong())
-        h = mixHash(h, text[len - 1].code.toLong())
+    var h = mixHash(hash, text.length.toLong())
+    for (i in text.indices) {
+        h = mixHash(h, text[i].code.toLong())
     }
     return h
 }
@@ -1944,7 +1988,7 @@ internal fun transcriptOutputSignature(items: List<TranscriptItem>): Long? {
             is TranscriptItem.UserMessage -> {
                 var x = mixHash(h, 1L)
                 x = mixHash(x, item.key.hashCode().toLong())
-                x = mixHash(x, item.text.length.toLong())
+                x = mixTextHash(x, item.text)
                 x = mixHash(x, item.images.size.toLong())
                 mixHash(x, item.files.size.toLong())
             }
@@ -1977,7 +2021,7 @@ internal fun transcriptOutputSignature(items: List<TranscriptItem>): Long? {
                     val run = item.runs[j]
                     x = mixHash(x, run.key.hashCode().toLong())
                     x = mixHash(x, run.status.ordinal.toLong())
-                    x = mixHash(x, run.result?.length?.toLong() ?: -1L)
+                    x = run.result?.let { mixTextHash(x, it) } ?: mixHash(x, -1L)
                 }
                 x
             }
@@ -2062,11 +2106,6 @@ internal fun formatDuration(ms: Long): String {
         else -> "${seconds / 60}m ${seconds % 60}s"
     }
 }
-
-private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
-    save = { it?.let { listOf(it.messageId, it.fingerprint) } ?: emptyList() },
-    restore = { if (it.size == 2) RetryAttempt(it[0], it[1]) else null },
-)
 
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
