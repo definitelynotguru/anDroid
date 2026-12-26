@@ -1,9 +1,13 @@
 package dev.parthd.android.home
 
+import android.content.ClipData
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +33,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,11 +43,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -58,8 +71,14 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.MachineId
+import dev.parthd.android.OpenSession
 import dev.parthd.android.R
+import dev.parthd.android.SessionKey
 import dev.parthd.android.SidebarToggle
+import dev.parthd.android.chat.ArchiveConfirm
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.RenameSession
+import dev.parthd.android.chat.clipSafeText
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
@@ -68,6 +87,7 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.relativeAge
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.PullToRefresh
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
@@ -76,8 +96,17 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.workstreams.WORKSTREAMS_SECTION_TAG
 import dev.parthd.android.workstreams.symbolIcon
 import dev.parthd.android.workstreams.working
+import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.RenameSessionParams
+import dev.parthd.protocol.RpcOutcome
 import dev.parthd.protocol.Workstream
+import dev.parthd.protocol.callOutcome
+import dev.parthd.protocol.describeFailure
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 @Immutable
 internal data class Account(val name: String) {
@@ -141,6 +170,7 @@ internal fun Sidebar(
     selectedWorkstream: String? = null,
     onAutomations: () -> Unit = {},
     selectedAutomations: Boolean = false,
+    onSessionLongPress: ((SessionSummary) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     var more by rememberSaveable { mutableStateOf(false) }
@@ -223,7 +253,17 @@ internal fun Sidebar(
                     val all = group.key in expanded.value
                     val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
                     for (session in shown) {
-                        add(keyed(sessionRowKey(session.machineId, session.id)) { SidebarSessionRow(session, now, selected(session)) { onSession(session) } })
+                        add(
+                            keyed(sessionRowKey(session.machineId, session.id)) {
+                                SidebarSessionRow(
+                                    session = session,
+                                    nowSeconds = now,
+                                    selected = selected(session),
+                                    onLongClick = onSessionLongPress?.let { handler -> { handler(session) } },
+                                    onClick = { onSession(session) },
+                                )
+                            },
+                        )
                     }
                     if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
                         add(keyed("more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } })
@@ -437,9 +477,18 @@ private fun ProjectRow(group: ProjectGroup, open: Boolean, onToggle: () -> Unit)
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SidebarSessionRow(session: SessionSummary, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
+internal fun SidebarSessionRow(
+    session: SessionSummary,
+    nowSeconds: Long,
+    selected: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val colors = FactoryTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val actionsLabel = stringResource(R.string.session_row_actions)
     val status = when (session.status) {
         SessionStatus.Working -> stringResource(R.string.session_status_working)
         SessionStatus.WaitingForYou -> stringResource(R.string.session_status_waiting)
@@ -452,7 +501,17 @@ internal fun SidebarSessionRow(session: SessionSummary, nowSeconds: Long, select
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.surface).semantics { this.selected = true } else Modifier)
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClickLabel = onLongClick?.let { actionsLabel },
+                onLongClick = onLongClick?.let { trigger ->
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        trigger()
+                    }
+                },
+            )
             .then(if (status != null && session.status != SessionStatus.Offline) Modifier.semantics { stateDescription = status } else Modifier)
             .padding(start = 32.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -541,6 +600,173 @@ private fun AccountFooter(account: Account, connection: Connection, onAccount: (
             contentAlignment = Alignment.Center,
         ) {
             Image(painterResource(R.drawable.ic_settings), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        }
+    }
+}
+
+private enum class SessionRowSheetStep { Menu, Rename, Archive }
+
+internal sealed interface SessionRowActionOutcome {
+    data object Ok : SessionRowActionOutcome
+    data object Offline : SessionRowActionOutcome
+    data class Failed(val message: String) : SessionRowActionOutcome
+}
+
+internal suspend fun renameSessionRow(
+    connections: StateFlow<Map<MachineId, ReadyStretch>>,
+    key: SessionKey,
+    title: String,
+    onRenamed: (SessionKey, String) -> Unit,
+): SessionRowActionOutcome {
+    val stretch = connections.value[key.machineId] ?: return SessionRowActionOutcome.Offline
+    return when (val outcome = stretch.callOutcome(DaemonMethods.RenameSession, RenameSessionParams(key.sessionId, title))) {
+        is RpcOutcome.Ok -> if (outcome.value.success) {
+            onRenamed(key, title)
+            SessionRowActionOutcome.Ok
+        } else {
+            SessionRowActionOutcome.Failed(ChatController.FAILED_TO_RENAME)
+        }
+        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+            SessionRowActionOutcome.Failed(outcome.describeFailure())
+    }
+}
+
+internal suspend fun archiveSessionRow(
+    connections: StateFlow<Map<MachineId, ReadyStretch>>,
+    key: SessionKey,
+    onArchived: (SessionKey, String) -> Unit,
+): SessionRowActionOutcome {
+    val stretch = connections.value[key.machineId] ?: return SessionRowActionOutcome.Offline
+    return when (val outcome = stretch.callOutcome(DaemonMethods.ArchiveSession, ArchiveSessionParams(key.sessionId))) {
+        is RpcOutcome.Ok -> if (outcome.value.success) {
+            onArchived(key, outcome.value.archivedAt)
+            SessionRowActionOutcome.Ok
+        } else {
+            SessionRowActionOutcome.Failed(ChatController.FAILED_TO_ARCHIVE)
+        }
+        is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+            SessionRowActionOutcome.Failed(outcome.describeFailure())
+    }
+}
+
+@Composable
+internal fun SessionRowActionSheet(
+    session: OpenSession?,
+    online: Boolean,
+    onRename: (machineId: MachineId, sessionId: String, title: String) -> Unit,
+    onArchive: (machineId: MachineId, sessionId: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val copyIdLabel = stringResource(R.string.clipboard_label_id)
+    var step by rememberSaveable { mutableStateOf(SessionRowSheetStep.Menu) }
+    var activeKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val renameField = rememberTextFieldState()
+    var lastTarget by remember { mutableStateOf(session) }
+
+    val nextKey = session?.let { "${it.machineId.value}:${it.sessionId}" }
+    if (session != null) lastTarget = session
+    if (nextKey != activeKey) {
+        activeKey = nextKey
+        step = SessionRowSheetStep.Menu
+    }
+
+    BottomSheet(visible = session != null, onDismiss = onDismiss) {
+        val current = lastTarget ?: return@BottomSheet
+        when (step) {
+            SessionRowSheetStep.Menu -> {
+                val blocked = if (online) null else R.string.session_action_offline
+                Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
+                    if (current.title.isNotBlank()) {
+                        BasicText(
+                            text = current.title,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    SessionRowActionItem(
+                        icon = R.drawable.ic_pen_line,
+                        label = stringResource(R.string.session_rename),
+                        blocked = blocked?.let { stringResource(it) },
+                    ) {
+                        renameField.setTextAndSelectAll(current.title)
+                        step = SessionRowSheetStep.Rename
+                    }
+                    SessionRowActionItem(
+                        icon = R.drawable.ic_archive,
+                        label = stringResource(R.string.session_archive),
+                        blocked = blocked?.let { stringResource(it) },
+                    ) {
+                        step = SessionRowSheetStep.Archive
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .height(1.dp)
+                            .background(colors.borderOuter),
+                    )
+                    SessionRowActionItem(
+                        icon = R.drawable.ic_copy,
+                        label = stringResource(R.string.session_copy_id),
+                        blocked = null,
+                    ) {
+                        val safeId = clipSafeText(current.sessionId)
+                        scope.launch {
+                            runCatching { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(copyIdLabel, safeId))) }
+                        }
+                        onDismiss()
+                    }
+                }
+            }
+            SessionRowSheetStep.Rename -> RenameSession(
+                title = renameField,
+                current = current.title,
+                onSave = { newTitle ->
+                    onRename(current.machineId, current.sessionId, newTitle)
+                    onDismiss()
+                },
+                onCancel = onDismiss,
+            )
+            SessionRowSheetStep.Archive -> ArchiveConfirm(
+                onArchive = {
+                    onDismiss()
+                    onArchive(current.machineId, current.sessionId)
+                },
+                onCancel = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionRowActionItem(
+    @DrawableRes icon: Int,
+    label: String,
+    blocked: String?,
+    onClick: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .alpha(if (blocked == null) 1f else 0.4f)
+            .clickable(enabled = blocked == null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        Column(Modifier.weight(1f)) {
+            BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (blocked != null) {
+                BasicText(blocked, style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            }
         }
     }
 }

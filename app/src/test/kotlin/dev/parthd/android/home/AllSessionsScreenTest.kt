@@ -1,21 +1,30 @@
 package dev.parthd.android.home
 
+import android.view.View
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -26,11 +35,17 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import dev.parthd.android.MachineId
+import dev.parthd.android.NavRouter
+import dev.parthd.android.NavStack
+import dev.parthd.android.Screen
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
@@ -67,7 +82,6 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -274,10 +288,11 @@ class AllSessionsScreenTest {
             SessionSummary("two", localId, "Two days", SessionStatus.Idle, null, now - day - 1),
             SessionSummary("week", remoteId, "A week", SessionStatus.Working, null, now - 7 * day),
             SessionSummary("old", localId, "Old", SessionStatus.Working, null, now - 30 * day - 1),
-            SessionSummary("live", remoteId, "Live again", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
+            SessionSummary("peeked", remoteId, "Peeked old", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
         )
         val nowMillis = now * 1000
-        assertEquals(listOf("live", "fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
+        assertEquals(listOf("fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
+        assertEquals(listOf("old", "peeked"), filterSessions(aged, null, null, setOf(AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, localId, null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("fresh", "old"), filterSessions(aged, localId, SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), nowMillis).map { it.id })
         assertEquals(listOf("week"), filterSessions(aged, null, null, setOf(AgeBucket.Week), nowMillis).map { it.id })
@@ -432,13 +447,30 @@ class AllSessionsScreenTest {
     }
 
     @Test
-    fun aRowShowsTheTimeItIsSortedAndFilteredBy() {
-        val now = System.currentTimeMillis() / 1000
-        val stale = now - 40 * 86_400
-        val listed = listOf(SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, null, stale, activityAt = now - 120))
-        show(sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
-        compose.onNodeWithText("2m ago", substring = true).assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithText("5w", substring = true).fetchSemanticsNodes().size)
+    fun aRowShowsUpdatedAtMatchingSidebarEvenWhenActivityAtIsNewer() {
+        val now = 1_700_000_000L
+        val threeWeeksAgo = now - 21 * 86_400
+        val peeked = SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, null, threeWeeksAgo, activityAt = now - 180)
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    SidebarSessionRow(peeked, nowSeconds = now, selected = false, onClick = {})
+                    AllSessionsScreen(
+                        sessions = SessionsState.Loaded(groupProjects(listOf(peeked), emptyMap())),
+                        machines = machines,
+                        search = SearchState.Idle,
+                        onSearch = { _, _ -> },
+                        onRetry = {},
+                        onBack = {},
+                        onOpen = { _, _, _ -> },
+                        clock = { now * 1000 },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("3w").assertIsDisplayed()
+        compose.onNodeWithText("3w ago", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("3m", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -1076,4 +1108,267 @@ class AllSessionsScreenTest {
         assertEquals("flaky" to null, asked.last())
     }
 
+    @Test
+    fun searchFieldFocusesOnOpen() {
+        show()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun searchFieldSkipsAutofocusWhenFiltersSheetCoversScreen() {
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = SearchState.Idle,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    initialFiltersOpen = true,
+                )
+            }
+        }
+        assertEquals(0, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        compose.onNode(hasSetTextAction(), useUnmergedTree = true).assertIsNotFocused()
+    }
+
+    @Test
+    fun closingSearchResetsSavedQueryForNextOpen() {
+        val router = NavRouter(NavStack(listOf(Screen.AllSessions)))
+        compose.setContent {
+            val saved = rememberSaveableStateHolder()
+            SideEffect {
+                router.bind(clearSearch = { saved.removeState("all sessions") })
+            }
+            FactoryTheme {
+                if (router.top == Screen.AllSessions) {
+                    saved.SaveableStateProvider("all sessions") {
+                        AllSessionsScreen(
+                            sessions = loaded,
+                            machines = machines,
+                            search = SearchState.Idle,
+                            onSearch = { _, _ -> },
+                            onRetry = {},
+                            onBack = { router.requestClose(Screen.AllSessions) },
+                            onOpen = { _, _, _ -> },
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNode(hasSetTextAction()).performTextInput("stale query")
+        compose.onNode(hasSetTextAction()).assertTextEquals("stale query")
+
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(null, router.top)
+
+        compose.runOnUiThread { router.requestFromHome(Screen.AllSessions) }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextEquals("Search", "").assertIsFocused()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    fun lookBackBarHidesWhileImeIsOpenSoResultsHaveRoomAndReturnsWhenImeCloses() {
+        var hostView: View? = null
+        val match = SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>"))
+        val results = SearchState.Results(
+            query = "token",
+            matches = listOf(match),
+            asked = setOf(localId, remoteId),
+            capped = setOf(localId),
+            cloudCapped = setOf(remoteId),
+        )
+        compose.setContent {
+            hostView = LocalView.current
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = results,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                )
+            }
+        }
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+
+        fun dispatchIme(imeDp: Int) {
+            compose.runOnUiThread {
+                val content = checkNotNull(hostView).rootView.findViewById<View>(android.R.id.content)
+                val imePx = (imeDp * content.resources.displayMetrics.density).toInt()
+                val insets = WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imePx))
+                    .setVisible(WindowInsetsCompat.Type.ime(), imePx > 0)
+                    .build()
+                ViewCompat.dispatchApplyWindowInsets(content, insets)
+            }
+            compose.waitForIdle()
+        }
+
+        val imeDp = 280
+        dispatchIme(imeDp)
+        assertEquals(0, compose.onAllNodesWithText("Look back").fetchSemanticsNodes().size)
+        val firstMatch = compose.onNodeWithText("Fix CI").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("first match must fit above IME: $firstMatch", firstMatch.bottom <= (640 - imeDp).dp)
+
+        dispatchIme(0)
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+    }
+
+    @Test
+    fun lookBackBarHidesOnNonSessionTabsAndPlaceholderMatchesEachTab() {
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = SearchState.Idle,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    onNavigateTarget = {},
+                )
+            }
+        }
+        val tabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab)
+
+        compose.onNodeWithText("Search").assertIsDisplayed()
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+
+        compose.onNode(hasText("Sessions") and tabRole).performClick()
+        compose.onNodeWithText("Search sessions").assertIsDisplayed()
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+
+        compose.onNode(hasText("Pages") and tabRole).performClick()
+        compose.onNodeWithText("Search pages").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Look back").fetchSemanticsNodes().size)
+
+        compose.onNode(hasText("Settings") and tabRole).performClick()
+        compose.onNodeWithText("Search settings").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Look back").fetchSemanticsNodes().size)
+
+        compose.onNode(hasText("Actions") and tabRole).performClick()
+        compose.onNodeWithText("Search actions").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Look back").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun searchAllHistoryIsOnlyOfferedWhenTimeWindowIsNarrowed() {
+        val nowMs = 1_760_980_000_000L
+        val recent = SessionSummary("s1", localId, "Fix CI", SessionStatus.Idle, "/repo", nowMs / 1000 - 60)
+        val results = SearchState.Results(
+            query = "token",
+            matches = listOf(SearchMatch(localId, "s1", "Fix CI", nowMs - 60_000, snippetOf("matching <mark>token</mark>"))),
+            asked = setOf(localId),
+        )
+        val tabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab)
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = SessionsState.Loaded(groupProjects(listOf(recent), emptyMap())),
+                    machines = machines,
+                    search = results,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    clock = { nowMs },
+                    onNavigateTarget = {},
+                )
+            }
+        }
+
+        // Default look-back is All: Search all history must not appear in results or on Actions tab.
+        assertEquals(0, compose.onAllNodesWithText("Search all history").fetchSemanticsNodes().size)
+        compose.onNode(hasText("Actions") and tabRole).performClick()
+        assertEquals(0, compose.onAllNodesWithText("Search all history").fetchSemanticsNodes().size)
+        compose.onNodeWithText("No actions available right now.").assertIsDisplayed()
+
+        // Narrow to 7d: Search all history appears in both results and Actions tab, and tapping it expands back to All.
+        compose.onNode(hasText("All") and tabRole).performClick()
+        compose.onNodeWithText("7d").performClick()
+        compose.onNodeWithText("Search all history").assertIsDisplayed()
+
+        compose.onNode(hasText("Actions") and tabRole).performClick()
+        compose.onNodeWithText("Search all history").assertIsDisplayed().performClick()
+        assertEquals(0, compose.onAllNodesWithText("Search all history").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun onAllTabMatchingPagesAndSettingsRenderAboveSessions() {
+        val nowMs = 1_760_980_000_000L
+        val matches = (1..20).map { i ->
+            SearchMatch(localId, "s$i", "Appearance notes $i", nowMs - i * 60_000L, snippetOf("tune <mark>appearance</mark> $i"))
+        }
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = SearchState.Results("appearance", matches, asked = setOf(localId)),
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    clock = { nowMs },
+                    onNavigateTarget = {},
+                    initialQuery = "appearance",
+                )
+            }
+        }
+
+        val settingsHeaderY = compose.onNodeWithText("SETTINGS").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        val appearanceRowY = compose.onNodeWithText("Appearance").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        val sessionsHeaderY = compose.onNodeWithText("SESSIONS (20)").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        val firstSessionY = compose.onNodeWithText("Appearance notes 1").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        assertTrue("SETTINGS header must appear above SESSIONS header", settingsHeaderY < sessionsHeaderY)
+        assertTrue("Matching setting row must appear above first session row", appearanceRowY < firstSessionY)
+    }
+
+    @Test
+    fun longPressingIdleAndMatchedSessionRowsTriggersSessionActionsWhileTapStillOpens() {
+        val opened = mutableListOf<Triple<MachineId, String, String>>()
+        val longPressed = mutableListOf<Triple<MachineId, String, String>>()
+        var search by mutableStateOf<SearchState>(SearchState.Idle)
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = search,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { m, s, t -> opened += Triple(m, s, t) },
+                    onSessionLongPress = { m, s, t -> longPressed += Triple(m, s, t) },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Fix CI").performClick()
+        assertEquals(listOf(Triple(localId, "s1", "Fix CI")), opened)
+        assertTrue(longPressed.isEmpty())
+
+        compose.onNodeWithText("Deploy").performTouchInput { longClick() }
+        assertEquals(listOf(Triple(remoteId, "s2", "Deploy")), longPressed)
+        assertEquals(1, opened.size)
+
+        search = SearchState.Results(
+            query = "token",
+            matches = listOf(SearchMatch(localId, "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>"))),
+            asked = setOf(localId),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix CI").performTouchInput { longClick() }
+        assertEquals(Triple(localId, "s1", "Fix CI"), longPressed.last())
+        assertEquals(1, opened.size)
+    }
 }

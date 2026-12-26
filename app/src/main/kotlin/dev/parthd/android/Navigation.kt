@@ -445,6 +445,7 @@ internal sealed interface HomeSheet {
     data object Account : HomeSheet
     data class Machine(val id: MachineId) : HomeSheet
     data object NewMission : HomeSheet
+    data class SessionActions(val session: OpenSession) : HomeSheet
 }
 
 /**
@@ -457,11 +458,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
         private set
 
     val machineId: MachineId? get() = (open as? HomeSheet.Machine)?.id
+    val sessionActions: OpenSession? get() = (open as? HomeSheet.SessionActions)?.session
 
     fun isShown(hasMachine: (MachineId) -> Boolean): Boolean = when (val sheet = open) {
         null -> false
         is HomeSheet.Machine -> hasMachine(sheet.id)
-        HomeSheet.Account, HomeSheet.NewMission -> true
+        HomeSheet.Account, HomeSheet.NewMission, is HomeSheet.SessionActions -> true
     }
 
     /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
@@ -490,6 +492,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
                     HomeSheet.Account -> arrayListOf(ACCOUNT)
                     is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id.value)
                     HomeSheet.NewMission -> arrayListOf(NEW_MISSION)
+                    is HomeSheet.SessionActions -> arrayListOf(SESSION_ACTIONS, sheet.session.machineId.value, sheet.session.sessionId, sheet.session.title)
                 }
             },
             restore = { saved ->
@@ -498,6 +501,15 @@ internal class HomeSheets(open: HomeSheet? = null) {
                         ACCOUNT -> HomeSheet.Account
                         MACHINE -> saved.getOrNull(1)?.takeIf(String::isNotEmpty)?.let { HomeSheet.Machine(MachineId(it)) }
                         NEW_MISSION -> HomeSheet.NewMission
+                        SESSION_ACTIONS -> {
+                            val machineId = saved.getOrNull(1)?.takeIf(String::isNotEmpty)
+                            val sessionId = saved.getOrNull(2)?.takeIf(String::isNotEmpty)
+                            if (machineId != null && sessionId != null) {
+                                HomeSheet.SessionActions(OpenSession(MachineId(machineId), sessionId, saved.getOrNull(3).orEmpty()))
+                            } else {
+                                null
+                            }
+                        }
                         else -> null
                     },
                 )
@@ -507,6 +519,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
         private const val ACCOUNT = "account"
         private const val MACHINE = "machine"
         private const val NEW_MISSION = "new mission"
+        private const val SESSION_ACTIONS = "session actions"
     }
 }
 

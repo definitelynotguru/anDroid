@@ -460,13 +460,17 @@ class NavStackTest {
 
     @Test
     fun theOpenSheetSurvivesSavingAsStrings() {
-        for (sheet in listOf(null, HomeSheet.Account, HomeSheet.Machine(MachineId("box")), HomeSheet.NewMission)) {
+        val actions = HomeSheet.SessionActions(OpenSession(MachineId("box"), "s-1", "Fix CI"))
+        for (sheet in listOf(null, HomeSheet.Account, HomeSheet.Machine(MachineId("box")), HomeSheet.NewMission, actions)) {
             val saved = with(HomeSheets.Saver) { SaverScope { true }.save(HomeSheets(sheet)) }!!
             assertEquals(sheet, HomeSheets.Saver.restore(saved)?.open)
         }
         assertEquals(HomeSheet.Machine(MachineId("box")), HomeSheets.Saver.restore(arrayListOf("machine", "box"))?.open)
         assertNull(HomeSheets.Saver.restore(arrayListOf("machine", ""))?.open)
         assertNull(HomeSheets.Saver.restore(arrayListOf("machine"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "", "s-1", "Fix CI"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "box", "", "Fix CI"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "box"))?.open)
     }
 
     @Test

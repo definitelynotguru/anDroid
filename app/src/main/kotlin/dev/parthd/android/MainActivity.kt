@@ -58,8 +58,12 @@ import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.ExportRows
 import dev.parthd.android.home.SearchTarget
+import dev.parthd.android.home.SessionRowActionOutcome
+import dev.parthd.android.home.SessionRowActionSheet
 import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.archiveSessionRow
 import dev.parthd.android.home.connectionOf
+import dev.parthd.android.home.renameSessionRow
 import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
@@ -87,7 +91,10 @@ import dev.parthd.android.workstreams.machineOf
 import dev.parthd.android.workstreams.reachOf
 import dev.parthd.android.workstreams.sidebarWorkstreams
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     // Denied still exports: the sink then fails with a message that says what to allow.
@@ -164,11 +171,15 @@ class MainActivity : ComponentActivity() {
                     }
                     val sessions by session.unread.state.collectAsStateWithLifecycle()
                     val myTaskId = taskId.coerceAtLeast(0)
+                    val saved = rememberSaveableStateHolder()
                     val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
                     SideEffect {
                         router.bind(
                             closeChat = { m, s -> session.chats.close(m.value, s, myTaskId) },
-                            clearSearch = session.search::clear,
+                            clearSearch = {
+                                session.search.clear()
+                                saved.removeState("all sessions")
+                            },
                             onLogOut = app::signOut,
                             onRefreshSessions = session.sessions::refresh,
                             onNavigate = { sheets.clearUnloaded { id -> machines.any { it.machine.id == id } } },
@@ -182,7 +193,6 @@ class MainActivity : ComponentActivity() {
                         router.requestShowSession(target)
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
-                    val saved = rememberSaveableStateHolder()
                     val turns by session.chats.turns.collectAsStateWithLifecycle()
                     val startedSession by session.chats.created.collectAsStateWithLifecycle()
                     val newSessionDefaults by session.chats.defaults.collectAsStateWithLifecycle()
@@ -272,6 +282,7 @@ class MainActivity : ComponentActivity() {
                                 selectedWorkstream = (router.top as? Screen.Workstream)?.id,
                                 onAutomations = { fromHome(Screen.Automations) },
                                 selectedAutomations = router.top == Screen.Automations,
+                                onSessionLongPress = { showSheet(HomeSheet.SessionActions(OpenSession(it.machineId, it.id, it.title))) },
                             )
                         },
                         home = {
@@ -399,6 +410,9 @@ class MainActivity : ComponentActivity() {
                                                 SearchTarget.SettingsAppearance -> router.requestPush(Screen.SettingsAppearance)
                                                 SearchTarget.SettingsNotifications -> showNotificationSettings()
                                             }
+                                        },
+                                        onSessionLongPress = { machineId, sessionId, title ->
+                                            showSheet(HomeSheet.SessionActions(OpenSession(machineId, sessionId, title)))
                                         },
                                     )
                                 }
@@ -548,6 +562,59 @@ class MainActivity : ComponentActivity() {
                                 initialMachineId = missionFrom?.machineId,
                                 initialFolder = missionFrom?.cwd,
                                 onCheckFolders = checkFolders,
+                            )
+                            val sessionActionTarget = sheets.sessionActions
+                            SessionRowActionSheet(
+                                session = sessionActionTarget,
+                                online = sessionActionTarget?.machineId?.let { it in ready } == true,
+                                onRename = { machineId, sessionId, newTitle ->
+                                    val key = SessionKey(machineId, sessionId)
+                                    session.scope.launch {
+                                        val result = renameSessionRow(session.machines.readyConnections, key, newTitle) { renamedKey, title ->
+                                            session.sessions.markRenamed(renamedKey, title)
+                                            session.search.renamed(renamedKey, title)
+                                        }
+                                        val error = when (result) {
+                                            SessionRowActionOutcome.Ok -> null
+                                            SessionRowActionOutcome.Offline -> getString(R.string.session_action_offline)
+                                            is SessionRowActionOutcome.Failed -> result.message
+                                        }
+                                        if (error != null) {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (!isDestroyed) Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onArchive = { machineId, sessionId ->
+                                    val key = SessionKey(machineId, sessionId)
+                                    session.scope.launch {
+                                        val result = archiveSessionRow(session.machines.readyConnections, key) { archivedKey, archivedAt ->
+                                            session.sessions.markArchived(archivedKey, archivedAt)
+                                            session.search.archived(archivedKey, archivedAt)
+                                        }
+                                        withContext(Dispatchers.Main.immediate) {
+                                            when (result) {
+                                                SessionRowActionOutcome.Ok -> {
+                                                    val active = router.top
+                                                    val activeSession = when (active) {
+                                                        is Screen.Session -> active.open
+                                                        is Screen.Mission -> active.open
+                                                        else -> null
+                                                    }
+                                                    if (active != null && activeSession?.machineId == machineId && activeSession.sessionId == sessionId) {
+                                                        router.requestClose(active, refreshSessions = true)
+                                                    }
+                                                }
+                                                SessionRowActionOutcome.Offline ->
+                                                    if (!isDestroyed) Toast.makeText(this@MainActivity, R.string.session_action_offline, Toast.LENGTH_LONG).show()
+                                                is SessionRowActionOutcome.Failed ->
+                                                    if (!isDestroyed) Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onDismiss = { sessionActionTarget?.let { sheets.close(HomeSheet.SessionActions(it)) } },
                             )
                         },
                     )
