@@ -7,10 +7,12 @@ import dev.parthd.android.dataOrNull
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.performSemanticsAction
@@ -617,6 +619,25 @@ class FilesTabTest {
         editor.assertIsFocused()
         val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
         editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
+    }
+
+    @Test
+    fun editorDisablesAutocorrectAndAutoCapitalizationForCode() {
+        openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsFocused()
+        compose.waitForIdle()
+        val info = EditorInfo()
+        compose.runOnUiThread {
+            val host = composeView(compose.activity.window.decorView) ?: error("no AndroidComposeView")
+            host.onCreateInputConnection(info)
+        }
+        assertEquals(InputType.TYPE_CLASS_TEXT, info.inputType and InputType.TYPE_MASK_CLASS)
+        assertEquals("autocorrect must be off for code", 0, info.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        assertEquals("character autocap must be off", 0, info.inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+        assertEquals("word autocap must be off", 0, info.inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        assertEquals("sentence autocap must be off", 0, info.inputType and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        assertEquals("Unicode text input stays allowed", 0, info.imeOptions and EditorInfo.IME_FLAG_FORCE_ASCII)
     }
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

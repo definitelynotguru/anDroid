@@ -2,10 +2,21 @@ package dev.parthd.android.chat.terminal
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import java.time.Duration
+import org.robolectric.Shadows.shadowOf
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -463,6 +474,100 @@ class TerminalPaneTest {
         folder.value = "/home/dev/workspace/app"
         compose.waitUntil(5_000) { compose.onAllNodesWithText("~/workspace/app", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("~/workspace/app", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    fun terminalHeaderGivesRemainingWidthToFolderWithoutFreeSpaceBesideIt() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val mediumPath = "/home/dev/projects/anDroid-app"
+        val longPath = "/home/dev/workspace/really/deep/nested/project/anDroid"
+        val folder = MutableStateFlow<String?>(mediumPath)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope, folder = folder)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        compose.waitForIdle()
+
+        val mediumShort = shortHomePath(mediumPath)
+        val mediumNode = compose.onNodeWithText(mediumShort)
+        mediumNode.assertIsDisplayed()
+        val mediumLayout = mutableListOf<TextLayoutResult>()
+        mediumNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(mediumLayout) }
+        val ml = mediumLayout.single()
+        assertFalse("medium folder should fit in remaining header width without ellipsis", ml.isLineEllipsized(0))
+        assertEquals("all characters of medium folder fit", mediumShort.length, ml.getLineEnd(0, visibleEnd = true))
+
+        folder.value = longPath
+        val longShort = shortHomePath(longPath)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(longShort).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+
+        val titleBounds = compose.onNodeWithText("Terminal 1").fetchSemanticsNode().boundsInRoot
+        val folderBounds = compose.onNodeWithText(longShort).fetchSemanticsNode().boundsInRoot
+        val menuBounds = compose.onNodeWithContentDescription("Terminal options").fetchSemanticsNode().boundsInRoot
+        val availableTitleRow = menuBounds.left - titleBounds.left
+        assertTrue(
+            "folder width (${folderBounds.width}) should exceed half the title row ($availableTitleRow)",
+            folderBounds.width > availableTitleRow / 2f,
+        )
+        val trailingGap = menuBounds.left - folderBounds.right
+        val maxGapPx = with(compose.density) { 8.dp.toPx() }
+        assertTrue(
+            "truncated folder should use the row width instead of leaving ${trailingGap}px empty before menu",
+            trailingGap <= maxGapPx,
+        )
+        val longLayout = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(longShort).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(longLayout) }
+        assertTrue("long folder ellipsizes at 360dp", longLayout.single().isLineEllipsized(0))
+        assertEquals("long folder stays single line", 1, longLayout.single().lineCount)
+    }
+
+    @Test
+    fun switchingAwayFromTerminalDismissesSoftKeyboard() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        var showTerminal by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                Column(Modifier.size(360.dp, 640.dp)) {
+                    if (showTerminal) TerminalPane(terminals) else BasicText("Changes")
+                }
+            }
+        }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        awaitUntil("TerminalView emulator ready") { findTerminalView()?.currentSession?.emulator != null }
+        val terminalView = findTerminalView()!!
+        val imm = compose.activity.getSystemService(InputMethodManager::class.java)
+
+        compose.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, 20f, 20f, 0)
+            terminalView.onTouchEvent(down)
+            terminalView.onTouchEvent(up)
+            down.recycle()
+            up.recycle()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 50L))
+        }
+        compose.waitForIdle()
+        assertTrue("tapping the terminal should open the soft keyboard", shadowOf(imm).isSoftInputVisible)
+
+        showTerminal = false
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Changes").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertFalse("leaving TerminalPane must hide the soft keyboard", shadowOf(imm).isSoftInputVisible)
     }
 
     @Test

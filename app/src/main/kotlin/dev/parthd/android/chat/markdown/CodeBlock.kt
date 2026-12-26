@@ -40,6 +40,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
+import dev.parthd.android.ui.components.edgeFade
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -113,12 +114,15 @@ fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
             )
             CopyButton(code, stringResource(R.string.chat_copy_code))
         }
+        val horizontalScroll = rememberScrollState()
         Box(
             Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 1.dp)
+                .edgeFade(horizontalScroll)
                 .then(if (long) Modifier.heightIn(max = if (expanded) ExpandedHeight else CollapsedHeight).verticalScroll(rememberScrollState()) else Modifier)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .horizontalScroll(horizontalScroll)
+                .padding(horizontal = 9.dp, vertical = 8.dp),
         ) {
             val shown = when {
                 highlighted.text == code -> highlighted
