@@ -11,30 +11,35 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
-import java.time.Duration
-import org.robolectric.Shadows.shadowOf
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.termux.view.TerminalView
 import dev.parthd.android.chat.ApprovalsBroker
@@ -58,7 +63,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Duration
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -548,26 +555,78 @@ class TerminalPaneTest {
         clickCreate()
         await(daemon, "daemon.create_terminal")
         awaitUntil("TerminalView emulator ready") { findTerminalView()?.currentSession?.emulator != null }
-        val terminalView = findTerminalView()!!
         val imm = compose.activity.getSystemService(InputMethodManager::class.java)
 
-        compose.runOnUiThread {
-            val now = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 20f, 20f, 0)
-            val up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, 20f, 20f, 0)
-            terminalView.onTouchEvent(down)
-            terminalView.onTouchEvent(up)
-            down.recycle()
-            up.recycle()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 50L))
-        }
-        compose.waitForIdle()
+        val terminalView = findTerminalView()!!
+        tapTerminal(terminalView)
+        assertTrue("tapping the terminal should focus TerminalView", terminalView.isFocused)
         assertTrue("tapping the terminal should open the soft keyboard", shadowOf(imm).isSoftInputVisible)
 
         showTerminal = false
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Changes").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         assertFalse("leaving TerminalPane must hide the soft keyboard", shadowOf(imm).isSoftInputVisible)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h900dp")
+    fun switchingAwayFromUnfocusedTerminalKeepsOtherFieldKeyboardVisible() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        var showTerminal by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                val composerState = rememberTextFieldState()
+                Row(Modifier.size(720.dp, 640.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        BasicTextField(composerState, Modifier.size(320.dp, 64.dp).testTag("composer"))
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        if (showTerminal) TerminalPane(terminals) else BasicText("Changes")
+                    }
+                }
+            }
+        }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        awaitUntil("TerminalView emulator ready") { findTerminalView()?.currentSession?.emulator != null }
+        val imm = compose.activity.getSystemService(InputMethodManager::class.java)
+        val composer = compose.onNodeWithTag("composer")
+
+        composer.performClick()
+        compose.waitForIdle()
+        composer.assertIsFocused()
+        assertTrue("focusing the side-by-side composer should open the soft keyboard", shadowOf(imm).isSoftInputVisible)
+
+        showTerminal = false
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Changes").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        composer.assertIsFocused()
+        assertTrue("leaving an unfocused TerminalPane must keep the composer's soft keyboard visible", shadowOf(imm).isSoftInputVisible)
+
+        showTerminal = true
+        awaitUntil("TerminalView re-attached") { findTerminalView()?.currentSession?.emulator != null }
+        val reattached = findTerminalView()!!
+        tapTerminal(reattached)
+        assertTrue("tapping TerminalView should focus it", reattached.isFocused)
+        assertTrue("tapping TerminalView should open the soft keyboard", shadowOf(imm).isSoftInputVisible)
+
+        composer.performClick()
+        compose.waitForIdle()
+        composer.assertIsFocused()
+        assertFalse("focusing the composer should move focus off TerminalView", reattached.isFocused)
+        assertTrue("focusing the composer after Terminal should keep the soft keyboard visible", shadowOf(imm).isSoftInputVisible)
+
+        showTerminal = false
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Changes").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        composer.assertIsFocused()
+        assertTrue("leaving TerminalPane after focus moved to the composer must not hide the soft keyboard", shadowOf(imm).isSoftInputVisible)
     }
 
     @Test
@@ -630,6 +689,20 @@ class TerminalPaneTest {
         }
         compose.waitForIdle()
         alt.assertIsOff().assert(hasStateDescription("Off"))
+    }
+
+    private fun tapTerminal(terminalView: TerminalView) {
+        compose.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, 20f, 20f, 0)
+            terminalView.onTouchEvent(down)
+            terminalView.onTouchEvent(up)
+            down.recycle()
+            up.recycle()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 50L))
+        }
+        compose.waitForIdle()
     }
 
     private fun firstVisibleLine(view: TerminalView): String =

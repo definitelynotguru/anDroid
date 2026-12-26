@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -55,11 +56,15 @@ class MarkdownRenderTest {
         }
         compose.waitForIdle()
 
+        val layouts = mutableMapOf<String, TextLayoutResult>()
         for (marker in listOf("58.", "59.", "60.", "99.", "100.", "101.")) {
             val layout = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(marker, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
-            assertEquals("marker $marker must stay on one line", 1, layout.single().lineCount)
+            val result = layout.single()
+            assertEquals("marker $marker must stay on one line", 1, result.lineCount)
+            assertFalse("marker $marker must not overflow its column", result.didOverflowWidth)
+            layouts[marker] = result
         }
 
         val twoDigitLefts = listOf("Fifty-eight", "Fifty-nine", "Sixty").map {
@@ -74,9 +79,16 @@ class MarkdownRenderTest {
         assertEquals("three-digit list items share left edge", threeDigitLefts.first(), threeDigitLefts[1], 0.5f)
         assertEquals("three-digit list items share left edge", threeDigitLefts.first(), threeDigitLefts[2], 0.5f)
 
-        val marker99Right = compose.onNodeWithText("99.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.right
-        val marker100Right = compose.onNodeWithText("100.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.right
-        assertEquals("ordered markers right-align inside their column", marker99Right, marker100Right, 0.5f)
+        val node99Left = compose.onNodeWithText("99.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val node100Left = compose.onNodeWithText("100.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val layout99 = layouts.getValue("99.")
+        val layout100 = layouts.getValue("100.")
+        val glyph99Right = node99Left + layout99.getLineRight(0)
+        val glyph100Right = node100Left + layout100.getLineRight(0)
+        val glyph99Left = node99Left + layout99.getLineLeft(0)
+        val glyph100Left = node100Left + layout100.getLineLeft(0)
+        assertEquals("ordered markers right-align rendered glyphs inside their column", glyph99Right, glyph100Right, 0.5f)
+        assertTrue("shorter marker should start further right than wider marker when right-aligned", glyph99Left > glyph100Left)
     }
 
     @Test
@@ -96,7 +108,9 @@ class MarkdownRenderTest {
             val layout = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(marker, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
-            assertEquals("scaled marker $marker must stay on one line", 1, layout.single().lineCount)
+            val result = layout.single()
+            assertEquals("scaled marker $marker must stay on one line", 1, result.lineCount)
+            assertFalse("scaled marker $marker must not overflow its column", result.didOverflowWidth)
         }
     }
 

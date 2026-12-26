@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -385,15 +387,48 @@ private fun TerminalSurface(
     val cursor = String.format("#%06x", colors.accentFill.toArgb() and 0xffffff)
     // Before the view lays out, so a new emulator starts in the theme's colors.
     TerminalPalette.apply(colors.isDark, background, all, cursor = cursor)
+    val context = LocalContext.current
+    val hostView by rememberUpdatedState(LocalView.current)
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            TerminalView(context, null).apply {
+        factory = { viewContext ->
+            TerminalView(viewContext, null).apply {
                 ref[0] = this
                 isFocusable = true
                 isFocusableInTouchMode = true
+                // Track global focus because Android clears view focus before detach without firing OnGlobalFocusChangeListener.
+                var ownedFocus = false
+                var observer: ViewTreeObserver? = null
+                val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
+                    ownedFocus = newFocus === this
+                }
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        ref[0] = this@apply
+                        ownedFocus = v.hasFocus()
+                        observer?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        observer = v.viewTreeObserver.also { it.addOnGlobalFocusChangeListener(focusListener) }
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        observer?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        observer = null
+                        v.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        val imm = viewContext.getSystemService(InputMethodManager::class.java)
+                        val hadInput = ownedFocus || v.hasFocus() || imm?.isActive(v) == true
+                        ownedFocus = false
+                        if (hadInput) {
+                            val token = v.windowToken ?: hostView.windowToken
+                            v.clearFocus()
+                            if (token != null) {
+                                imm?.hideSoftInputFromWindow(token, 0)
+                            }
+                        }
+                        if (ref[0] === this@apply) ref[0] = null
+                    }
+                })
                 setTextSize(with(density) { fontSp.sp.roundToPx() })
-                ResourcesCompat.getFont(context, R.font.geist_mono_regular)?.let(::setTypeface)
+                ResourcesCompat.getFont(viewContext, R.font.geist_mono_regular)?.let(::setTypeface)
                 setTerminalViewClient(object : TerminalViewClient {
                     override fun onScale(scale: Float): Float {
                         if (scale in 0.9f..1.1f) return scale
@@ -404,7 +439,7 @@ private fun TerminalSurface(
 
                     override fun onSingleTapUp(e: MotionEvent) {
                         requestFocus()
-                        context.getSystemService(InputMethodManager::class.java).showSoftInput(this@apply, 0)
+                        viewContext.getSystemService(InputMethodManager::class.java).showSoftInput(this@apply, 0)
                     }
 
                     override fun shouldBackButtonBeMappedToEscape() = false
@@ -427,8 +462,6 @@ private fun TerminalSurface(
             view.onScreenUpdated()
         },
     )
-    val context = LocalContext.current
-    val hostView = LocalView.current
     DisposableEffect(client, session) {
         client.onChanged = { changed -> ref[0]?.takeIf { it.currentSession === changed }?.onScreenUpdated() }
         client.onFinished = { finished -> ref[0]?.takeIf { it.currentSession === finished }?.invalidate() }
@@ -451,18 +484,6 @@ private fun TerminalSurface(
             client.onFinished = null
             client.onCopy = null
             client.onPaste = null
-        }
-    }
-    DisposableEffect(hostView) {
-        onDispose {
-            val view = ref[0]
-            ref[0] = null
-            // AndroidView detaches TerminalView before onDispose, so fall back to the host's windowToken.
-            val token = view?.windowToken ?: hostView.windowToken
-            view?.clearFocus()
-            if (token != null) {
-                context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
-            }
         }
     }
 }
