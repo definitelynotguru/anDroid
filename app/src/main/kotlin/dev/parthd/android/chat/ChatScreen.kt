@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -33,9 +35,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -46,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
@@ -54,7 +59,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -62,16 +66,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -79,9 +87,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -127,6 +138,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val ColumnWidth = 768.dp
+private val MinSuggestionMenuHeight = 104.dp
+private val MinSuggestionRowHeight = 56.dp
+internal const val JUMP_TO_LATEST_TAG = "chat_jump_to_latest"
 
 /** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -299,7 +313,6 @@ private fun ChatScreenBody(
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
     val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
-    val attached by controller.draft.collectAsStateWithLifecycle()
     LaunchedEffect(status) {
         if (status != ChatStatus.Ready && (activeSheet is ChatSheet.Picker || activeSheet == ChatSheet.Settings || activeSheet is ChatSheet.ExitQuestion)) {
             activeSheet = null
@@ -340,19 +353,65 @@ private fun ChatScreenBody(
                 }
             }
     }
-    val draft = rememberTextFieldState()
-    var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
-        mutableStateOf<RetryAttempt?>(null)
-    }
-    DisposableEffect(controller) {
-        val dispose = controller.onAttachmentEdit { restoredRetry = null }
-        onDispose(dispose)
-    }
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
     val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
+    val draftStore = LocalSessionDraftStore.current
+    val initialDraft = remember(draftStore, controller) {
+        val saved = draftStore?.get(controller.key) ?: SessionDraft.Empty
+        val live = controller.draft.value
+        when {
+            saved.attachments.isEmpty() ->
+                if (live.items.isEmpty() && live.pending == 0) saved else saved.copy(retry = null)
+            live.pending == 0 && live.items.isEmpty() -> {
+                controller.restoreAttachments(saved.attachments)
+                saved
+            }
+            live.pending == 0 && attachmentsMatch(live.items, saved.attachments) -> saved
+            else -> saved.copy(attachments = emptyList(), retry = null)
+        }
+    }
+    val attached by controller.draft.collectAsStateWithLifecycle()
+    val draft = remember(controller) {
+        val initialText = initialDraft.text.ifEmpty {
+            firstTurn?.takeIf { it.attempt == firstTurnInComposer }?.text.orEmpty()
+        }
+        TextFieldState(initialText = initialText)
+    }
+    var restoredRetry by remember(controller) {
+        mutableStateOf(if (initialDraft.text.isNotEmpty() || initialDraft.attachments.isNotEmpty()) initialDraft.retry else null)
+    }
+    DisposableEffect(controller) {
+        val dispose = controller.onAttachmentEdit { restoredRetry = null }
+        onDispose(dispose)
+    }
+    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
+        // Read `attached` so snapshotFlow reacts to attachment edits while using the live StateFlow
+        // value so synchronous clears on send or archive cannot write stale attachments on dispose.
+        attached
+        val current = draft.text.toString()
+        val ownedByFirstTurn = firstTurnInComposer != null &&
+            firstTurn?.attempt == firstTurnInComposer &&
+            firstTurn?.text == current
+        if (ownedByFirstTurn) {
+            SessionDraft.Empty
+        } else {
+            SessionDraft(current, controller.draft.value.items, restoredRetry)
+        }
+    }
+    LaunchedEffect(draftStore, controller.key, draft) {
+        if (draftStore == null) return@LaunchedEffect
+        snapshotFlow { currentDraftToStore() }.collect { snapshot ->
+            draftStore.put(controller.key, snapshot)
+        }
+    }
+    DisposableEffect(draftStore, controller.key, draft) {
+        onDispose {
+            draftStore?.put(controller.key, currentDraftToStore())
+        }
+    }
     val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
         { current ->
             restoredRetry = null
@@ -365,10 +424,10 @@ private fun ChatScreenBody(
         if (!composerEmpty || pendingRestored.isEmpty()) return@LaunchedEffect
         if (draft.text.isNotEmpty() || restoredRetry != null || firstTurnInComposer != null) return@LaunchedEffect
         val restored = controller.takeRestoredDraft() ?: return@LaunchedEffect
+        restoredRetry = restored.retry
         if (restored.text.isNotEmpty()) {
             draft.setTextAndPlaceCursorAtEnd(restored.text)
         }
-        restoredRetry = restored.retry
     }
     LaunchedEffect(firstTurn) {
         val waiting = firstTurn ?: run {
@@ -376,7 +435,12 @@ private fun ChatScreenBody(
             firstTurnInComposer = null
             return@LaunchedEffect
         }
-        if (waiting.attempt == shownFirstTurn) return@LaunchedEffect
+        if (waiting.attempt == shownFirstTurn) {
+            if (firstTurnInComposer == waiting.attempt && draft.text.isEmpty() && restoredRetry == null) {
+                draft.setTextAndPlaceCursorAtEnd(waiting.text)
+            }
+            return@LaunchedEffect
+        }
         shownFirstTurn = waiting.attempt
         saveFailed = false
         if (draft.text.isBlank()) {
@@ -427,7 +491,13 @@ private fun ChatScreenBody(
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
-    LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
+    LaunchedEffect(controller) {
+        controller.archived.collect {
+            draft.clearText()
+            draftStore?.clear(controller.key)
+            onArchived()
+        }
+    }
     val renameField = rememberTextFieldState()
     val forkField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
@@ -483,6 +553,7 @@ private fun ChatScreenBody(
 
     val transcriptListState = rememberLazyListState()
     var transcriptFollow by rememberSaveable { mutableStateOf(true) }
+    var planExpanded by rememberSaveable(controller.key) { mutableStateOf(false) }
     val currentChanges by rememberUpdatedState(changes)
     val currentLiveWorking by rememberUpdatedState(liveWorking)
     val currentStatus by rememberUpdatedState(status)
@@ -520,6 +591,8 @@ private fun ChatScreenBody(
     val ready = status == ChatStatus.Ready
     val permission = state.pendingPermissions.firstOrNull()
     val question = state.pendingQuestions.firstOrNull()
+    val suggestionOpen = permission == null && question == null &&
+        draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
     val noImagesModel = state.settings?.modelId
         ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
         ?.let { modelLabel(it, models) }
@@ -692,7 +765,12 @@ private fun ChatScreenBody(
                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
             )
         }
-        if (state.queued.isNotEmpty()) QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
+        if (state.queued.isNotEmpty() && (!scrollableQueued || !suggestionOpen)) {
+            QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
+        }
+    }
+
+    val renderSuggestions: @Composable () -> Unit = {
         if (permission == null && question == null) {
             SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
             MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
@@ -754,12 +832,14 @@ private fun ChatScreenBody(
                             restoredRetry = null
                             firstTurnInComposer = null
                             draft.clearText()
+                            draftStore?.clear(controller.key)
                         }
                         Submitted.OpenContext -> {
                             saveFailed = false
                             restoredRetry = null
                             firstTurnInComposer = null
                             draft.clearText()
+                            draftStore?.clear(controller.key)
                             activeSheet = ChatSheet.Context
                         }
                         Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
@@ -899,54 +979,78 @@ private fun ChatScreenBody(
                         ) { renderPane(openTab) }
                     }
                 },
+                suggestionOpen = suggestionOpen,
                 bannersAboveComposer = { renderBannersAboveComposer(false) },
+                suggestions = { renderSuggestions() },
                 composer = { renderComposer(pendingPermission || pendingQuestion, false) },
             )
         } else {
-        Column(
-            Modifier
-                .fillMaxHeight()
-                .widthOf { if (beside) it - panelWidth(window, it) - PaneBorder else it }
-                .then(if (occluded) Modifier.clearAndSetSemantics {} else Modifier)
-                .onFocusChanged { chatFocused = it.hasFocus }
-                .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
-                .focusGroup()
-                .safeDrawingPadding(),
-        ) {
-            CompositionLocalProvider(LocalAnimate provides !occluded) {
-            if (!embedded) {
-                TopBar(
-                    title = title,
-                    subtitle = subtitle,
-                    wide = placement == PanelPlacement.Beside,
-                    workingState = state.workingState,
-                    onBack = onBack,
-                    onTitleClick = { activeSheet = ChatSheet.Session(SessionSheet.Details) },
-                    onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) activeSheet = ChatSheet.OpenPanel }),
-                    onMenu = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
-                )
-            }
-            if (unreachableFailure == null) {
-                StatusBanner(status, onRetry = controller::retry, onReconnect = onReconnect)
-            }
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
-                renderTranscript()
-            }
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val diff = changes.diff
-                if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) {
-                    changesScope.value = null
-                    panel.open(PanelTab.Changes)
-                }
-                if (!pendingPermission && !pendingQuestion) activePlan?.let { PlanStrip(it) }
-                renderBannersAboveComposer(true)
-                renderComposer(true, true)
-                Spacer(Modifier.height(4.dp))
-            }
-            }
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        CompositionLocalProvider(LocalAnimate provides !occluded) {
+            ChatScreenLayout(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthOf { if (beside) it - panelWidth(window, it) - PaneBorder else it }
+                    .then(if (occluded) Modifier.clearAndSetSemantics {} else Modifier)
+                    .onFocusChanged { chatFocused = it.hasFocus }
+                    .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
+                    .focusGroup()
+                    .safeDrawingPadding(),
+                imeVisible = imeVisible,
+                suggestionOpen = suggestionOpen,
+                hasAttachments = attached.items.isNotEmpty(),
+                topBar = {
+                    if (!embedded) {
+                        TopBar(
+                            title = title,
+                            subtitle = subtitle,
+                            wide = placement == PanelPlacement.Beside,
+                            workingState = state.workingState,
+                            onBack = onBack,
+                            onTitleClick = { activeSheet = ChatSheet.Session(SessionSheet.Details) },
+                            onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) activeSheet = ChatSheet.OpenPanel }),
+                            onMenu = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
+                        )
+                    }
+                },
+                statusBanner = {
+                    if (unreachableFailure == null) {
+                        StatusBanner(status, onRetry = controller::retry, onReconnect = onReconnect)
+                    }
+                },
+                transcript = {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        renderTranscript()
+                    }
+                },
+                chips = {
+                    if (!imeVisible) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val diff = changes.diff
+                            if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) {
+                                changesScope.value = null
+                                panel.open(PanelTab.Changes)
+                            }
+                            if (!pendingPermission && !pendingQuestion) {
+                                activePlan?.let { PlanStrip(it, expanded = planExpanded, onExpandedChange = { next -> planExpanded = next }) }
+                            }
+                        }
+                    }
+                },
+                banners = {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        renderBannersAboveComposer(true)
+                    }
+                },
+                suggestions = {
+                    Column(Modifier.fillMaxWidth()) {
+                        renderSuggestions()
+                    }
+                },
+                composer = {
+                    renderComposer(true, true)
+                },
+            )
         }
         if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
         if (openTab != null) {
@@ -1647,6 +1751,140 @@ internal fun UnreachableComputerCard(
 }
 
 @Composable
+private fun ChatScreenLayout(
+    modifier: Modifier,
+    imeVisible: Boolean,
+    suggestionOpen: Boolean,
+    hasAttachments: Boolean,
+    topBar: @Composable () -> Unit,
+    statusBanner: @Composable () -> Unit,
+    transcript: @Composable () -> Unit,
+    chips: @Composable () -> Unit,
+    banners: @Composable () -> Unit,
+    suggestions: @Composable () -> Unit,
+    composer: @Composable () -> Unit,
+) {
+    val bodyStyle = FactoryTheme.type.body
+    Layout(
+        modifier = modifier,
+        content = {
+            Box(Modifier.fillMaxWidth()) { topBar() }
+            Box(Modifier.fillMaxWidth()) { statusBanner() }
+            Box(Modifier.fillMaxSize()) { transcript() }
+            Box(Modifier.fillMaxWidth()) { chips() }
+            Box(Modifier.fillMaxWidth().clipToBounds()) { banners() }
+            Box(Modifier.fillMaxWidth().clipToBounds()) { suggestions() }
+            Box(Modifier.fillMaxWidth()) { composer() }
+        },
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val hPadPx = 12.dp.roundToPx()
+        val colWidth = minOf((width - 2 * hPadPx).coerceAtLeast(0), ColumnWidth.roundToPx())
+        val colX = (width - colWidth) / 2
+        val gapPx = 8.dp.roundToPx()
+        val bottomPadPx = (if (imeVisible) 4.dp else 12.dp).roundToPx()
+        val minAttachPx = if (hasAttachments) {
+            if (suggestionOpen) ComposerCompactAttachmentMinHeight.roundToPx() else ComposerMinAttachmentHeight.roundToPx()
+        } else {
+            0
+        }
+        val minComposerPx = composerMinInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
+        val minMenuPx = MinSuggestionMenuHeight.roundToPx()
+        val minMenuRowPx = MinSuggestionRowHeight.roundToPx()
+        val minMenuYieldPx = minMenuRowPx + gapPx
+
+        val topBarP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = height))
+        val statusP = measurables[1].measure(
+            Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = (height - topBarP.height).coerceAtLeast(0)),
+        )
+        val requiredForTopBar = minComposerPx + if (suggestionOpen) minMenuYieldPx else 0
+        // Yield the top bar only while the IME leaves too little height for the header, composer, and any open suggestion row.
+        val hideTopBar = imeVisible && topBarP.height > 0 && (height - topBarP.height - statusP.height - bottomPadPx) < requiredForTopBar
+        val usedTopBarH = if (hideTopBar) 0 else topBarP.height
+        val bodyTopY = usedTopBarH + statusP.height
+        val bodyHeight = (height - bodyTopY).coerceAtLeast(0)
+        val effectiveBottomPad = minOf(bottomPadPx, bodyHeight)
+        val availableAbovePad = (bodyHeight - effectiveBottomPad).coerceAtLeast(0)
+
+        val tightSuggestion = suggestionOpen && availableAbovePad < minComposerPx + minMenuRowPx + gapPx
+        val suggestionsGapPx = if (tightSuggestion) 4.dp.roundToPx() else gapPx
+
+        // Measure composer first so banners, suggestion menus, and chips never starve the text field;
+        // when both attachments and a suggestion menu compete in tight landscape height, share space
+        // so the input line, compact attachments, and at least one tappable suggestion row fit.
+        val composerMaxH = if (suggestionOpen) {
+            if (tightSuggestion) {
+                val tightFloor = composerTightInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
+                (availableAbovePad - minMenuRowPx - suggestionsGapPx)
+                    .coerceIn(minOf(tightFloor, availableAbovePad), minOf(minComposerPx, availableAbovePad))
+            } else {
+                maxOf(minComposerPx, availableAbovePad - minMenuPx - suggestionsGapPx).coerceAtMost(availableAbovePad)
+            }
+        } else {
+            availableAbovePad
+        }
+        val composerP = measurables[6].measure(
+            Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = composerMaxH),
+        )
+
+        // Measure suggestions ahead of competing banners so refused-first-turn or status banners
+        // cannot starve `/` or `@` rows in tight landscape height.
+        val suggestionsGapIfShown = if (composerP.height > 0) suggestionsGapPx else 0
+        val suggestionsBudget = (availableAbovePad - composerP.height - suggestionsGapIfShown).coerceAtLeast(0)
+        val suggestionsP = measurables[5].measure(
+            Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = suggestionsBudget),
+        )
+        val suggestionsUsed = if (suggestionsP.height > 0) suggestionsP.height + suggestionsGapIfShown else 0
+
+        val bannersGapIfShown = if (composerP.height > 0 || suggestionsP.height > 0) gapPx else 0
+        val bannersBudget = (availableAbovePad - composerP.height - suggestionsUsed - bannersGapIfShown).coerceAtLeast(0)
+        val bannersP = measurables[4].measure(
+            Constraints(
+                minWidth = colWidth,
+                maxWidth = colWidth,
+                minHeight = 0,
+                maxHeight = if (suggestionsP.height > 0) availableAbovePad else bannersBudget,
+            ),
+        )
+        val placeBanners = bannersP.height > 0 && (suggestionsP.height == 0 || bannersP.height <= bannersBudget)
+        val bannersUsed = if (placeBanners) bannersP.height + bannersGapIfShown else 0
+
+        val chipsGapIfShown = if (composerP.height > 0 || suggestionsP.height > 0 || placeBanners) gapPx else 0
+        val chipsBudget = (availableAbovePad - composerP.height - suggestionsUsed - bannersUsed - chipsGapIfShown).coerceAtLeast(0)
+        val chipsP = measurables[3].measure(
+            Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = chipsBudget),
+        )
+        val chipsUsed = if (chipsP.height > 0) chipsP.height + chipsGapIfShown else 0
+
+        val transcriptHeight = (availableAbovePad - composerP.height - suggestionsUsed - bannersUsed - chipsUsed).coerceAtLeast(0)
+        val transcriptP = measurables[2].measure(Constraints.fixed(width, transcriptHeight))
+
+        layout(width, height) {
+            if (!hideTopBar && topBarP.height > 0) topBarP.placeRelative(0, 0)
+            if (statusP.height > 0) statusP.placeRelative(0, usedTopBarH)
+            if (transcriptHeight > 0) transcriptP.placeRelative(0, bodyTopY)
+            var y = bodyTopY + transcriptHeight
+            if (chipsP.height > 0) {
+                chipsP.placeRelative(colX, y)
+                y += chipsUsed
+            }
+            if (placeBanners) {
+                bannersP.placeRelative(colX, y)
+                y += bannersUsed
+            }
+            if (suggestionsP.height > 0) {
+                suggestionsP.placeRelative(colX, y)
+                y += suggestionsUsed
+            }
+            if (composerP.height > 0) {
+                composerP.placeRelative(colX, y)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun Transcript(
     items: List<TranscriptItem>,
     showWorking: Boolean,
@@ -1663,11 +1901,28 @@ internal fun Transcript(
         onFollowChange?.invoke(next)
     }
     val latestSetFollow by rememberUpdatedState(setFollow)
+    val latestFollowing by rememberUpdatedState(following)
+    val scope = rememberCoroutineScope()
     LaunchedEffect(list) {
         snapshotFlow { Triple(list.isScrollInProgress, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
             .collect { (scrolling, index, offset) -> if (scrolling) latestSetFollow(index == 0 && offset < 48) }
     }
     val newest = items.lastOrNull()
+    val newestSignature = transcriptOutputSignature(items)
+    var unseenBelow by rememberSaveable { mutableStateOf(false) }
+    var lastSeenNewest by rememberSaveable { mutableStateOf(newestSignature) }
+    LaunchedEffect(following) {
+        if (following) unseenBelow = false
+    }
+    LaunchedEffect(newestSignature) {
+        if (newestSignature == null) {
+            lastSeenNewest = null
+            unseenBelow = false
+        } else if (newestSignature != lastSeenNewest) {
+            if (lastSeenNewest != null && !latestFollowing) unseenBelow = true
+            lastSeenNewest = newestSignature
+        }
+    }
     LaunchedEffect(items.size, newest?.key, showWorking) {
         if (following && list.firstVisibleItemIndex != 0) list.scrollToItem(0)
     }
@@ -1677,25 +1932,169 @@ internal fun Transcript(
             list.scrollToItem(0)
         }
     }
-    LazyColumn(
-        state = list,
-        modifier = Modifier.widthIn(max = ColumnWidth).fillMaxSize().testTag(TRANSCRIPT_TAG),
-        reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        if (showWorking) {
-            item(key = "working") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner()
-                    BasicText(
-                        workingLabel(workingState) ?: "",
-                        style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
-                    )
+    val scrolledAway by remember(list) {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 48 }
+    }
+    Box(Modifier.widthIn(max = ColumnWidth).fillMaxSize().clipToBounds()) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize().testTag(TRANSCRIPT_TAG),
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            if (showWorking) {
+                item(key = "working") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        BasicText(
+                            workingLabel(workingState) ?: "",
+                            style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
+                        )
+                    }
                 }
             }
+            items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
         }
-        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
+        if (!following && scrolledAway) {
+            JumpToLatestButton(
+                unseenBelow = unseenBelow,
+                onClick = {
+                    setFollow(true)
+                    unseenBelow = false
+                    scope.launch { list.scrollToItem(0) }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            )
+        }
+    }
+}
+
+private fun mixHash(hash: Long, value: Long): Long = (hash xor value) * 1099511628211L
+
+private fun mixTextHash(hash: Long, text: String): Long {
+    var h = mixHash(hash, text.length.toLong())
+    for (i in text.indices) {
+        h = mixHash(h, text[i].code.toLong())
+    }
+    return h
+}
+
+internal fun transcriptOutputSignature(items: List<TranscriptItem>): Long? {
+    if (items.isEmpty()) return null
+    var h = mixHash(-3750763034362895579L, items.size.toLong())
+    for (i in items.indices) {
+        h = when (val item = items[i]) {
+            is TranscriptItem.UserMessage -> {
+                var x = mixHash(h, 1L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixTextHash(x, item.text)
+                x = mixHash(x, item.images.size.toLong())
+                mixHash(x, item.files.size.toLong())
+            }
+            is TranscriptItem.AssistantText -> {
+                var x = mixHash(h, 2L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixTextHash(x, item.text)
+                mixHash(x, if (item.streaming) 1L else 0L)
+            }
+            is TranscriptItem.Thinking -> {
+                var x = mixHash(h, 3L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixTextHash(x, item.text)
+                x = mixHash(x, if (item.streaming) 1L else 0L)
+                mixHash(x, item.durationMs ?: -1L)
+            }
+            is TranscriptItem.ToolRun -> {
+                var x = mixHash(h, 4L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixHash(x, item.status.ordinal.toLong())
+                x = item.result?.let { mixTextHash(x, it) } ?: mixHash(x, -1L)
+                x = mixHash(x, item.diff.size.toLong())
+                mixHash(x, item.plan?.size?.toLong() ?: -1L)
+            }
+            is TranscriptItem.ExploredGroup -> {
+                var x = mixHash(h, 5L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixHash(x, item.runs.size.toLong())
+                for (j in item.runs.indices) {
+                    val run = item.runs[j]
+                    x = mixHash(x, run.key.hashCode().toLong())
+                    x = mixHash(x, run.status.ordinal.toLong())
+                    x = run.result?.let { mixTextHash(x, it) } ?: mixHash(x, -1L)
+                }
+                x
+            }
+            is TranscriptItem.GitActionRow -> {
+                var x = mixHash(h, 6L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixHash(x, if (item.running) 1L else 0L)
+            }
+            is TranscriptItem.Interrupted -> {
+                var x = mixHash(h, 7L)
+                mixHash(x, item.key.hashCode().toLong())
+            }
+            is TranscriptItem.Notice -> {
+                var x = mixHash(h, 8L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixTextHash(x, item.text)
+            }
+            is TranscriptItem.Error -> {
+                var x = mixHash(h, 9L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixTextHash(x, item.message)
+            }
+        }
+    }
+    return h
+}
+
+@Composable
+private fun JumpToLatestButton(
+    unseenBelow: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FactoryTheme.colors
+    val label = stringResource(R.string.chat_jump_to_latest)
+    val description = if (unseenBelow) stringResource(R.string.chat_jump_to_latest_new_output) else label
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = description }
+            .testTag(JUMP_TO_LATEST_TAG),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 34.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceRaised, CircleShape)
+                .border(1.dp, if (unseenBelow) colors.accentFill else colors.borderStrong, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (unseenBelow) {
+                Box(Modifier.size(6.dp).background(colors.accentFill, CircleShape))
+            }
+            Image(
+                painter = painterResource(R.drawable.ic_arrow_up),
+                contentDescription = null,
+                modifier = Modifier.size(14.dp).rotate(180f),
+                colorFilter = ColorFilter.tint(if (unseenBelow) colors.accentText else colors.textPrimary),
+            )
+            BasicText(
+                text = label,
+                modifier = Modifier.clearAndSetSemantics {},
+                style = FactoryTheme.type.caption.copy(
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1707,11 +2106,6 @@ internal fun formatDuration(ms: Long): String {
         else -> "${seconds / 60}m ${seconds % 60}s"
     }
 }
-
-private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
-    save = { it?.let { listOf(it.messageId, it.fingerprint) } ?: emptyList() },
-    restore = { if (it.size == 2) RetryAttempt(it[0], it[1]) else null },
-)
 
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 

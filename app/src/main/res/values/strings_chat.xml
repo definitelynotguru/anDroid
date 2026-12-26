@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_jump_to_latest">Jump to latest</string>
+    <string name="chat_jump_to_latest_new_output">Jump to latest, new output</string>
+</resources>

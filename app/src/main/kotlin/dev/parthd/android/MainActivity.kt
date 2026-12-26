@@ -41,7 +41,9 @@ import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.automations.AutomationsScreen
 import dev.parthd.android.chat.ActivitySpillTracker
+import dev.parthd.android.chat.BindSessionDrafts
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.LocalSessionDraftStore
 import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
@@ -124,6 +126,8 @@ class MainActivity : ComponentActivity() {
                 val signedIn = authState as? AuthState.SignedIn
                 if (session != null && signedIn != null) {
                     key(session.accountId) {
+                    BindSessionDrafts(session.drafts, this@MainActivity.savedStateRegistry)
+                    CompositionLocalProvider(LocalSessionDraftStore provides session.drafts) {
                     val machines by session.machines.machines.collectAsStateWithLifecycle()
                     val loaded by session.machines.loaded.collectAsStateWithLifecycle()
                     val notice by session.machines.notice.collectAsStateWithLifecycle()
@@ -547,6 +551,7 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     )
+                    }
                     }
                 } else {
                     SignInScreen(

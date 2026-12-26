@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -67,42 +68,91 @@ import java.util.Base64
 internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noPdfsModel: String? = null, onRemove: (String) -> Unit) {
     val colors = FactoryTheme.colors
     val caption = FactoryTheme.type.caption
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (draft.items.isNotEmpty()) {
-            val count = draft.items.size
-            BasicText(pluralStringResource(R.plurals.attach_count, count, count), style = caption.copy(color = colors.textSecondary))
-            val scroll = rememberScrollState()
-            Row(
-                Modifier.fillMaxWidth().edgeFade(scroll).horizontalScroll(scroll),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                var number = 0
-                draft.items.forEach { item ->
-                    when (item) {
-                        is Attachment.Image -> {
-                            number++
-                            val shown = number
-                            Thumbnail(rememberJpeg(item.thumbnail), shown, StripItemHeight, onRemove = { onRemove(item.id) })
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val availableHeight = maxHeight
+        val compact = constraints.hasBoundedHeight && availableHeight < FullAttachmentStripMinHeight && draft.items.isNotEmpty()
+        if (!compact) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (draft.items.isNotEmpty()) {
+                    val count = draft.items.size
+                    BasicText(pluralStringResource(R.plurals.attach_count, count, count), style = caption.copy(color = colors.textSecondary))
+                    val scroll = rememberScrollState()
+                    Row(
+                        Modifier.fillMaxWidth().edgeFade(scroll).horizontalScroll(scroll),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        var number = 0
+                        draft.items.forEach { item ->
+                            when (item) {
+                                is Attachment.Image -> {
+                                    number++
+                                    val shown = number
+                                    Thumbnail(rememberJpeg(item.thumbnail), shown, StripItemHeight, onRemove = { onRemove(item.id) })
+                                }
+                                is Attachment.Document -> FileChip(item.name, Modifier.height(StripItemHeight), onRemove = { onRemove(item.id) })
+                            }
                         }
-                        is Attachment.Document -> FileChip(item.name, Modifier.height(StripItemHeight), onRemove = { onRemove(item.id) })
+                    }
+                }
+                draft.skipped?.takeUnless { it.none }?.let {
+                    BasicText(skippedText(LocalResources.current, it), style = caption.copy(color = colors.textSecondary))
+                }
+                if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
+                    BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText))
+                }
+                if (noPdfsModel != null && draft.items.any(::isPdf)) {
+                    BasicText(stringResource(R.string.attach_no_pdfs, noPdfsModel), style = caption.copy(color = colors.errorText))
+                }
+            }
+        } else {
+            val verticalPad = when {
+                availableHeight >= 38.dp -> 4.dp
+                availableHeight >= 26.dp -> 1.dp
+                else -> 0.dp
+            }
+            val chipHeight = (availableHeight - verticalPad * 2).coerceIn(24.dp, CompactStripItemHeight).coerceAtMost(availableHeight)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = verticalPad),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val scroll = rememberScrollState()
+                Row(
+                    Modifier.fillMaxWidth().edgeFade(scroll).horizontalScroll(scroll),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    var number = 0
+                    draft.items.forEach { item ->
+                        when (item) {
+                            is Attachment.Image -> {
+                                number++
+                                val shown = number
+                                CompactImageChip(rememberJpeg(item.thumbnail), shown, chipHeight, onRemove = { onRemove(item.id) })
+                            }
+                            is Attachment.Document -> FileChip(item.name, Modifier.height(chipHeight), minHeight = 24.dp, onRemove = { onRemove(item.id) })
+                        }
+                    }
+                    draft.skipped?.takeUnless { it.none }?.let { skipped ->
+                        SkippedChip(skippedText(LocalResources.current, skipped), chipHeight)
+                    }
+                }
+                if (availableHeight >= 58.dp) {
+                    if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
+                        BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (noPdfsModel != null && draft.items.any(::isPdf)) {
+                        BasicText(stringResource(R.string.attach_no_pdfs, noPdfsModel), style = caption.copy(color = colors.errorText), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-        }
-        draft.skipped?.takeUnless { it.none }?.let {
-            BasicText(skippedText(LocalResources.current, it), style = caption.copy(color = colors.textSecondary))
-        }
-        if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
-            BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText))
-        }
-        if (noPdfsModel != null && draft.items.any(::isPdf)) {
-            BasicText(stringResource(R.string.attach_no_pdfs, noPdfsModel), style = caption.copy(color = colors.errorText))
         }
     }
 }
 
 private val StripItemHeight = 56.dp
+private val CompactStripItemHeight = 32.dp
+private val FullAttachmentStripMinHeight = 88.dp
 
 @Composable
 internal fun MessageAttachments(images: List<MessageImage>, files: List<MessageFile>) {
@@ -175,12 +225,70 @@ private fun RemoveButton(label: String, onRemove: () -> Unit, modifier: Modifier
 }
 
 @Composable
-private fun FileChip(name: String, modifier: Modifier = Modifier, onRemove: (() -> Unit)?) {
+private fun CompactImageChip(bitmap: ImageBitmap?, number: Int, height: Dp, onRemove: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.surface
+    val label = stringResource(R.string.attach_image, number)
+    val thumbSize = (height - 8.dp).coerceAtLeast(16.dp)
+    Row(
+        Modifier
+            .height(height)
+            .semantics(mergeDescendants = true) {}
+            .background(colors.surface, shape)
+            .border(1.dp, colors.borderInner, shape)
+            .padding(start = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(thumbSize)
+                .clip(FactoryTheme.shapes.control)
+                .background(colors.borderInner)
+                .border(1.dp, colors.borderInner, FactoryTheme.shapes.control),
+        ) {
+            if (bitmap != null) Image(bitmap, null, Modifier.size(thumbSize), contentScale = ContentScale.Crop)
+        }
+        BasicText(
+            label,
+            style = FactoryTheme.type.caption.copy(color = colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        RemoveButton(stringResource(R.string.attach_remove_image, number), onRemove)
+    }
+}
+
+@Composable
+private fun SkippedChip(text: String, height: Dp) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.surface
+    Row(
+        Modifier
+            .height(height)
+            .semantics(mergeDescendants = true) {}
+            .background(colors.surface, shape)
+            .border(1.dp, colors.borderInner, shape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text,
+            Modifier.widthIn(max = 220.dp),
+            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FileChip(name: String, modifier: Modifier = Modifier, minHeight: Dp = 32.dp, onRemove: (() -> Unit)?) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     Row(
         modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = minHeight)
             .semantics(mergeDescendants = true) {}
             .background(colors.surface, shape)
             .border(1.dp, colors.borderInner, shape)

@@ -6,11 +6,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,10 +38,13 @@ import dev.parthd.android.OpenSession
 import dev.parthd.android.SIDEBAR_TAG
 import dev.parthd.android.Screen
 import dev.parthd.android.SidebarState
+import dev.parthd.android.chat.BindSessionDrafts
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.LocalSessionDraftStore
+import dev.parthd.android.chat.SessionDraftStore
 import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
 import dev.parthd.android.chat.showPanel
@@ -76,6 +81,7 @@ class TwoPaneLiveTest {
     private val cleanups = mutableListOf<() -> Unit>()
     private var router = NavRouter()
     private val sidebar = SidebarState()
+    private val drafts = SessionDraftStore("acct-live")
 
     @After
     fun tearDown() {
@@ -201,25 +207,28 @@ class TwoPaneLiveTest {
     private fun show(chats: Map<String, ChatController>, sidebarTaps: Map<String, String>): @Composable () -> Unit {
         val content: @Composable () -> Unit = {
             FactoryTheme {
-                AdaptiveNav(
-                    router = router,
-                    sidebarState = sidebar,
-                    sidebar = {
-                        Column {
-                            BasicText("Sidebar")
-                            sidebarTaps.forEach { (label, id) ->
-                                BasicText(label, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, "")), sidebar) })
+                (LocalActivity.current as? ComponentActivity)?.let { BindSessionDrafts(drafts, it.savedStateRegistry) }
+                CompositionLocalProvider(LocalSessionDraftStore provides drafts) {
+                    AdaptiveNav(
+                        router = router,
+                        sidebarState = sidebar,
+                        sidebar = {
+                            Column {
+                                BasicText("Sidebar")
+                                sidebarTaps.forEach { (label, id) ->
+                                    BasicText(label, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(MachineId(LIVE_MACHINE), id, "")), sidebar) })
+                                }
                             }
-                        }
-                    },
-                    home = { BasicText(EMPTY) },
-                    screen = { screen ->
-                        when (screen) {
-                            is Screen.Session -> key(screen.open.sessionId) { ChatScreen(chats.getValue(screen.open.sessionId), screen.open.title, onBack = {}) }
-                            else -> BasicText("Inbox")
-                        }
-                    },
-                )
+                        },
+                        home = { BasicText(EMPTY) },
+                        screen = { screen ->
+                            when (screen) {
+                                is Screen.Session -> key(screen.open.sessionId) { ChatScreen(chats.getValue(screen.open.sessionId), screen.open.title, onBack = {}) }
+                                else -> BasicText("Inbox")
+                            }
+                        },
+                    )
+                }
             }
         }
         compose.setContent(content)

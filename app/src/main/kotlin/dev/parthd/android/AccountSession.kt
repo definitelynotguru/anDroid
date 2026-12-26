@@ -10,6 +10,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.FirstTurnStorage
 import dev.parthd.android.chat.FirstTurnStore
+import dev.parthd.android.chat.SessionDraftStore
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.FolderChecks
@@ -107,6 +108,15 @@ class AccountSession(
     val credentials: CredentialSource = SessionCredentials(upstreamCredentials) { !closed }
 
     val approvals = ApprovalsBroker()
+
+    @Volatile
+    internal var drafts: SessionDraftStore = SessionDraftStore(accountId)
+        private set
+
+    internal fun adoptDrafts(retained: SessionDraftStore) {
+        check(retained.accountId == accountId)
+        drafts = retained
+    }
 
     val machines = MachinesRepository(
         scope = childScope(Dispatchers.Default.limitedParallelism(1)),
@@ -231,11 +241,12 @@ class AccountSession(
     }
 
     /** Closes every repository and cancels [scope] synchronously; storage purge is best effort. */
-    fun close(purgeStorage: Boolean) {
+    fun close(purgeStorage: Boolean, closeDrafts: Boolean = true) {
         synchronized(closeLock) {
             if (closed) return
             closed = true
             safely("notifier") { notifier.close() }
+            if (closeDrafts) safely("drafts") { drafts.close() }
             safely("chats") { chats.close(purge = purgeStorage) }
             safely("workstreams") { workstreams.close() }
             safely("automations") { automations.close() }
@@ -273,6 +284,9 @@ class AccountSessions(
     private val _current = MutableStateFlow<AccountSession?>(null)
     val current: StateFlow<AccountSession?> = _current.asStateFlow()
 
+    private val draftsLock = Any()
+    private var retainedDrafts: SessionDraftStore? = null
+
     override fun onSignedIn(
         credential: Credential,
         credentials: CredentialSource,
@@ -300,11 +314,15 @@ class AccountSessions(
         }
         if (!prepared) return false
         commitAuth()
-        _current.value = factory(accountId, credentials)
+        val created = factory(accountId, credentials)
+        takeRetainedDrafts(accountId)?.let(created::adoptDrafts)
+        if (!restored) created.drafts.disallowSavedStateRestore()
+        _current.value = created
         return true
     }
 
     override fun onSignOut() {
+        clearRetainedDrafts()
         val active = _current.value
         if (active != null) {
             try {
@@ -320,16 +338,39 @@ class AccountSessions(
 
     override fun onExpired() {
         val active = _current.value ?: return
+        val stale = synchronized(draftsLock) {
+            val previous = retainedDrafts
+            retainedDrafts = active.drafts
+            previous?.takeIf { it !== active.drafts }
+        }
+        stale?.close()
         try {
-            active.close(purgeStorage = false)
+            active.close(purgeStorage = false, closeDrafts = false)
         } finally {
             _current.value = null
         }
     }
 
     override fun onRestoredSignedOut() {
+        clearRetainedDrafts()
         bestEffort("unread") { storage.unread.save(emptySet()) }
         bestEffort("first_turns") { storage.firstTurns.purgeUntagged() }
+    }
+
+    private fun clearRetainedDrafts() {
+        val previous = synchronized(draftsLock) {
+            retainedDrafts.also { retainedDrafts = null }
+        }
+        previous?.close()
+    }
+
+    private fun takeRetainedDrafts(accountId: String): SessionDraftStore? {
+        val previous = synchronized(draftsLock) {
+            retainedDrafts.also { retainedDrafts = null }
+        } ?: return null
+        if (previous.accountId == accountId) return previous
+        previous.close()
+        return null
     }
 
     private inline fun bestEffort(store: String, block: () -> Boolean) {

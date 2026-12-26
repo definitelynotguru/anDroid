@@ -138,7 +138,9 @@ internal fun TabletopChatLayout(
     onDeckFocusChanged: (Boolean) -> Unit,
     statusBanner: @Composable () -> Unit,
     topContent: @Composable () -> Unit,
+    suggestionOpen: Boolean = false,
     bannersAboveComposer: @Composable ColumnScope.() -> Unit,
+    suggestions: @Composable ColumnScope.() -> Unit = {},
     composer: @Composable () -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -223,6 +225,10 @@ internal fun TabletopChatLayout(
                 ) {
                     val hasChanges = diff != null && diff.unstagedFiles.isNotEmpty()
                     val showQuickStrip = !hasPendingPrompt && (working || plan != null || hasChanges)
+                    val bannerScroll = rememberScrollState()
+                    LaunchedEffect(suggestionOpen) {
+                        if (suggestionOpen) bannerScroll.scrollTo(0)
+                    }
                     BoxWithConstraints(
                         Modifier
                             .widthIn(max = TabletopDeckMaxWidth)
@@ -250,19 +256,30 @@ internal fun TabletopChatLayout(
                                 }
                             },
                             banners = { maxBannerHeight ->
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .then(
-                                            if (maxBannerHeight != null) {
-                                                Modifier.heightIn(max = maxBannerHeight).verticalScroll(rememberScrollState())
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    content = bannersAboveComposer,
-                                )
+                                if (maxBannerHeight != null) {
+                                    // Put suggestions at scroll offset 0 of the bounded banner viewport so `/`
+                                    // and `@` never start offscreen below queued messages, while banners remain scrollable.
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = maxBannerHeight)
+                                            .verticalScroll(bannerScroll),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        suggestions()
+                                        bannersAboveComposer()
+                                    }
+                                } else {
+                                    // When the whole deck overflows and scrolls to the bottom composer, keep
+                                    // suggestions immediately above the composer.
+                                    Column(
+                                        Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        bannersAboveComposer()
+                                        suggestions()
+                                    }
+                                }
                             },
                             composer = composer,
                         )

@@ -1401,6 +1401,54 @@ class TabletopChatTest {
         )
     }
 
+    @Test
+    fun tabletopSuggestionsAppearImmediatelyAboveSeveralQueuedMessagesWhileQueuedStaysScrollable() {
+        val commands = (1..6).joinToString(",", "[", "]") {
+            """{"name":"cmd-$it","description":"Custom command $it"}"""
+        }
+        val queuedItems = (1..5).joinToString(",", "[", "]") {
+            """{"id":"q$it","text":"Queued follow-up number $it"}"""
+        }
+        val queuedLoad = """{"session":{"messages":$MESSAGES,"title":"Fix queued discard on Stop"},"cwd":"/workspace/anDroid","settings":{"modelId":"glm-5-3-flash","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]},"workingState":"executing_tool","isAgentLoopInProgress":true,"queuedMessages":$queuedItems}"""
+        val (_, chat) = openChat(
+            workingState = "executing_tool",
+            extraAnswers = mapOf(
+                "daemon.load_session" to queuedLoad,
+                "daemon.list_commands" to """{"commands":$commands}""",
+            ),
+        )
+        runBlocking {
+            chat.state.await { it.working && it.queued.size == 5 }
+            chat.commands.await { !it.isNullOrEmpty() }
+        }
+
+        compose.setContent {
+            val density = LocalDensity.current
+            val posture = with(density) {
+                FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 357.dp.roundToPx())
+            }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides posture) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Scroll down through queued messages first, then open slash suggestions.
+        compose.onNodeWithText("Queued follow-up number 5").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("/")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("/compress").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+
+        // Slash suggestions must be immediately visible without scrolling past queued messages.
+        compose.onNodeWithText("/compress").assertIsDisplayed()
+        // Queued messages remain scrollable and reachable below the suggestions.
+        compose.onNodeWithText("Queued follow-up number 5").performScrollTo().assertIsDisplayed()
+    }
+
     private companion object {
         val MESSAGES = (0 until 30).joinToString(",", "[", "]") { """{"id":"u$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/ChatController.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""

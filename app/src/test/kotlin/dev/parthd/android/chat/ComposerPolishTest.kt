@@ -3,8 +3,16 @@ package dev.parthd.android.chat
 import dev.parthd.android.MachineId
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -163,6 +171,24 @@ class ComposerPolishTest {
         val mention = compose.onNodeWithText("src/main.kt").getBoundsInRoot()
         assertEquals(48f, (slash.bottom - slash.top).value, 0.5f)
         assertEquals(48f, (mention.bottom - mention.top).value, 0.5f)
+    }
+
+    @Test
+    fun mentionMenuUsesStartEllipsisSoLongPathsKeepFileNameVisible() {
+        val longPath = "src/main/kotlin/com/example/very/deeply/nested/PaymentConfirmationBottomSheetViewModelFactory.kt"
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.width(240.dp)) {
+                    MentionMenu(TextFieldState("@"), FileMatches("", listOf(longPath), searching = false)) {}
+                }
+            }
+        }
+        val results = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(longPath).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertEquals(1, layout.lineCount)
+        assertTrue("long path should ellipsize in a 240dp menu", layout.isLineEllipsized(0))
+        assertEquals(TextOverflow.StartEllipsis, layout.layoutInput.overflow)
     }
 
     private fun openChat(daemon: ScriptedDaemon, fallbackTitle: String? = "Title"): ChatController {

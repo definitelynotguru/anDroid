@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -54,13 +55,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.BindSessionDrafts
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.LocalSessionDraftStore
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionDraftStore
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.showPanel
@@ -118,6 +122,7 @@ class TwoPaneTest {
     private var fontScale by mutableStateOf(1f)
     private val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+    private val drafts = SessionDraftStore("acct-test")
     private val search = SessionSearch(scope, connections)
     private var router = NavRouter(closeChat = { m, s -> chats.close(m.value, s) }, clearSearch = search::clear)
 
@@ -792,36 +797,39 @@ class TwoPaneTest {
         onAccount: () -> Unit = {},
         overlayShown: Boolean = false,
     ) {
-        AdaptiveNav(
-            router = router,
-            sidebarState = sidebar,
-            sidebar = { toggle -> if (realSidebar) RealSidebar(toggle, onAccount) else FakeSidebar(toggle) },
-            home = home,
-            screen = { screen ->
-                when (screen) {
-                    is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
-                        if (chat != null) {
-                            ChatScreen(chat, screen.open.title, onBack = { router.requestBack() })
-                        } else {
-                            chats.open(screen.open.machineId.value, screen.open.sessionId)
-                            Column {
-                                ContentToggle()
-                                BasicText("Session ${screen.open.sessionId}")
+        (LocalActivity.current as? ComponentActivity)?.let { BindSessionDrafts(drafts, it.savedStateRegistry) }
+        CompositionLocalProvider(LocalSessionDraftStore provides drafts) {
+            AdaptiveNav(
+                router = router,
+                sidebarState = sidebar,
+                sidebar = { toggle -> if (realSidebar) RealSidebar(toggle, onAccount) else FakeSidebar(toggle) },
+                home = home,
+                screen = { screen ->
+                    when (screen) {
+                        is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
+                            if (chat != null) {
+                                ChatScreen(chat, screen.open.title, onBack = { router.requestBack() })
+                            } else {
+                                chats.open(screen.open.machineId.value, screen.open.sessionId)
+                                Column {
+                                    ContentToggle()
+                                    BasicText("Session ${screen.open.sessionId}")
+                                }
                             }
                         }
+                        Screen.Inbox -> Column {
+                            ContentToggle()
+                            BasicText("Inbox screen")
+                        }
+                        Screen.Automations -> BasicText("Automations screen")
+                        Screen.AllSessions -> BasicText("All sessions screen")
+                        else -> BasicText("Other screen")
                     }
-                    Screen.Inbox -> Column {
-                        ContentToggle()
-                        BasicText("Inbox screen")
-                    }
-                    Screen.Automations -> BasicText("Automations screen")
-                    Screen.AllSessions -> BasicText("All sessions screen")
-                    else -> BasicText("Other screen")
-                }
-            },
-            overlay = overlay,
-            overlayShown = overlayShown,
-        )
+                },
+                overlay = overlay,
+                overlayShown = overlayShown,
+            )
+        }
     }
 
     @Composable
