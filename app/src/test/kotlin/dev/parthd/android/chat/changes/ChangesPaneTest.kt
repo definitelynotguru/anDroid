@@ -2,15 +2,20 @@ package dev.parthd.android.chat.changes
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +23,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.screens.saveShot
 import dev.parthd.android.Loadable
@@ -25,7 +33,10 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
 import dev.parthd.protocol.NonBlankString
+import dev.parthd.protocol.PullRequestStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -115,22 +126,22 @@ class ChangesPaneTest {
 
     @Test
     fun commitBoxToggleHidesWhenEmptyAndStaysPinnedWithADraft() {
+        val hint = "Commit uses this message. The button above asks Droid, which writes its own."
         show(onMaster)
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Commit changes…").performClick()
-        compose.onNodeWithText("Commit").assertIsDisplayed()
+        compose.onNodeWithText(hint).assertIsDisplayed()
 
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Hide commit box").performClick()
-        compose.onAllNodesWithText("Commit").assertCountEquals(0)
+        compose.onAllNodesWithText(hint).assertCountEquals(0)
 
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Commit changes…").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("keep this draft")
-        compose.onNodeWithText("Commit").assertIsDisplayed()
+        compose.onNodeWithText(hint).assertIsDisplayed()
         compose.onNodeWithText("keep this draft").assertIsDisplayed()
 
-        // While a draft pins the commit box open, the menu does not offer a no-op hide action.
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onAllNodesWithText("Hide commit box").assertCountEquals(0)
         compose.onNodeWithText("Refresh").assertIsDisplayed()
@@ -211,7 +222,7 @@ class ChangesPaneTest {
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Commit changes…").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("ship changes")
-        compose.onNodeWithText("Commit").performClick()
+        compose.onAllNodesWithText("Commit")[1].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("ship changes").assertCountEquals(0)
         compose.onAllNodesWithText(hint).assertCountEquals(0)
@@ -246,7 +257,7 @@ class ChangesPaneTest {
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Commit changes…").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("keep me")
-        compose.onNodeWithText("Commit").performClick()
+        compose.onAllNodesWithText("Commit")[1].performClick()
         compose.waitForIdle()
         compose.onNodeWithText("keep me").assertIsDisplayed()
         compose.onNodeWithText("Commit uses this message. The button above asks Droid, which writes its own.").assertIsDisplayed()
@@ -277,6 +288,108 @@ class ChangesPaneTest {
         assertEquals(1, refreshes)
     }
 
+    @Test
+    fun openingFileFilterRequestsFocusImmediately() {
+        show(multiAndLong)
+        compose.onNodeWithContentDescription("Filter changed files").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun noRemoteRepoLeadsWithCommitAndShowsAccurateDisabledReasonsInSheet() {
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(onMaster, scopesOf(onMaster))))
+        var sheetOpen by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(state, working = false, onRefresh = {}, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = { sheetOpen = true })
+                    GitActionSheet(sheetOpen, state, working = false, onAction = {}, onDismiss = { sheetOpen = false })
+                }
+            }
+        }
+        compose.onNodeWithText("Commit").assertIsDisplayed()
+        compose.onAllNodesWithText("Commit and push").assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("Select Git action").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Add a remote to open a PR").assertCountEquals(2)
+        compose.onAllNodesWithText("Add a remote to push").assertCountEquals(2)
+        compose.onAllNodesWithText("This remote does not support PRs").assertCountEquals(0)
+    }
+
+    @Test
+    fun unsupportedRemoteStillExplainsThatRemoteDoesNotSupportPrs() {
+        val unsupported = onMaster.copy(remoteUrl = NonBlankString("https://example.com/team/repo.git"))
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(unsupported, scopesOf(unsupported))))
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    GitActionSheet(visible = true, state = state, working = false, onAction = {}, onDismiss = {})
+                }
+            }
+        }
+        compose.onAllNodesWithText("This remote does not support PRs").assertCountEquals(2)
+        compose.onAllNodesWithText("Add a remote to open a PR").assertCountEquals(0)
+    }
+
+    @Test
+    fun binaryFileHeaderShowsBinaryInsteadOfZeroDiffStat() {
+        show(binaryDiff)
+        compose.onNodeWithText("assets/logo.png").assertIsDisplayed()
+        compose.onNodeWithText("Binary").assertIsDisplayed()
+        compose.onAllNodesWithText("+0 -0").assertCountEquals(0)
+    }
+
+    @Test
+    fun narrowPhonePrimaryCommitAndPushButtonDoesNotEllipsize() {
+        assertCommitAndPushDoesNotEllipsize(width = 320.dp, fontScale = 1.0f)
+    }
+
+    @Test
+    fun largeFontPrimaryCommitAndPushButtonDoesNotEllipsize() {
+        assertCommitAndPushDoesNotEllipsize(width = 360.dp, fontScale = 2.0f)
+    }
+
+    @Test
+    fun narrowLargeFontPrimaryCommitAndPushButtonWrapsWithoutEllipsis() {
+        assertCommitAndPushDoesNotEllipsize(width = 320.dp, fontScale = 2.0f)
+    }
+
+    private fun assertCommitAndPushDoesNotEllipsize(width: Dp, fontScale: Float) {
+        val label = "Commit and push"
+        val openPrDirty = onMaster.copy(
+            branch = "feature/narrow",
+            baseBranch = "main",
+            defaultBranch = NonBlankString("main"),
+            remoteUrl = NonBlankString("git@github.com:owner/repo.git"),
+            pullRequestStatus = PullRequestStatus("open", url = NonBlankString("https://github.com/owner/repo/pull/7")),
+        )
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(openPrDirty, scopesOf(openPrDirty))))
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = fontScale)) {
+                FactoryTheme {
+                    Box(Modifier.width(width).height(800.dp)) {
+                        ChangesPane(state, working = false, onRefresh = {}, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val node = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertTrue("expected text layout result", layouts.isNotEmpty())
+        val layout = layouts.first()
+        val ellipsized = (0 until layout.lineCount).map { layout.isLineEllipsized(it) }
+        val info = "width=$width fontScale=$fontScale lines=${layout.lineCount} size=${layout.size} bounds=${node.boundsInRoot} ellipsized=$ellipsized"
+        for (line in 0 until layout.lineCount) {
+            assertFalse("Commit and push ellipsized on line $line: $info", layout.isLineEllipsized(line))
+        }
+        assertEquals("all characters of '$label' must be rendered: $info", label.length, layout.getLineEnd(layout.lineCount - 1))
+    }
+
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {
@@ -285,6 +398,23 @@ class ChangesPaneTest {
         }
     }
 }
+
+private val binaryPatch = """
+diff --git a/assets/logo.png b/assets/logo.png
+new file mode 100644
+index 0000000..1234567
+Binary files /dev/null and b/assets/logo.png differ
+""".trimStart()
+
+private val binaryDiff = GitDiff(
+    diff = binaryPatch,
+    branch = "feature/icon",
+    baseBranch = "main",
+    defaultBranch = NonBlankString("main"),
+    files = listOf(GitDiffFile("assets/logo.png", 0, 0, "added")),
+    unstagedDiff = binaryPatch,
+    unstagedFiles = listOf(GitDiffFile("assets/logo.png", 0, 0, "added")),
+)
 
 private val readme = """
 diff --git a/README.md b/README.md

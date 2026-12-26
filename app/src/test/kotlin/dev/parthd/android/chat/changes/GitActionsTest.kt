@@ -76,6 +76,23 @@ class GitActionsTest {
         val availability = availabilityOf(diff(unstaged = true, remote = "https://example.com/a/b"))
         assertNull(availability.remote)
         assertFalse(availability.allows(GitAction.CreatePullRequest))
+        assertTrue(availability.allows(GitAction.CommitAndPush))
+        assertEquals(GitAction.CommitAndPush, availability.primary)
+    }
+
+    @Test
+    fun noRemoteRepoLeadsWithCommitAndDisablesPushActions() {
+        val dirty = availabilityOf(diff(unstaged = true, commits = true, pushable = 1, remote = null))
+        assertNull(dirty.remote)
+        assertTrue(dirty.allows(GitAction.Commit))
+        assertFalse(dirty.allows(GitAction.CommitAndPush))
+        assertFalse(dirty.allows(GitAction.Push))
+        assertFalse(dirty.allows(GitAction.CreatePullRequest))
+        assertEquals(GitAction.Commit, dirty.primary)
+
+        val clean = availabilityOf(diff(unstaged = false, commits = true, pushable = 1, remote = null))
+        assertFalse(clean.allows(GitAction.Push))
+        assertEquals(GitAction.Commit, clean.primary)
     }
 
     @Test

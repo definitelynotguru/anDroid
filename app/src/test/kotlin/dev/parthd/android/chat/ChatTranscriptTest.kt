@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import dev.parthd.android.MachineId
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -524,6 +527,125 @@ class ChatTranscriptTest {
         compose.onNodeWithText("Sending…").assertIsDisplayed()
         compose.onNodeWithText("Queued").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun expandingTallToolAndThinkingRowsNearTopKeepsHeadersVisible() {
+        val longOutput = (1..60).joinToString("\n") { "output line $it" }
+        val longThought = (1..60).joinToString("\n\n") { "Reasoning step $it with enough text to fill the panel." }
+        val tool = TranscriptItem.ToolRun("t-tall", "Execute", "Execute", "cat big.log", ToolStatus.Done, result = longOutput)
+        val thinking = TranscriptItem.Thinking("th-tall", "m1", longThought, streaming = false, durationMs = 4_000L)
+        val items = messages(30) + tool + thinking + messages(5).mapIndexed { i, m -> m.copy(key = "tail-$i", text = "Tail $i") }
+        showTranscript { items }
+        compose.waitForIdle()
+
+        val toolNode = compose.onNodeWithText("Execute cat big.log")
+        val toolBefore = toolNode.getBoundsInRoot()
+        assertTrue("expected tool header near top, was at ${toolBefore.top}", toolBefore.top >= 0.dp && toolBefore.top < 200.dp)
+        toolNode.performClick()
+        compose.waitForIdle()
+        val toolAfter = toolNode.getBoundsInRoot()
+        assertTrue("tool header pushed off top: before=${toolBefore.top}, after=${toolAfter.top}", toolAfter.top >= 0.dp)
+        assertTrue(
+            "tool header drifted on expand: before=${toolBefore.top}, after=${toolAfter.top}",
+            kotlin.math.abs((toolAfter.top - toolBefore.top).value) < 4f,
+        )
+
+        toolNode.performClick()
+        compose.waitForIdle()
+        val toolCollapsed = toolNode.getBoundsInRoot()
+        assertTrue(
+            "tool header drifted on collapse: before=${toolBefore.top}, after=${toolCollapsed.top}",
+            kotlin.math.abs((toolCollapsed.top - toolBefore.top).value) < 4f,
+        )
+
+        val thoughtNode = compose.onNodeWithText("Thought for 4s")
+        val thoughtBefore = thoughtNode.getBoundsInRoot()
+        assertTrue("expected thought header near top, was at ${thoughtBefore.top}", thoughtBefore.top >= 0.dp && thoughtBefore.top < 200.dp)
+        thoughtNode.performClick()
+        compose.waitForIdle()
+        val thoughtAfter = thoughtNode.getBoundsInRoot()
+        assertTrue("thought header pushed off top: before=${thoughtBefore.top}, after=${thoughtAfter.top}", thoughtAfter.top >= 0.dp)
+        assertTrue(
+            "thought header drifted on expand: before=${thoughtBefore.top}, after=${thoughtAfter.top}",
+            kotlin.math.abs((thoughtAfter.top - thoughtBefore.top).value) < 4f,
+        )
+    }
+
+    @Test
+    fun stoppedThinkingRowPreservesElapsedDuration() {
+        var now = 10_000L
+        var item by mutableStateOf(TranscriptItem.Thinking("th-stop", "m1", "Checking files", streaming = true, durationMs = null))
+        compose.setContent {
+            CompositionLocalProvider(LocalThinkingClock provides { now }) {
+                FactoryTheme { Box(Modifier.width(360.dp)) { TranscriptRow(item) } }
+            }
+        }
+        compose.onNodeWithText("Thinking").assertIsDisplayed()
+
+        now += 4_000L
+        compose.mainClock.advanceTimeBy(4_000L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Thinking for 4s").assertIsDisplayed()
+
+        now += 200L
+        item = item.copy(streaming = false)
+        compose.waitForIdle()
+        compose.onNodeWithText("Thought for 4s").assertIsDisplayed()
+
+        now += 10_000L
+        compose.mainClock.advanceTimeBy(2_000L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Thought for 4s").assertIsDisplayed()
+    }
+
+    @Test
+    fun stoppedThinkingUnderOneSecondAndHistoricalThinkingShowPlainThought() {
+        var now = 10_000L
+        var shortStreaming by mutableStateOf(TranscriptItem.Thinking("th-short", "m1", "Quick", streaming = true, durationMs = null))
+        val historical = TranscriptItem.Thinking("th-hist", "m2", "Loaded from disk", streaming = false, durationMs = null)
+        compose.setContent {
+            CompositionLocalProvider(LocalThinkingClock provides { now }) {
+                FactoryTheme {
+                    Column(Modifier.width(360.dp)) {
+                        TranscriptRow(shortStreaming)
+                        TranscriptRow(historical)
+                    }
+                }
+            }
+        }
+        now += 400L
+        shortStreaming = shortStreaming.copy(streaming = false)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Thought").assertCountEquals(2)
+    }
+
+    @Test
+    fun scrollableToolOutputShowsBottomFadeOnlyWhenMoreContentLiesBelow() {
+        val longOutput = (1..80).joinToString("\n") { "tool output line $it" }
+        val longRun = TranscriptItem.ToolRun("t-long", "Execute", "Execute", "cat long.txt", ToolStatus.Done, result = longOutput)
+        val shortRun = TranscriptItem.ToolRun("t-short", "Execute", "Execute", "echo hi", ToolStatus.Done, result = "hi")
+        compose.setContent {
+            FactoryTheme {
+                Column(Modifier.size(360.dp, 800.dp)) {
+                    TranscriptRow(shortRun)
+                    TranscriptRow(longRun)
+                }
+            }
+        }
+
+        compose.onNodeWithText("Execute echo hi").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(SCROLL_FADE_TAG, useUnmergedTree = true).assertCountEquals(0)
+
+        compose.onNodeWithText("Execute cat long.txt").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(SCROLL_FADE_TAG, useUnmergedTree = true).assertCountEquals(1)
+
+        val scrollable = compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().last()
+        scrollable.config[SemanticsActions.ScrollBy].action?.invoke(0f, 10_000f)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(SCROLL_FADE_TAG, useUnmergedTree = true).assertCountEquals(0)
     }
 
     private fun editableText(): String = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
