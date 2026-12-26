@@ -2412,8 +2412,9 @@ class ChatSessions(
             is RpcOutcome.Ok -> initOutcome.value
             is RpcOutcome.NotFound -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                val reason = if (initOutcome.kind == NotFoundKind.Directory) missingFolderMessage(turn.cwd) else initOutcome.describeFailure()
-                settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason) }
+                val missingFolder = initOutcome.kind == NotFoundKind.Directory
+                val reason = if (missingFolder) missingFolderMessage(turn.cwd) else initOutcome.describeFailure()
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason, missingFolder = missingFolder) }
                 return
             }
             is RpcOutcome.AuthRejected -> {
