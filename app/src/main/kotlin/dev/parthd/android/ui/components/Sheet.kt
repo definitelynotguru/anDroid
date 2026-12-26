@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -98,7 +97,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
             enter = slideInVertically(tween(220, easing = sheetEasing)) { it },
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
-            val shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+            val shape = FactoryTheme.shapes.sheet
             CompositionLocalProvider(LocalSurfaceFocus provides focus.copy(autoFocusApprovals = false)) {
                 Column(
                     modifier = Modifier
@@ -122,7 +121,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
                             .padding(top = 8.dp, bottom = 0.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(Modifier.size(width = 36.dp, height = 4.dp).background(colors.borderStrong, RoundedCornerShape(2.dp)))
+                        Box(Modifier.size(width = 36.dp, height = 4.dp).background(colors.borderStrong, FactoryTheme.shapes.control))
                     }
                     Column(
                         modifier = Modifier

@@ -25,9 +25,8 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 
 /**
- * A field in the desktop style: surface fill, 1dp inner border, 2dp radius. [secure] hides the
- * text but still accepts a paste. [multiLine] grows from three to eight lines and keeps Enter
- * for new lines.
+ * [secure] hides the text while still accepting paste. [multiLine] grows from three to eight
+ * lines and keeps Enter for new lines.
  */
 @Composable
 fun FactoryTextField(
@@ -40,7 +39,7 @@ fun FactoryTextField(
     multiLine: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
-    val shape = FactoryTheme.shapes.control
+    val shape = FactoryTheme.shapes.card
     val textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary)
     val decorator = TextFieldDecorator { inner ->
         Box(
