@@ -70,7 +70,6 @@ import dev.parthd.android.SidebarToggle
 import dev.parthd.android.StartNotice
 import dev.parthd.android.machines.MachineProjectPicker
 import dev.parthd.android.machines.MachineUi
-import dev.parthd.android.machines.isMissingFolderFailure
 import dev.parthd.android.machines.normalizeProjectPath
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
@@ -137,8 +136,6 @@ fun NewSessionScreen(
     var editedSinceSend by rememberSaveable(stateSaver = MachineIdSetSaver) { mutableStateOf(setOf<MachineId>()) }
     @Suppress("UnkeyedEntityState")
     var restoredSettingsAttempt by rememberSaveable { mutableStateOf<String?>(null) }
-    val machinePicks = machineId?.let(picks::get)
-    val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
     @Suppress("UnkeyedEntityState")
     var attempted by rememberSaveable(stateSaver = FolderKeySaver) { mutableStateOf<FolderKey?>(null) }
     @Suppress("UnkeyedEntityState")
@@ -154,6 +151,11 @@ fun NewSessionScreen(
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
     val composerTurn = failedTurns.firstOrNull { it.attempt == recoveredInComposer }
     val unknownTurns = turns.unknownTurns()
+    val machinePicks = machineId?.let(picks::get)
+    val restoredTurn = activeRestoredTurn(composerTurn, draft.text.toString(), restoredSettingsAttempt, machineId)
+    val chosen = loaded?.let {
+        if (restoredTurn != null) restoredTurn.settings.applyTo(it) else (machinePicks ?: SettingPicks()).applyTo(it)
+    }
     val pick = { update: SettingPicks.() -> SettingPicks ->
         machineId?.let { id ->
             picks = picks + (id to (picks[id] ?: SettingPicks()).update())
@@ -201,7 +203,7 @@ fun NewSessionScreen(
         val currentFolder = machineId?.let { FolderKey(it, folder.text.toString()) }
         if (placeClosed && attempted != currentFolder) attempted = null
     }
-    val discardFailed = { failed: FirstTurn, reason: String ->
+    val discardFailed = { failed: FirstTurn, failure: FirstTurnPhase.Failed ->
         if (onDiscardTurn(failed.attempt)) {
             saveFailed = false
             val failedMachine = MachineId(failed.machineId)
@@ -213,7 +215,7 @@ fun NewSessionScreen(
             if (restoredSettingsAttempt == failed.attempt) {
                 restoredSettingsAttempt = null
             }
-            if (isMissingFolderFailure(reason, failed.cwd)) {
+            if (failure.missingFolder) {
                 val fallback = if (machineId == failedMachine) {
                     suggestions.firstOrNull { normalizeProjectPath(it) != normalizeProjectPath(failed.cwd) }
                 } else {
@@ -221,7 +223,10 @@ fun NewSessionScreen(
                 }
                 placeFolder.clearIf(failedMachine, failed.cwd, fallback)
             }
-            if (wasInComposer || attempted == FolderKey(failedMachine, failed.cwd)) {
+            val failedFolderMatchesAttempted = attempted?.let {
+                it.machineId == failedMachine && normalizeProjectPath(it.path) == normalizeProjectPath(failed.cwd)
+            } == true
+            if (wasInComposer || failedFolderMatchesAttempted) {
                 attempted = null
             }
             if (wasInComposer || failedTurnMachine == failedMachine) {
@@ -237,10 +242,8 @@ fun NewSessionScreen(
             // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
             val retiringTurn = composerTurn?.takeIf { turn -> turn.text == text }
             val retiring = retiringTurn?.attempt
-            val useRestoredSettings = retiringTurn != null &&
-                restoredSettingsAttempt == retiring &&
-                retiringTurn.machineId == it.machine.id.value
-            val startSettings = if (useRestoredSettings) retiringTurn.settings else machinePicks?.forStart(loaded)
+            val restored = activeRestoredTurn(composerTurn, text, restoredSettingsAttempt, it.machine.id)
+            val startSettings = if (restored != null) restored.settings else machinePicks?.forStart(loaded)
             if (onStart(it.machine.id, folder.text.toString(), startSettings, text, retiring)) {
                 saveFailed = false
                 attempted = FolderKey(it.machine.id, folder.text.toString())
@@ -367,7 +370,7 @@ fun NewSessionScreen(
                                 )
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),
-                                    { discardFailed(separateFailed, failure.reason) },
+                                    { discardFailed(separateFailed, failure) },
                                     style = ButtonStyle.Text,
                                 )
                             }
@@ -494,7 +497,7 @@ fun NewSessionScreen(
                                     )
                                     FactoryButton(
                                         stringResource(R.string.first_turn_discard),
-                                        { discardFailed(activeFailed, failure.reason) },
+                                        { discardFailed(activeFailed, failure) },
                                         style = ButtonStyle.Text,
                                     )
                                 }
@@ -695,6 +698,27 @@ private data class SettingPicks(
     }
 }
 
+private fun activeRestoredTurn(
+    composerTurn: FirstTurn?,
+    draftText: String,
+    restoredSettingsAttempt: String?,
+    machineId: MachineId?,
+): FirstTurn? = composerTurn?.takeIf {
+    it.text == draftText &&
+        restoredSettingsAttempt == it.attempt &&
+        it.machineId == machineId?.value
+}
+
+private fun SessionSettings?.applyTo(defaults: SessionDefaults): SessionSettings {
+    if (this == null) return defaults.settings
+    return defaults.settings.copy(
+        modelId = modelId.ifEmpty { defaults.settings.modelId },
+        reasoningEffort = reasoningEffort.ifEmpty { defaults.settings.reasoningEffort },
+        autonomyLevel = autonomyLevel?.ifEmpty { null } ?: defaults.settings.autonomyLevel,
+        interactionMode = interactionMode?.ifEmpty { null } ?: defaults.settings.interactionMode,
+    )
+}
+
 private fun SessionSettings.toSettingPicks(): SettingPicks = SettingPicks(
     modelId = modelId.ifEmpty { null },
     reasoningEffort = reasoningEffort.ifEmpty { null },
@@ -789,16 +813,19 @@ internal fun rememberMachineFolder(
             seeds++
         },
         clearIf = { id, path, fallback ->
-            if (shown == id) {
-                if (folder.text.toString() == path) {
+            val target = normalizeProjectPath(path)
+            if (target.isNotEmpty()) {
+                if (shown == id) {
+                    if (normalizeProjectPath(folder.text.toString()) == target) {
+                        kept = kept - id
+                        fills = fills - id
+                        fill(fallback)
+                        seeds++
+                    }
+                } else if (kept[id]?.let(::normalizeProjectPath) == target) {
                     kept = kept - id
                     fills = fills - id
-                    fill(fallback)
-                    seeds++
                 }
-            } else if (kept[id] == path) {
-                kept = kept - id
-                fills = fills - id
             }
         },
     )

@@ -349,14 +349,20 @@ internal fun ProjectPickRow(
     }
 }
 
+private fun isDrivePath(path: String): Boolean =
+    path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '/' || path[2] == '\\')
+
+private fun isWindowsPath(path: String): Boolean =
+    isDrivePath(path) || path.startsWith("\\\\") || path.startsWith("~\\")
+
 internal fun normalizeProjectPath(path: String): String {
     val trimmed = path.trim()
     if (trimmed.isEmpty()) return ""
     if (trimmed.all { it == '/' }) return "/"
-    if (trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && trimmed.substring(2).all { it == '/' || it == '\\' }) {
+    if (isDrivePath(trimmed) && trimmed.substring(2).all { it == '/' || it == '\\' }) {
         return trimmed.substring(0, 3)
     }
-    val stripped = trimmed.trimEnd('/', '\\')
+    val stripped = if (isWindowsPath(trimmed)) trimmed.trimEnd('/', '\\') else trimmed.trimEnd('/')
     return if (stripped.isEmpty()) trimmed.substring(0, 1) else stripped
 }
 
@@ -377,7 +383,7 @@ internal fun isValidProjectPath(path: String): Boolean {
         path == "~" ||
         path.startsWith("~/") ||
         path.startsWith("~\\") ||
-        (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) ||
+        isDrivePath(path) ||
         isValidUncPath(path)
 }
 

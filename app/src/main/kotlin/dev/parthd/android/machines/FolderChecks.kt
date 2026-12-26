@@ -103,22 +103,3 @@ internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: De
     }
 
 internal fun missingFolderMessage(cwd: String) = "$cwd is not on this machine. Choose another folder."
-
-/**
- * True only when a start failure confirms [cwd] does not exist or is not a valid directory on the
- * machine, so unrelated failures keep the user's chosen folder.
- */
-internal fun isMissingFolderFailure(reason: String, cwd: String): Boolean {
-    if (cwd.isBlank()) return false
-    if (reason == missingFolderMessage(cwd)) return true
-    val trimmed = reason.trim()
-    return trimmed.equals(DaemonError.DIRECTORY_NOT_FOUND, ignoreCase = true) ||
-        trimmed.startsWith("${DaemonError.DIRECTORY_NOT_FOUND}:", ignoreCase = true) ||
-        trimmed.startsWith("${DaemonError.DIRECTORY_NOT_FOUND} (", ignoreCase = true) ||
-        trimmed.contains("path is not a directory", ignoreCase = true) ||
-        trimmed.contains("no such file or directory", ignoreCase = true) ||
-        trimmed.contains("directory does not exist", ignoreCase = true) ||
-        trimmed.contains("invalid working directory", ignoreCase = true) ||
-        trimmed.contains("ENOENT") ||
-        trimmed.contains("ENOTDIR")
-}
