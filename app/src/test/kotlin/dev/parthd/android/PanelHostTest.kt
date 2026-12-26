@@ -81,6 +81,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
+import dev.parthd.android.chat.PANEL_TABS_TAG
 import dev.parthd.android.chat.PanelDraftSpills
 import dev.parthd.android.chat.PanelState
 import dev.parthd.android.chat.PanelTab
@@ -285,6 +286,26 @@ class PanelHostTest {
         compose.waitForIdle()
         compose.onNode(hasText("Uncommitted", substring = true) and inPanel).assertIsDisplayed()
         pill("Changes").assert(isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun thePlusHidesOnceAllTabsAreOpenSoAllThreeTabsFitOn360dp() {
+        show()
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+        compose.onNode(hasContentDescription(ADD)).assertIsDisplayed().performClick()
+        compose.onNodeWithText("A shell on the session computer").performClick()
+        awaitText("Create new terminal")
+
+        assertTrue("Add panel is hidden once all tabs are open", compose.onAllNodes(hasContentDescription(ADD)).fetchSemanticsNodes().isEmpty())
+        val tabsBounds = compose.onNodeWithTag(PANEL_TABS_TAG).fetchSemanticsNode().boundsInRoot
+        for (tab in listOf("Changes", "Files", "Terminal")) {
+            val pillBounds = pill(tab).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("$tab right (${pillBounds.right}) fits within tab strip right (${tabsBounds.right})", pillBounds.right <= tabsBounds.right + 1f)
+        }
     }
 
     @Test

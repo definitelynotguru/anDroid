@@ -103,7 +103,7 @@ class AccessibilityNodesTest {
 
     @Test
     fun theMissionFiltersAreOneRadioGroup() {
-        compose.setContent { FactoryTheme { MissionsScreen(MissionsState.Loaded(emptyList()), onBack = {}, onMission = {}, onNewMission = {}, canStart = true) } }
+        compose.setContent { FactoryTheme { MissionsScreen(MissionsState.Loaded(emptyList()), onMission = {}, onNewMission = {}, canStart = true) } }
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(1)
         compose.onNodeWithText("All").assertIsSelected()
         compose.onNodeWithText("Running").assertIsNotSelected()

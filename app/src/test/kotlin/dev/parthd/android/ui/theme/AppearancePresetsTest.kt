@@ -51,9 +51,11 @@ class AppearancePresetsTest {
     }
 
     @Test
-    fun midnightIsTheRawV2Tokens() {
-        assertEquals(MIDNIGHT, Appearance().light)
+    fun defaultsAllowTheirModeAndMidnightIsTheRawV2Tokens() {
+        assertEquals(FACTORY, Appearance().light)
         assertEquals(MIDNIGHT, Appearance().dark)
+        assertEquals(true, Appearance().preset(dark = false).allows(dark = false))
+        assertEquals(true, Appearance().preset(dark = true).allows(dark = true))
         assertEquals(LightFactoryColors, presetColors(preset("Midnight"), dark = false))
         assertEquals(DarkFactoryColors, presetColors(preset("Midnight"), dark = true))
     }
@@ -111,34 +113,50 @@ class AppearancePresetsTest {
     @Test
     fun pickingFollowsDesktopsModeRule() {
         val start = Appearance()
-        assertEquals(Appearance(light = MIDNIGHT, dark = "dracula"), start.pick("dracula", dark = true))
+        assertEquals(Appearance(light = FACTORY, dark = "dracula"), start.pick("dracula", dark = true))
         assertEquals(Appearance(light = "nord", dark = "nord"), start.pick("nord", dark = true))
         assertEquals(Appearance(light = "paper", dark = MIDNIGHT), start.pick("paper", dark = false))
         assertEquals(Appearance(light = "nord", dark = "dracula"), start.pick("nord", dark = true).pick("dracula", dark = true))
     }
 
     @Test
-    fun aModeListsTheAllowedPresetsAndTheOneInUse() {
+    fun aModeListsOnlyThePresetsItAllows() {
         val light = Appearance().choices(dark = false).map { it.label }
-        assertEquals(true, "Midnight" in light)
+        assertEquals(true, "Factory" in light)
+        assertEquals(false, "Midnight" in light)
         assertEquals(false, "Dracula" in light)
         assertEquals(true, "Paper" in light)
-        assertEquals(16, light.size)
+        assertEquals(15, light.size)
+        val storedDarkOnlyInLight = Appearance(light = MIDNIGHT).choices(dark = false).map { it.label }
+        assertEquals(false, "Midnight" in storedDarkOnlyInLight)
+        assertEquals(15, storedDarkOnlyInLight.size)
         val dark = Appearance(dark = "dracula").choices(dark = true).map { it.label }
         assertEquals(false, "Paper" in dark)
         assertEquals(17, dark.size)
     }
 
     @Test
-    fun anUnknownIdFallsBackToMidnight() {
-        assertEquals("Midnight", Appearance(dark = "gone").preset(dark = true).label)
+    fun anUnknownOrDisallowedIdFallsBackToTheModesCanonicalDefault() {
+        val darkPreset = Appearance(dark = "gone").preset(dark = true)
+        assertEquals("Midnight", darkPreset.label)
+        assertEquals(true, darkPreset.allows(dark = true))
+        val lightPreset = Appearance(light = "gone").preset(dark = false)
+        assertEquals("Factory", lightPreset.label)
+        assertEquals(true, lightPreset.allows(dark = false))
+        val disallowedLight = Appearance(light = MIDNIGHT).preset(dark = false)
+        assertEquals("Factory", disallowedLight.label)
+        assertEquals(true, disallowedLight.allows(dark = false))
+        val disallowedDark = Appearance(dark = "paper").preset(dark = true)
+        assertEquals("Midnight", disallowedDark.label)
+        assertEquals(true, disallowedDark.allows(dark = true))
     }
 
     @Test
-    fun anUnknownLightIdStillListsTheMidnightItPaints() {
+    fun anUnknownLightIdListsOnlyAllowedLightPresets() {
         val light = Appearance(light = "gone").choices(dark = false).map { it.label }
-        assertEquals(true, "Midnight" in light)
-        assertEquals(16, light.size)
+        assertEquals(true, "Factory" in light)
+        assertEquals(false, "Midnight" in light)
+        assertEquals(15, light.size)
     }
 
     private fun tokens(c: FactoryColors) = mapOf(

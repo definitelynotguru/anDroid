@@ -297,7 +297,7 @@ class BackgroundDiffsLiveTest {
                 val rows = (repository.state.value as? MissionsState.Loaded)?.missions.orEmpty()
                 rows.any { it.sessionId == running } && rows.any { it.sessionId == idle }
             }
-            screen = { MissionsScreen(repository.state.collectAsState().value, {}, {}, {}, canStart = true) }
+            screen = { MissionsScreen(repository.state.collectAsState().value, {}, {}, canStart = true) }
             compose.waitForIdle()
             val rows = (repository.state.value as MissionsState.Loaded).missions
             println("LIVE lane 9 rows=${rows.size} ours=${rows.filter { it.sessionId in setOf(idle, running) }.map { "${it.title} ${it.state} elapsedMs=${it.elapsedMs}" }}")

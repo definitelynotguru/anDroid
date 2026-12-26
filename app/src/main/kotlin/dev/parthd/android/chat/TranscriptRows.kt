@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -285,8 +286,20 @@ private fun ThinkingRow(item: TranscriptItem.Thinking) {
         else -> stringResource(R.string.chat_thought)
     }
     Disclosure(label = buildAnnotatedString { append(label) }, icon = null, running = item.streaming, showSpinner = false) {
-        Box(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-            Markdown(item.text.trim(), FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        val scroll = rememberScrollState()
+        Box(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+            Box(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                Markdown(item.text.trim(), FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            }
+            if (scroll.canScrollForward) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(Brush.verticalGradient(listOf(colors.page.copy(alpha = 0f), colors.page))),
+                )
+            }
         }
     }
 }

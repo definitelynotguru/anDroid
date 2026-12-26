@@ -1,6 +1,5 @@
 package dev.parthd.android.missions
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,8 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,7 +44,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
+import dev.parthd.android.SidebarToggle
 import dev.parthd.android.sessions.relativeAge
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -62,7 +60,6 @@ import kotlinx.coroutines.delay
 @Composable
 fun MissionsScreen(
     state: MissionsState,
-    onBack: () -> Unit,
     onMission: (MissionRow) -> Unit,
     onNewMission: () -> Unit,
     canStart: Boolean,
@@ -78,23 +75,11 @@ fun MissionsScreen(
             value = System.currentTimeMillis() / 1000
         }
     }
+    val sidebarToggle = LocalSidebarToggle.current
     Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_panel_left),
-                    contentDescription = stringResource(R.string.back),
-                    modifier = Modifier.size(20.dp),
-                    colorFilter = ColorFilter.tint(colors.textSecondary),
-                )
+        if (sidebarToggle != null) {
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                SidebarToggle(sidebarToggle)
             }
         }
         val list = key(entry, filter) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
@@ -110,7 +95,7 @@ fun MissionsScreen(
                 item(key = "missions-hero") {
                     Column(Modifier.fillMaxWidth()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (sidebarToggle == null) 16.dp else 2.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {

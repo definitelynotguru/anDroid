@@ -1,5 +1,7 @@
 package dev.parthd.android.settings
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -26,12 +28,22 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import dev.parthd.android.MachineId
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.Appearance
+import dev.parthd.android.ui.theme.FACTORY
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DefaultSettings
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NonBlankString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -177,7 +189,7 @@ class SettingsScreenTest {
         openPresets()
         preset("Dracula").assertIsSelected()
         preset("Midnight").assertIsNotSelected()
-        assertEquals(Appearance(light = "midnight", dark = "dracula"), store.state.value?.appearance)
+        assertEquals(Appearance(light = FACTORY, dark = "dracula"), store.state.value?.appearance)
     }
 
     @Test
@@ -199,9 +211,9 @@ class SettingsScreenTest {
         compose.setContent { FactoryTheme(dark = false) { AppearanceScreen(AppSettings(), dark = false, onPickPreset = {}, onBack = {}) } }
         compose.onNodeWithText("Light Theme").assertIsDisplayed()
         openPresets()
-        preset("Midnight").assertIsSelected()
-        for (gone in listOf("Obsidian", "OLED", "Dracula", "Tokyo Night", "Synthwave '84")) compose.onAllNodesWithText(gone).assertCountEquals(0)
-        for (shown in listOf("Factory", "Paper", "Ayu", "Gruvbox", "Sorbet", "Catppuccin")) compose.onAllNodesWithText(shown).assertCountEquals(1)
+        preset("Factory").assertIsSelected()
+        for (gone in listOf("Midnight", "Obsidian", "OLED", "Dracula", "Tokyo Night", "Synthwave '84")) compose.onAllNodesWithText(gone).assertCountEquals(0)
+        for (shown in listOf("Paper", "Ayu", "Gruvbox", "Sorbet", "Catppuccin")) compose.onAllNodesWithText(shown).assertCountEquals(1)
     }
 
     @Test
@@ -298,5 +310,72 @@ class SettingsScreenTest {
         assertTrue(settings.getUnclippedBoundsInRoot().right <= width)
         settings.performClick()
         assertTrue(opened)
+    }
+
+    @Test
+    fun generalScreenLogOutConfirmsBeforeSigningOut() {
+        var loggedOut = 0
+        var back: OnBackPressedDispatcher? = null
+        val boxId = MachineId("a")
+        val box = MachineUi(Machine(boxId, "Box A", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val loaded = MachineDefaults.Loaded(
+            settings = DefaultSettings(
+                modelId = "m1",
+                reasoningEffort = "high",
+                autonomyLevel = "high",
+                availableAutonomyLevels = listOf("off", "low", "medium", "high"),
+            ),
+            models = listOf(ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "medium", "high"))),
+            source = Source.preview(boxId),
+            live = true,
+        )
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            FactoryTheme(dark = true) {
+                GeneralScreen(
+                    account = Account("ada@example.com"),
+                    machines = listOf(box),
+                    online = setOf(boxId),
+                    defaults = mapOf(boxId to loaded),
+                    onLoad = {},
+                    onWrite = { _, _ -> },
+                    onBack = {},
+                    onLogOut = { loggedOut++ },
+                )
+            }
+        }
+        compose.onNode(hasText("Default reasoning level") and hasText("High")).performClick()
+        compose.onNodeWithText("Medium").assertIsDisplayed()
+        compose.onAllNodesWithText("Log out").assertCountEquals(0)
+        compose.onAllNodesWithText("Your account").assertCountEquals(0)
+
+        compose.runOnUiThread { back!!.onBackPressed() }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Medium").assertCountEquals(0)
+        compose.onNodeWithText("Log out").assertIsDisplayed()
+
+        compose.onNodeWithText("Log out").performClick()
+        compose.onNodeWithText("Log out?").assertIsDisplayed()
+        compose.onAllNodesWithText("Your account").assertCountEquals(0)
+        compose.onAllNodesWithText("Log out").assertCountEquals(1)
+        assertEquals(0, loggedOut)
+
+        compose.runOnUiThread { back!!.onBackPressed() }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Log out?").assertCountEquals(0)
+        compose.onNodeWithText("Your account").assertIsDisplayed()
+        assertEquals(0, loggedOut)
+
+        compose.onNodeWithText("Log out").performClick()
+        compose.onNodeWithText("Log out?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onAllNodesWithText("Log out?").assertCountEquals(0)
+        assertEquals(0, loggedOut)
+
+        compose.onNodeWithText("Log out").performClick()
+        compose.onNodeWithText("Log out?").assertIsDisplayed()
+        compose.onNodeWithText("Log out").performClick()
+        compose.onAllNodesWithText("Log out?").assertCountEquals(0)
+        assertEquals(1, loggedOut)
     }
 }

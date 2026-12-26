@@ -89,7 +89,7 @@ class MissionControlPolishTest {
                 Box(Modifier.size(400.dp, 800.dp)) {
                     if (shown) {
                         saved.SaveableStateProvider("missions") {
-                            MissionsScreen(missions, onBack = {}, onMission = {}, onNewMission = {}, canStart = true, entry = entry)
+                            MissionsScreen(missions, onMission = {}, onNewMission = {}, canStart = true, entry = entry)
                         }
                     }
                 }

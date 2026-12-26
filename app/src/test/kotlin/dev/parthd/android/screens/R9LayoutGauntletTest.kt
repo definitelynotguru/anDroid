@@ -177,7 +177,6 @@ class R9LayoutGauntletTest {
         compose.runLayoutGauntlet(content = {
             MissionsScreen(
                 state = MissionsState.Loaded(rows),
-                onBack = {},
                 onMission = {},
                 onNewMission = {},
                 canStart = true,

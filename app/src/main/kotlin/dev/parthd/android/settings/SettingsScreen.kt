@@ -5,6 +5,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,21 +30,28 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,9 +78,11 @@ import dev.parthd.android.missions.MissionTopBar
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.components.SwitchRow
 import dev.parthd.android.ui.theme.AppearancePreset
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -155,9 +165,11 @@ internal fun GeneralScreen(
     onLoad: (machineId: MachineId) -> Unit,
     onWrite: (Source, DefaultsWrite) -> Unit,
     onBack: () -> Unit,
+    onLogOut: (() -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable(stateSaver = MachineIdSaver) { mutableStateOf<MachineId?>(null) }
+    var confirmLogOut by rememberSaveable { mutableStateOf(false) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { it.machine.id in online } ?: machines.firstOrNull()
     val machineId = machine?.machine?.id
     val reachable = machineId != null && machineId in online
@@ -170,73 +182,135 @@ internal fun GeneralScreen(
     @Suppress("UnkeyedEntityState")
     var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
     LaunchedEffect(live) { if (!live) open = null }
+    val logOutOpen = confirmLogOut && onLogOut != null
+    val pickerField = open?.takeIf { !logOutOpen && loaded != null && it.first == loaded.source.id && editable }?.second
+    val parentFocus = LocalSurfaceFocus.current
+    val covered = parentFocus.covered || pickerField != null || logOutOpen
+    // Tracks focus across the whole screen (account plus machine picker), not per-machine state.
+    @Suppress("UnkeyedEntityState")
+    var contentFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     Box(Modifier.fillMaxSize()) {
+        LaunchedEffect(covered) { if (covered && contentFocused) focusManager.clearFocus() }
         // Page scroll covers the whole screen (account plus machine picker), so switching machines keeps scroll in place.
         @Suppress("UnkeyedEntityState")
         val scroll = rememberScrollState()
-        Page(stringResource(R.string.settings_general), onBack, scroll) {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Heading(stringResource(R.string.settings_your_account))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AccountBadge(account, size = 40)
-                    Spacer(Modifier.width(12.dp))
-                    BasicText(account.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(8.dp))
-                Heading(stringResource(R.string.settings_session_defaults))
-                BasicText(stringResource(R.string.settings_session_defaults_help), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
-                if (machines.size > 1) {
-                    FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId) { picked = ui.machine.id }
-                    }
-                }
-                if (machine == null) Caption(stringResource(R.string.account_no_computers))
-                if (machine != null && !reachable) Caption(stringResource(R.string.settings_defaults_offline, machine.machine.name))
-                when (shown) {
-                    is MachineDefaults.Loaded -> {
-                        Column {
-                            for (field in DefaultField.entries) {
-                                val opens = editable && !shown.managed(field) && hasChoices(field, shown)
-                                DefaultRow(field, shown, onClick = if (opens) { { open = shown.source.id to field } } else null)
-                            }
-                        }
-                        shown.refused?.let { refusal ->
-                            val reason = when (refusal) {
-                                is Refusal.Refused -> refusal.message
-                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine?.machine?.name.orEmpty())
-                            }
-                            BasicText(
-                                stringResource(R.string.settings_default_refused, fieldName(refusal.field), reason).trim(),
-                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+        CompositionLocalProvider(
+            LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
+        ) {
+            Page(
+                stringResource(R.string.settings_general),
+                onBack,
+                scroll,
+                modifier = Modifier
+                    .then(if (covered) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
+                    .onFocusChanged { contentFocused = it.hasFocus }
+                    .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
+                    .focusGroup(),
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Heading(stringResource(R.string.settings_your_account))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        AccountBadge(account, size = 40)
+                        Spacer(Modifier.width(12.dp))
+                        BasicText(
+                            account.name,
+                            Modifier.weight(1f),
+                            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (onLogOut != null) {
+                            Spacer(Modifier.width(8.dp))
+                            FactoryButton(
+                                stringResource(R.string.home_log_out),
+                                {
+                                    open = null
+                                    confirmLogOut = true
+                                },
+                                style = ButtonStyle.Secondary,
                             )
                         }
-                        if (reachable) shown.refreshFailed?.let { FailedRead(it) { onLoad(machineId) } }
                     }
-                    is MachineDefaults.Failed -> if (reachable) FailedRead(shown.message) { onLoad(machineId) }
-                    MachineDefaults.Loading, null -> if (reachable) {
-                        Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Spinner()
-                            Caption(stringResource(R.string.settings_defaults_loading))
+                    Spacer(Modifier.height(8.dp))
+                    Heading(stringResource(R.string.settings_session_defaults))
+                    BasicText(stringResource(R.string.settings_session_defaults_help), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                    if (machines.size > 1) {
+                        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId) { picked = ui.machine.id }
+                        }
+                    }
+                    if (machine == null) Caption(stringResource(R.string.account_no_computers))
+                    if (machine != null && !reachable) Caption(stringResource(R.string.settings_defaults_offline, machine.machine.name))
+                    when (shown) {
+                        is MachineDefaults.Loaded -> {
+                            Column {
+                                for (field in DefaultField.entries) {
+                                    val opens = editable && !shown.managed(field) && hasChoices(field, shown)
+                                    DefaultRow(
+                                        field,
+                                        shown,
+                                        onClick = if (opens) {
+                                            {
+                                                confirmLogOut = false
+                                                open = shown.source.id to field
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+                            }
+                            shown.refused?.let { refusal ->
+                                val reason = when (refusal) {
+                                    is Refusal.Refused -> refusal.message
+                                    is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine?.machine?.name.orEmpty())
+                                }
+                                BasicText(
+                                    stringResource(R.string.settings_default_refused, fieldName(refusal.field), reason).trim(),
+                                    style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                                )
+                            }
+                            if (reachable) shown.refreshFailed?.let { FailedRead(it) { onLoad(machineId) } }
+                        }
+                        is MachineDefaults.Failed -> if (reachable) FailedRead(shown.message) { onLoad(machineId) }
+                        MachineDefaults.Loading, null -> if (reachable) {
+                            Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Spinner()
+                                Caption(stringResource(R.string.settings_defaults_loading))
+                            }
                         }
                     }
                 }
             }
         }
-        val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
         BottomSheet(
-            field != null && loaded != null,
+            pickerField != null && loaded != null,
             onDismiss = { open = null },
-            scroll = if (field != DefaultField.Model) {
+            scroll = if (pickerField != DefaultField.Model) {
                 { key(machineId) { rememberScrollState() } }
             } else {
                 null
             },
         ) {
-            if (field == null || loaded == null) return@BottomSheet
+            if (pickerField == null || loaded == null) return@BottomSheet
             key(machineId) {
-                DefaultPicker(field, loaded) { write ->
+                DefaultPicker(pickerField, loaded) { write ->
                     open = null
-                    if (write.value != loaded.value(field)) onWrite(loaded.source, write)
+                    if (write.value != loaded.value(pickerField)) onWrite(loaded.source, write)
+                }
+            }
+        }
+        BottomSheet(logOutOpen, onDismiss = { confirmLogOut = false }, scroll = null) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BasicText(stringResource(R.string.home_log_out_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+                BasicText(stringResource(R.string.home_log_out_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    FactoryButton(stringResource(R.string.cancel), { confirmLogOut = false }, style = ButtonStyle.Secondary)
+                    FactoryButton(stringResource(R.string.home_log_out), {
+                        confirmLogOut = false
+                        onLogOut?.invoke()
+                    })
                 }
             }
         }
@@ -295,8 +369,14 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
 }
 
 @Composable
-private fun Page(title: String, onBack: () -> Unit, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).safeDrawingPadding()) {
+private fun Page(
+    title: String,
+    onBack: () -> Unit,
+    scroll: ScrollState,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).then(modifier).safeDrawingPadding()) {
         MissionTopBar(title, onBack)
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 16.dp)) {
             Column(Modifier.widthIn(max = 720.dp), content = content)
