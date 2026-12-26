@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.DarkFactoryColors
 import dev.parthd.android.ui.theme.FactoryTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -103,18 +102,20 @@ class ControlsTest {
 
     @Test
     fun buttonAndTextFieldShareRoundedCardCorners() {
+        // High-contrast host fill so DarkFactoryColors.surface (#0C0B0A) and borderInner (#2E2926) cannot blend into the background.
+        val hostBackground = Color.Cyan
         compose.setContent {
             FactoryTheme(dark = true) {
                 Column(
                     Modifier
                         .width(300.dp)
-                        .background(FactoryTheme.colors.page)
+                        .background(hostBackground)
                         .padding(8.dp),
                 ) {
-                    Box(Modifier.testTag("button_host").background(FactoryTheme.colors.page)) {
+                    Box(Modifier.testTag("button_host").background(hostBackground)) {
                         FactoryButton(text = "Continue", onClick = {}, modifier = Modifier.fillMaxWidth())
                     }
-                    Box(Modifier.testTag("field_host").background(FactoryTheme.colors.page)) {
+                    Box(Modifier.testTag("field_host").background(hostBackground)) {
                         FactoryTextField(state = rememberTextFieldState(), placeholder = "fk-...")
                     }
                 }
@@ -122,36 +123,43 @@ class ControlsTest {
         }
         compose.waitForIdle()
 
-        val page = DarkFactoryColors.page.toArgb()
+        val host = hostBackground.toArgb()
+        val accent = DarkFactoryColors.accentFill.toArgb()
+        val surface = DarkFactoryColors.surface.toArgb()
+        val border = DarkFactoryColors.borderInner.toArgb()
         val density = compose.density.density
         val inset = (1.5f * density).toInt()
         val pastCorner = (10f * density).toInt()
+        val insideBorder = (2f * density).toInt()
 
         val buttonBitmap = compose.onNodeWithTag("button_host").captureToImage().asAndroidBitmap()
-        val buttonTop = firstNonMatchingY(buttonBitmap, x = buttonBitmap.width / 2, background = page)
-        val buttonLeft = firstNonMatchingX(buttonBitmap, y = buttonBitmap.height / 2, background = page)
-        assertTrue("Button visible surface should start below top touch padding", buttonTop > 0)
+        val buttonTop = firstNonMatchingY(buttonBitmap, x = buttonBitmap.width / 2, background = host)
+        val buttonLeft = firstNonMatchingX(buttonBitmap, y = buttonBitmap.height / 2, background = host)
+        assertTrue("Button visible surface should start below top touch padding", buttonTop > 0 && buttonLeft >= 0)
         assertTrue(
-            "Button top-left corner at 1.5dp inset should stay background for 8dp radius",
-            closeColor(page, buttonBitmap.getPixel(buttonLeft + inset, buttonTop + inset)),
+            "Button top-left corner at 1.5dp inset should stay host background for 8dp radius",
+            closeColor(host, buttonBitmap.getPixel(buttonLeft + inset, buttonTop + inset), tolerance = 4),
         )
-        assertNotEquals(
-            "Button top edge past 8dp corner should draw visible fill",
-            page,
-            buttonBitmap.getPixel(buttonLeft + pastCorner, buttonTop + inset),
+        assertTrue(
+            "Button top edge past 8dp corner should draw accent fill",
+            closeColor(accent, buttonBitmap.getPixel(buttonLeft + pastCorner, buttonTop + inset)),
         )
 
         val fieldBitmap = compose.onNodeWithTag("field_host").captureToImage().asAndroidBitmap()
-        val fieldTop = firstNonMatchingY(fieldBitmap, x = fieldBitmap.width / 2, background = page)
-        val fieldLeft = firstNonMatchingX(fieldBitmap, y = fieldBitmap.height / 2, background = page)
+        val fieldTop = firstNonMatchingY(fieldBitmap, x = fieldBitmap.width / 2, background = host)
+        val fieldLeft = firstNonMatchingX(fieldBitmap, y = fieldBitmap.height / 2, background = host)
+        assertTrue("Text field visible surface should be found inside host", fieldTop >= 0 && fieldLeft >= 0)
         assertTrue(
-            "Text field top-left corner at 1.5dp inset should stay background for 8dp radius",
-            closeColor(page, fieldBitmap.getPixel(fieldLeft + inset, fieldTop + inset)),
+            "Text field top-left corner at 1.5dp inset should stay host background for 8dp radius",
+            closeColor(host, fieldBitmap.getPixel(fieldLeft + inset, fieldTop + inset), tolerance = 4),
         )
-        assertNotEquals(
-            "Text field top edge past 8dp corner should draw border or surface",
-            page,
-            fieldBitmap.getPixel(fieldLeft + pastCorner, fieldTop + 1),
+        assertTrue(
+            "Text field top edge past 8dp corner should draw border",
+            closeColor(border, fieldBitmap.getPixel(fieldLeft + pastCorner, fieldTop + 1)),
+        )
+        assertTrue(
+            "Text field interior past 8dp corner should draw surface fill",
+            closeColor(surface, fieldBitmap.getPixel(fieldLeft + pastCorner, fieldTop + insideBorder)),
         )
     }
 

@@ -300,7 +300,7 @@ These map one to one into a Compose `FactoryTheme`. Light and dark follow the sy
 | code background | #f7f5f3 | #151311 |
 | modal shadow | 0 8 12 at 14% black | 0 8 12 at 50% black |
 
-Shape and spacing come straight from desktop: radius 2dp for controls and 4dp for surfaces, 1dp borders, spacing steps 2, 4, 6, 8, 10, 12, 16, 20, 24. The only shadows are on menus and sheets.
+Shape and spacing pair `FactoryTheme`'s four-token radius scale (2dp `control` for micro controls such as checkboxes, swatches, badges, and drag handles; 4dp `surface` for compact surfaces such as code blocks and chips; 8dp `card` for buttons, text fields, and cards; 12dp top corners `sheet` for bottom sheets) with 1dp borders and desktop spacing steps 2, 4, 6, 8, 10, 12, 16, 20, 24. The only shadows are on menus and sheets.
 
 Type is Geist and Geist Mono at weights 300, 400, and 500 only. Desktop sizes are tuned for a mouse at arm's length, so anDroid scales them up for a phone in hand:
 
