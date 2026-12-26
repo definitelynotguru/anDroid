@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +79,9 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -136,6 +142,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val ColumnWidth = 768.dp
 private val MinSuggestionMenuHeight = 104.dp
@@ -1935,26 +1942,51 @@ internal fun Transcript(
     val scrolledAway by remember(list) {
         derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 48 }
     }
+    var listCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var userScrollEpoch by remember(list) { mutableIntStateOf(0) }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) userScrollEpoch++
+        }
+    }
+    val disclosureAnchor = remember(list) {
+        DisclosureAnchor(
+            viewportTop = { listCoords?.takeIf { it.isAttached }?.positionInRoot()?.y ?: 0f },
+            userScrollEpoch = { userScrollEpoch },
+            scrollBy = { delta ->
+                val consumed = list.scrollBy(delta)
+                if (abs(consumed) >= 0.5f) {
+                    latestSetFollow(list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 48)
+                }
+                consumed
+            },
+        )
+    }
     Box(Modifier.widthIn(max = ColumnWidth).fillMaxSize().clipToBounds()) {
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize().testTag(TRANSCRIPT_TAG),
-            reverseLayout = true,
-            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            if (showWorking) {
-                item(key = "working") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner()
-                        BasicText(
-                            workingLabel(workingState) ?: "",
-                            style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
-                        )
+        CompositionLocalProvider(LocalDisclosureAnchor provides disclosureAnchor) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { listCoords = it }
+                    .testTag(TRANSCRIPT_TAG),
+                reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                if (showWorking) {
+                    item(key = "working") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner()
+                            BasicText(
+                                workingLabel(workingState) ?: "",
+                                style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
+                            )
+                        }
                     }
                 }
+                items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
             }
-            items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
         }
         if (!following && scrolledAway) {
             JumpToLatestButton(

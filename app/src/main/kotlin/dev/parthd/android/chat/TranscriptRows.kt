@@ -5,6 +5,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -41,18 +42,27 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -88,8 +98,19 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 internal const val ROW_STATUS_TAG = "row status"
+internal const val SCROLL_FADE_TAG = "scroll fade"
+
+internal class DisclosureAnchor(
+    val viewportTop: () -> Float,
+    val userScrollEpoch: () -> Int,
+    val scrollBy: suspend (Float) -> Float,
+)
+
+internal val LocalDisclosureAnchor = staticCompositionLocalOf<DisclosureAnchor?> { null }
+internal val LocalThinkingClock = staticCompositionLocalOf<() -> Long> { System::currentTimeMillis }
 
 private val disclosureEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
@@ -267,39 +288,60 @@ private fun MenuItem(@DrawableRes icon: Int, label: String, blocked: String? = n
 }
 
 @Composable
+private fun ScrollFadeBox(
+    fadeColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    Box(modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+        Box(Modifier.fillMaxWidth().verticalScroll(scroll)) { content() }
+        if (scroll.canScrollForward) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(Brush.verticalGradient(listOf(fadeColor.copy(alpha = 0f), fadeColor)))
+                    .testTag(SCROLL_FADE_TAG),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ThinkingRow(item: TranscriptItem.Thinking) {
     val colors = FactoryTheme.colors
     val animate = LocalAnimate.current
-    val start = remember(item.key) { System.currentTimeMillis() }
+    val clock = LocalThinkingClock.current
+    val startedAt = remember(item.key) { if (item.streaming) clock() else null }
+    var stoppedDurationMs by rememberSaveable(item.key) { mutableStateOf<Long?>(null) }
     var elapsed by remember(item.key) { mutableLongStateOf(0L) }
-    if (item.streaming && animate) {
-        LaunchedEffect(item.key) {
+    if (item.streaming && animate && startedAt != null) {
+        LaunchedEffect(item.key, startedAt) {
             while (true) {
-                elapsed = System.currentTimeMillis() - start
+                elapsed = (clock() - startedAt).coerceAtLeast(0L)
                 delay(1_000)
             }
         }
     }
+    val effectiveStoppedMs = if (!item.streaming && item.durationMs == null && startedAt != null) {
+        stoppedDurationMs ?: maxOf(elapsed, (clock() - startedAt).coerceAtLeast(0L))
+    } else {
+        stoppedDurationMs
+    }
+    if (effectiveStoppedMs != stoppedDurationMs) {
+        SideEffect { stoppedDurationMs = effectiveStoppedMs }
+    }
+    val durationMs = item.durationMs ?: effectiveStoppedMs?.takeIf { it >= 1_000L }
     val label = when {
         item.streaming -> if (elapsed >= 1_000) stringResource(R.string.chat_thinking_for, formatDuration(elapsed)) else stringResource(R.string.chat_thinking)
-        item.durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(item.durationMs))
+        durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(durationMs))
         else -> stringResource(R.string.chat_thought)
     }
     Disclosure(label = buildAnnotatedString { append(label) }, icon = null, running = item.streaming, showSpinner = false) {
-        val scroll = rememberScrollState()
-        Box(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
-            Box(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-                Markdown(item.text.trim(), FactoryTheme.type.caption.copy(color = colors.textTertiary))
-            }
-            if (scroll.canScrollForward) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .background(Brush.verticalGradient(listOf(colors.page.copy(alpha = 0f), colors.page))),
-                )
-            }
+        ScrollFadeBox(fadeColor = colors.page) {
+            Markdown(item.text.trim(), FactoryTheme.type.caption.copy(color = colors.textTertiary))
         }
     }
 }
@@ -324,21 +366,20 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
         if (run.status == ToolStatus.Declined) withStyle(SpanStyle(color = colors.textTertiary)) { append(declined) }
     }
     val expandedShape = RoundedCornerShape(8.dp)
+    val boxModifier = Modifier
+        .clip(expandedShape)
+        .background(colors.codeBackground, expandedShape)
+        .border(1.dp, colors.borderOuter, expandedShape)
     Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested, showDoneDot = run.name == "Execute") {
         if (run.diff.isNotEmpty() && run.status != ToolStatus.Error) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .background(colors.codeBackground, expandedShape)
-                    .border(1.dp, colors.borderOuter, expandedShape)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                run.diff.forEach { file ->
-                    if (run.diff.size > 1) {
-                        BasicText(file.path, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+            ScrollFadeBox(fadeColor = colors.codeBackground, modifier = boxModifier) {
+                Column(Modifier.fillMaxWidth()) {
+                    run.diff.forEach { file ->
+                        if (run.diff.size > 1) {
+                            BasicText(file.path, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+                        }
+                        InlineDiff(file)
                     }
-                    InlineDiff(file)
                 }
             }
             return@Disclosure
@@ -349,18 +390,14 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
             run.status == ToolStatus.Declined -> run.result.removePrefix("Error: ").trimEnd()
             else -> run.result.trimEnd()
         }
-        SelectionContainer {
-            BasicText(
-                text = text,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .background(colors.codeBackground, expandedShape)
-                    .border(1.dp, colors.borderOuter, expandedShape)
-                    .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
-                style = FactoryTheme.type.mono.copy(color = if (run.status == ToolStatus.Error) colors.errorText else colors.textSecondary),
-            )
+        ScrollFadeBox(fadeColor = colors.codeBackground, modifier = boxModifier) {
+            SelectionContainer {
+                BasicText(
+                    text = text,
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    style = FactoryTheme.type.mono.copy(color = if (run.status == ToolStatus.Error) colors.errorText else colors.textSecondary),
+                )
+            }
         }
     }
 }
@@ -391,7 +428,35 @@ private fun Disclosure(
     content: @Composable () -> Unit,
 ) {
     val colors = FactoryTheme.colors
+    val anchor = LocalDisclosureAnchor.current
     var open by rememberSaveable { mutableStateOf(false) }
+    val visibility = remember { MutableTransitionState(open) }
+    visibility.targetState = open
+    var headerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var anchorTargetY by remember { mutableFloatStateOf(Float.NaN) }
+    var anchorSeq by remember { mutableIntStateOf(0) }
+    if (anchor != null) {
+        LaunchedEffect(anchorSeq) {
+            if (anchorSeq == 0) return@LaunchedEffect
+            val targetY = anchorTargetY
+            if (targetY.isNaN()) return@LaunchedEffect
+            val startEpoch = anchor.userScrollEpoch()
+            while (true) {
+                withFrameNanos {}
+                if (anchor.userScrollEpoch() != startEpoch) break
+                val coords = headerCoords?.takeIf { it.isAttached } ?: break
+                val currentY = coords.positionInRoot().y - anchor.viewportTop()
+                val delta = targetY - currentY
+                val settled = visibility.isIdle && visibility.currentState == open
+                if (abs(delta) >= 0.5f) {
+                    val consumed = anchor.scrollBy(delta)
+                    if (settled && abs(consumed) < 0.5f) break
+                } else if (settled) {
+                    break
+                }
+            }
+        }
+    }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val chevron by animateFloatAsState(if (open) 0f else -90f, tween(200), label = "chevron")
@@ -403,8 +468,20 @@ private fun Disclosure(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 28.dp)
+                .onGloballyPositioned { headerCoords = it }
                 .background(if (pressed) colors.hover else Color.Transparent, FactoryTheme.shapes.surface)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button) { open = !open }
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                    val liveY = if (anchor != null) {
+                        headerCoords?.takeIf { it.isAttached }?.let { it.positionInRoot().y - anchor.viewportTop() }
+                    } else {
+                        null
+                    }
+                    if (liveY != null) {
+                        anchorTargetY = liveY
+                        anchorSeq++
+                    }
+                    open = !open
+                }
                 .padding(horizontal = if (nested) 4.dp else 2.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -432,7 +509,7 @@ private fun Disclosure(
             )
         }
         AnimatedVisibility(
-            visible = open,
+            visibleState = visibility,
             enter = expandVertically(tween(280, easing = disclosureEasing)) + fadeIn(tween(280, easing = disclosureEasing)),
             exit = shrinkVertically(tween(200, easing = disclosureEasing)) + fadeOut(tween(200, easing = disclosureEasing)),
         ) {
