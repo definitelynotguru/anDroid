@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.android.MachineId
+import dev.parthd.android.SessionKey
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,5 +108,88 @@ class DraftRestoreTest {
         withTimeout(5_000) { while (after.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         val freshId = after.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
         assertNotEquals("removing and re-adding a restored attachment must invalidate retry identity synchronously", lostId, freshId)
+    }
+
+    @Test
+    fun unsentDraftSurvivesSessionNavigationAndClearsOnSend() = runBlocking {
+        val daemonA = ScriptedDaemon("[]")
+        val daemonB = ScriptedDaemon("[]")
+        val connA = daemons.connect(daemonA)
+        val connB = daemons.connect(daemonB)
+        val connections = MutableStateFlow(mapOf(MachineId("box-a") to connA, MachineId("box-b") to connB))
+        var active by mutableStateOf<ChatController?>(ChatController("box-a", "session-a", connections, syntheticCredentials, broker, scope))
+        val chatA = active!!
+        val chatB = ChatController("box-b", "session-b", connections, syntheticCredentials, broker, scope)
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    active?.let { ChatScreen(it, it.sessionId, onBack = { active = null }) }
+                }
+            }
+            chatA.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Draft for session A")
+            compose.waitForIdle()
+
+            active = null
+            compose.waitForIdle()
+            active = chatB
+            chatB.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Draft for session B")
+            compose.waitForIdle()
+
+            active = chatA
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Draft for session A")).fetchSemanticsNodes().size)
+
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (daemonA.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+
+            active = null
+            compose.waitForIdle()
+            active = chatA
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+
+            active = chatB
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Draft for session B")).fetchSemanticsNodes().size)
+        } finally {
+            chatA.close()
+            chatB.close()
+        }
+    }
+
+    @Test
+    fun sessionDraftStoreEvictsOldestAndRespectsSavedBundleBudget() {
+        val store = SessionDraftStore(maxEntries = 2, maxSavedChars = 10)
+        val a = SessionKey(MachineId("m:1"), "s:a")
+        val b = SessionKey(MachineId("m:1"), "s:b")
+        val c = SessionKey(MachineId("m:2"), "s:c")
+        store.put(a, "123456")
+        store.put(b, "abcdef")
+        assertEquals("123456", store.get(a))
+        store.put(c, "xyz")
+        assertEquals("", store.get(b))
+        assertEquals("123456", store.get(a))
+        assertEquals("xyz", store.get(c))
+
+        val saved = store.saveState()
+        val restored = SessionDraftStore(maxEntries = 2, maxSavedChars = 10)
+        restored.restoreState(saved)
+        assertEquals("xyz", restored.get(c))
+        assertEquals("123456", restored.get(a))
+
+        val tight = SessionDraftStore(maxEntries = 2, maxSavedChars = 4)
+        tight.put(a, "123456")
+        tight.put(c, "xyz")
+        val tightRestored = SessionDraftStore(maxEntries = 2, maxSavedChars = 4)
+        tightRestored.restoreState(tight.saveState())
+        assertEquals("xyz", tightRestored.get(c))
+        assertEquals("", tightRestored.get(a))
     }
 }

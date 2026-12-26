@@ -143,5 +143,5 @@ private fun PathRow(path: String, onPick: () -> Unit) = BasicText(
     Modifier.menuRow(onPick).wrapContentHeight(Alignment.CenterVertically),
     style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textPrimary),
     maxLines = 1,
-    overflow = TextOverflow.Ellipsis,
+    overflow = TextOverflow.StartEllipsis,
 )

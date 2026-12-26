@@ -119,6 +119,33 @@ class ChatTranscriptTest {
     }
 
     @Test
+    fun jumpToLatestAppearsInScrollbackAndReturnsToNewestMessage() {
+        var items by mutableStateOf<List<TranscriptItem>>(messages(60))
+        showTranscript { items }
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Jump to latest").assertCountEquals(0)
+
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithText("Message 59").assertIsNotDisplayed()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+
+        items = items + TranscriptItem.AssistantText("a1/0", "a1", "New output below", streaming = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("New output below").assertIsNotDisplayed()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+
+        compose.onNodeWithContentDescription("Jump to latest").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("New output below").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Jump to latest").assertCountEquals(0)
+
+        items = items + TranscriptItem.AssistantText("a2/0", "a2", "Followed after jump", streaming = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Followed after jump").assertIsDisplayed()
+    }
+
+    @Test
     fun aReaderInScrollbackStaysThereAcrossRecreation() {
         var items by mutableStateOf<List<TranscriptItem>>(messages(60))
         val restoration = StateRestorationTester(compose)

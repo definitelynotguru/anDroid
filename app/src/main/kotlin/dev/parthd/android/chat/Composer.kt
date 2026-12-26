@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
@@ -84,10 +85,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.chat.markdown.Markdown
@@ -114,6 +118,14 @@ private const val PHRASE_FADE_MILLIS = 400
 private val StopFill = Color(0xFF342F2D)
 private val StopPressed = Color(0xFF403A37)
 private val ComposerMinInputHeight = 44.dp
+private val ComposerInputVerticalPadding = 18.dp
+internal val ComposerFooterMinHeight = 46.dp
+
+internal fun composerMinInputHeightPx(density: Density, bodyStyle: TextStyle): Int = with(density) {
+    val lineSp = if (bodyStyle.lineHeight.isSpecified) bodyStyle.lineHeight else bodyStyle.fontSize
+    val linePx = if (lineSp.isSpecified) lineSp.roundToPx() else 0
+    maxOf(ComposerMinInputHeight.roundToPx(), linePx + ComposerInputVerticalPadding.roundToPx())
+}
 
 /** Preferred max height in pixels when the composer sits inside a scrollable host (unbounded height): caps multi-line draft growth while preserving [ComposerMinInputHeight]. */
 internal val LocalComposerSoftMaxHeight = compositionLocalOf { Constraints.Infinity }
@@ -143,6 +155,7 @@ internal fun Composer(
     showStop: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
+    val bodyStyle = FactoryTheme.type.body
     val shape = RoundedCornerShape(12.dp)
     val softMaxHeightPx = LocalComposerSoftMaxHeight.current
     val hasAnswer = answer != null
@@ -200,26 +213,47 @@ internal fun Composer(
     ) { measurables, constraints ->
         val bounded = constraints.hasBoundedHeight
         val width = constraints.maxWidth
-        val headerMax = if (bounded) constraints.maxHeight else Constraints.Infinity
-        val headerP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = headerMax))
-        val attachMax = if (bounded) (constraints.maxHeight - headerP.height).coerceAtLeast(0) else Constraints.Infinity
-        val attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = attachMax))
-        val footerMax = if (bounded) (constraints.maxHeight - headerP.height - attachP.height).coerceAtLeast(0) else Constraints.Infinity
-        val footerP = measurables[3].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = footerMax))
-        val chromeH = headerP.height + attachP.height + footerP.height
-        val bodyMax = when {
-            bounded -> (constraints.maxHeight - chromeH).coerceAtLeast(0)
-            !hasAnswer && softMaxHeightPx != Constraints.Infinity ->
-                (softMaxHeightPx - chromeH).coerceAtLeast(ComposerMinInputHeight.roundToPx())
-            else -> Constraints.Infinity
+        val minInputPx = composerMinInputHeightPx(this, bodyStyle)
+        val headerP: Placeable
+        val attachP: Placeable
+        val bodyP: Placeable
+        val footerP: Placeable
+        val showHeader: Boolean
+        if (bounded && !hasAnswer) {
+            // Prioritize footer + at least one full line of input before optional status/attachment chrome.
+            footerP = measurables[3].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = constraints.maxHeight))
+            val afterFooter = (constraints.maxHeight - footerP.height).coerceAtLeast(0)
+            val optionalBudget = (afterFooter - minOf(minInputPx, afterFooter)).coerceAtLeast(0)
+            attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = optionalBudget))
+            val headerBudget = (optionalBudget - attachP.height).coerceAtLeast(0)
+            headerP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = Constraints.Infinity))
+            showHeader = headerP.height > 0 && headerP.height <= headerBudget
+            val bodyMax = (afterFooter - attachP.height - if (showHeader) headerP.height else 0).coerceAtLeast(0)
+            bodyP = measurables[2].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = bodyMax))
+        } else {
+            val headerMax = if (bounded) constraints.maxHeight else Constraints.Infinity
+            headerP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = headerMax))
+            showHeader = headerP.height > 0
+            val attachMax = if (bounded) (constraints.maxHeight - headerP.height).coerceAtLeast(0) else Constraints.Infinity
+            attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = attachMax))
+            val footerMax = if (bounded) (constraints.maxHeight - headerP.height - attachP.height).coerceAtLeast(0) else Constraints.Infinity
+            footerP = measurables[3].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = footerMax))
+            val chromeH = headerP.height + attachP.height + footerP.height
+            val bodyMax = when {
+                bounded -> (constraints.maxHeight - chromeH).coerceAtLeast(0)
+                !hasAnswer && softMaxHeightPx != Constraints.Infinity ->
+                    (softMaxHeightPx - chromeH).coerceAtLeast(minInputPx)
+                else -> Constraints.Infinity
+            }
+            bodyP = measurables[2].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = bodyMax))
         }
-        val bodyP = measurables[2].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = bodyMax))
-        val totalH = (chromeH + bodyP.height).let {
+        val usedHeaderH = if (showHeader) headerP.height else 0
+        val totalH = (usedHeaderH + attachP.height + bodyP.height + footerP.height).let {
             if (bounded) it.coerceIn(constraints.minHeight, constraints.maxHeight) else it.coerceAtLeast(constraints.minHeight)
         }
         layout(width, totalH) {
             var y = 0
-            if (headerP.height > 0) {
+            if (showHeader) {
                 headerP.placeRelative(0, y)
                 y += headerP.height
             }
