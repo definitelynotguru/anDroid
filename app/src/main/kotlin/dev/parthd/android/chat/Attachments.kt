@@ -108,6 +108,31 @@ sealed interface Attachment {
     class Document(override val id: String, override val name: String, val kind: DocumentKind, val data: ByteArray) : Attachment
 }
 
+internal fun attachmentsMatch(a: List<Attachment>, b: List<Attachment>): Boolean {
+    if (a.size != b.size) return false
+    for (i in a.indices) {
+        val x = a[i]
+        val y = b[i]
+        if (x === y) continue
+        val same = when (x) {
+            is Attachment.Image -> y is Attachment.Image &&
+                x.id == y.id &&
+                x.name == y.name &&
+                x.width == y.width &&
+                x.height == y.height &&
+                x.jpeg.contentEquals(y.jpeg) &&
+                x.thumbnail.contentEquals(y.thumbnail)
+            is Attachment.Document -> y is Attachment.Document &&
+                x.id == y.id &&
+                x.name == y.name &&
+                x.kind == y.kind &&
+                x.data.contentEquals(y.data)
+        }
+        if (!same) return false
+    }
+    return true
+}
+
 /** A file a picker returned. [read] runs only once the type and the known size pass, and a null [size] is measured after the read. */
 class PickedFile(val name: String?, val mimeType: String?, val size: Long?, val read: () -> ByteArray)
 

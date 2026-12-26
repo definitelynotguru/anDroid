@@ -505,4 +505,113 @@ class DraftRestoreTest {
             reopened?.close()
         }
     }
+
+    @Test
+    fun recreatingScreenWithSurvivingControllerPreservesRetryOnlyForMatchingAttachments(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to firstConn))
+        val store = SessionDraftStore("acct-a")
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        var screenMounted by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (screenMounted) {
+                            ChatScreen(chat, "Rotation retry", onBack = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Retry across rotation")
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (dropping.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val lostId = dropping.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+
+            connections.value = emptyMap()
+            firstConn.connection.close()
+            held.countDown()
+            compose.waitUntil(5_000) {
+                chat.draft.value.items.size == 1 &&
+                    compose.onAllNodes(hasSetTextAction() and hasText("Retry across rotation")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+
+            // Emulate Activity recreation while ChatController survives with the same retry attachments.
+            screenMounted = false
+            compose.waitForIdle()
+            val afterSame = ScriptedDaemon("[]")
+            connections.value = mapOf(MachineId("box") to daemons.connect(afterSame))
+            chat.status.await { it == ChatStatus.Ready }
+            screenMounted = true
+            compose.waitForIdle()
+
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Retry across rotation")).fetchSemanticsNodes().size)
+            compose.onNodeWithText("notes.txt").assertIsDisplayed()
+
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (afterSame.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val retriedId = afterSame.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+            assertEquals("recreating ChatScreen with matching live attachments must preserve retry messageId", lostId, retriedId)
+
+            // Now repeat with a dropped send whose live attachments differ when ChatScreen recreates.
+            val held2 = CountDownLatch(1)
+            val dropping2 = ScriptedDaemon("[]")
+            dropping2.deferUntil = { method, _ -> held2.takeIf { method == "daemon.add_user_message" } }
+            val secondConn = daemons.connect(dropping2)
+            connections.value = mapOf(MachineId("box") to secondConn)
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Retry with replaced attachment")
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (dropping2.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val lostId2 = dropping2.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+
+            connections.value = emptyMap()
+            secondConn.connection.close()
+            held2.countDown()
+            compose.waitUntil(5_000) {
+                chat.draft.value.items.size == 1 &&
+                    compose.onAllNodes(hasSetTextAction() and hasText("Retry with replaced attachment")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            val originalAttachment = chat.draft.value.items.single()
+
+            screenMounted = false
+            compose.waitForIdle()
+            // Replace the controller's attachment with a fresh instance (same bytes/fingerprint, new id) while unmounted.
+            chat.removeAttachment(originalAttachment.id)
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.pending == 0 && it.items.size == 1 && it.items.single().id != originalAttachment.id }
+
+            val afterDiff = ScriptedDaemon("[]")
+            connections.value = mapOf(MachineId("box") to daemons.connect(afterDiff))
+            chat.status.await { it == ChatStatus.Ready }
+            screenMounted = true
+            compose.waitForIdle()
+
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            withTimeout(5_000) { while (afterDiff.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+            val freshId = afterDiff.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+            assertNotEquals("recreating ChatScreen with differing live attachments must clear retry messageId", lostId2, freshId)
+        } finally {
+            chat.close()
+        }
+    }
 }

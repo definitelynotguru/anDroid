@@ -237,16 +237,23 @@ class ChatTranscriptTest {
                 transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(run2)))),
         )
 
-        val mid1 = TranscriptItem.ToolRun("r2", "Read", "Read", "b.kt", ToolStatus.Done, result = "abc1xyz")
-        val mid2 = mid1.copy(result = "abc2xyz")
+        val unsampled1 = TranscriptItem.ToolRun("r2", "Read", "Read", "b.kt", ToolStatus.Done, result = "a1bcdefg")
+        val unsampled2 = unsampled1.copy(result = "a2bcdefg")
         assertTrue(
-            "interior same-length ExploredGroup result change must alter signature",
-            transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(mid1)))) !=
-                transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(mid2)))),
+            "unsampled same-length ExploredGroup result change must alter signature",
+            transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(unsampled1)))) !=
+                transcriptOutputSignature(listOf(TranscriptItem.ExploredGroup("eg1", listOf(unsampled2)))),
         )
         assertTrue(
-            "interior same-length ToolRun result change must alter signature",
-            transcriptOutputSignature(listOf(mid1)) != transcriptOutputSignature(listOf(mid2)),
+            "unsampled same-length ToolRun result change must alter signature",
+            transcriptOutputSignature(listOf(unsampled1)) != transcriptOutputSignature(listOf(unsampled2)),
+        )
+
+        val user1 = TranscriptItem.UserMessage("u1", "a1bcdefg")
+        val user2 = user1.copy(text = "a2bcdefg")
+        assertTrue(
+            "unsampled same-length UserMessage text change must alter signature",
+            transcriptOutputSignature(listOf(user1)) != transcriptOutputSignature(listOf(user2)),
         )
     }
 

@@ -361,15 +361,16 @@ private fun ChatScreenBody(
     val draftStore = LocalSessionDraftStore.current
     val initialDraft = remember(draftStore, controller) {
         val saved = draftStore?.get(controller.key) ?: SessionDraft.Empty
-        if (saved.attachments.isNotEmpty()) {
-            if (controller.draft.value.items.isEmpty() && controller.draft.value.pending == 0) {
+        val live = controller.draft.value
+        when {
+            saved.attachments.isEmpty() ->
+                if (live.items.isEmpty() && live.pending == 0) saved else saved.copy(retry = null)
+            live.pending == 0 && live.items.isEmpty() -> {
                 controller.restoreAttachments(saved.attachments)
                 saved
-            } else {
-                saved.copy(attachments = emptyList(), retry = null)
             }
-        } else {
-            saved
+            live.pending == 0 && attachmentsMatch(live.items, saved.attachments) -> saved
+            else -> saved.copy(attachments = emptyList(), retry = null)
         }
     }
     val attached by controller.draft.collectAsStateWithLifecycle()
@@ -771,10 +772,8 @@ private fun ChatScreenBody(
 
     val renderSuggestions: @Composable () -> Unit = {
         if (permission == null && question == null) {
-            Column(Modifier.fillMaxWidth()) {
-                SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
-                MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
-            }
+            SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
+            MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
         }
     }
 
@@ -980,10 +979,9 @@ private fun ChatScreenBody(
                         ) { renderPane(openTab) }
                     }
                 },
-                bannersAboveComposer = {
-                    renderBannersAboveComposer(false)
-                    renderSuggestions()
-                },
+                suggestionOpen = suggestionOpen,
+                bannersAboveComposer = { renderBannersAboveComposer(false) },
+                suggestions = { renderSuggestions() },
                 composer = { renderComposer(pendingPermission || pendingQuestion, false) },
             )
         } else {
@@ -1045,7 +1043,9 @@ private fun ChatScreenBody(
                     }
                 },
                 suggestions = {
-                    renderSuggestions()
+                    Column(Modifier.fillMaxWidth()) {
+                        renderSuggestions()
+                    }
                 },
                 composer = {
                     renderComposer(true, true)
