@@ -34,8 +34,10 @@ import androidx.compose.ui.test.performTouchInput
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineProjectPicker
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NonBlankString
@@ -1311,6 +1313,85 @@ class NewSessionScreenTest {
 
         send("Next task")
         assertEquals(listOf("/nonexistent", "/repo"), folders)
+    }
+
+    @Test
+    fun userOverrideAfterRestoringFailedPromptTakesPrecedenceOnRetry() {
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val twoModelDefaults = SessionDefaults(
+            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low", availableAutonomyLevels = listOf("low", "high")),
+            listOf(m1, m2),
+        )
+        turn = FirstTurn(
+            attempt = "a1",
+            text = "Fix the login race",
+            machineId = "box",
+            cwd = "/repo",
+            settings = SessionSettings("m2", "medium", interactionMode = MODE_SPEC, autonomyLevel = "high"),
+            phase = FirstTurnPhase.Failed("The machine is not connected."),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { twoModelDefaults },
+                    onLoadDefaults = {},
+                    turn = turn,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Model Two").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Model One").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Retry").performClick()
+        compose.waitForIdle()
+        assertEquals("m1", started.last()?.modelId)
+        assertEquals(MODE_SPEC, started.last()?.interactionMode)
+        assertEquals("high", started.last()?.autonomyLevel)
+    }
+
+    @Test
+    fun projectPickerShowsAsyncValidationErrorAndBlocksNonexistentFolder() {
+        val picked = mutableListOf<String>()
+        compose.setContent {
+            FactoryTheme {
+                BottomSheet(visible = true, onDismiss = {}) {
+                    MachineProjectPicker(
+                        machines = listOf(box),
+                        selectedMachineId = box.machine.id,
+                        projects = box.machine.repoDirs,
+                        selectedProject = "/repo",
+                        onSelectMachine = {},
+                        onSelectProject = { picked += it },
+                        onValidateProject = { path -> if (path == "/missing") "$path is not on this machine." else null },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Add new project").performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("/missing")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("/missing is not on this machine.").assertIsDisplayed()
+        assertEquals(emptyList<String>(), picked)
+
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextClearance()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("/valid")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("/valid"), picked)
     }
 
     private companion object {

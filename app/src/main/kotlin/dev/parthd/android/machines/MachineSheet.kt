@@ -24,15 +24,20 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
@@ -60,6 +65,7 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.Endpoint
+import kotlinx.coroutines.launch
 
 private val CardShape = RoundedCornerShape(8.dp)
 
@@ -345,6 +351,15 @@ internal fun ProjectPickRow(
     }
 }
 
+private fun isValidProjectPath(path: String): Boolean {
+    if (path.isEmpty() || path.any { it == '\u0000' || it == '\n' || it == '\r' }) return false
+    return path.startsWith("/") ||
+        path == "~" ||
+        path.startsWith("~/") ||
+        path.startsWith("~\\") ||
+        (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+}
+
 @Composable
 internal fun ColumnScope.MachineProjectPicker(
     machines: List<MachineUi>,
@@ -353,6 +368,7 @@ internal fun ColumnScope.MachineProjectPicker(
     selectedProject: String?,
     onSelectMachine: (MachineUi) -> Unit,
     onSelectProject: (String) -> Unit,
+    onValidateProject: (suspend (String) -> String?)? = null,
 ) {
     val colors = FactoryTheme.colors
     Column(
@@ -374,6 +390,58 @@ internal fun ColumnScope.MachineProjectPicker(
                 val query = rememberTextFieldState()
                 var adding by rememberSaveable { mutableStateOf(false) }
                 val customPath = rememberTextFieldState()
+                val pathFocus = remember { FocusRequester() }
+                val scope = rememberCoroutineScope()
+                var validationError by remember { mutableStateOf<String?>(null) }
+                var validating by remember { mutableStateOf(false) }
+
+                val filter = query.text.toString().trim()
+                val trimmed = customPath.text.toString().trim()
+
+                LaunchedEffect(adding) {
+                    if (adding) {
+                        withFrameNanos { }
+                        pathFocus.requestFocus()
+                    }
+                }
+                LaunchedEffect(trimmed) {
+                    if (adding) validationError = null
+                }
+                LaunchedEffect(filter) {
+                    if (!adding) validationError = null
+                }
+
+                fun submitPath(path: String, clearCustom: Boolean) {
+                    val clean = path.trim()
+                    if (!isValidProjectPath(clean) || validating) return
+                    if (onValidateProject == null) {
+                        onSelectProject(clean)
+                        if (clearCustom) {
+                            customPath.setTextAndPlaceCursorAtEnd("")
+                            adding = false
+                        }
+                        return
+                    }
+                    validating = true
+                    validationError = null
+                    scope.launch {
+                        val error = try {
+                            onValidateProject(clean)
+                        } finally {
+                            validating = false
+                        }
+                        if (error != null) {
+                            validationError = error
+                        } else {
+                            onSelectProject(clean)
+                            if (clearCustom) {
+                                customPath.setTextAndPlaceCursorAtEnd("")
+                                adding = false
+                            }
+                        }
+                    }
+                }
+
                 SheetSearchField(query, stringResource(R.string.machine_search_projects), Modifier.padding(bottom = 6.dp))
                 val allProjects = remember(projects, selectedProject) {
                     val current = selectedProject?.trim().orEmpty()
@@ -400,7 +468,6 @@ internal fun ColumnScope.MachineProjectPicker(
                         )
                     }
                 }
-                val filter = query.text.toString().trim()
                 val shownProjects = if (filter.isEmpty()) {
                     projectRows
                 } else {
@@ -411,22 +478,52 @@ internal fun ColumnScope.MachineProjectPicker(
                             row.subtitle?.contains(filter, ignoreCase = true) == true
                     }
                 }
-                shownProjects.forEach { row ->
-                    ProjectPickRow(
-                        label = row.label,
-                        selected = row.path == selectedProject,
-                        onClick = { onSelectProject(row.path) },
-                        subtitle = row.subtitle,
-                    )
+                val directPath = filter.takeIf {
+                    isValidProjectPath(it) && shownProjects.none { row -> row.path == it || row.shortFullPath == it }
                 }
-                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
+
                 if (!adding) {
+                    if (directPath != null) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clip(CardShape)
+                                .clickable(role = Role.Button, enabled = !validating) {
+                                    submitPath(directPath, clearCustom = false)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+                            BasicText(
+                                stringResource(R.string.machine_use_project_path, directPath),
+                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        validationError?.let { error ->
+                            BasicText(
+                                error,
+                                Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                            )
+                        }
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .clip(CardShape)
-                            .clickable(role = Role.Button) { adding = true }
+                            .clickable(role = Role.Button) {
+                                if (customPath.text.isBlank() && directPath != null) {
+                                    customPath.setTextAndPlaceCursorAtEnd(directPath)
+                                }
+                                validationError = null
+                                adding = true
+                            }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -435,33 +532,52 @@ internal fun ColumnScope.MachineProjectPicker(
                         BasicText(stringResource(R.string.machine_add_project), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
                     }
                 } else {
-                    val trimmed = customPath.text.toString().trim()
+                    val pathInvalid = trimmed.isNotEmpty() && !isValidProjectPath(trimmed)
+                    val errorText = validationError ?: if (pathInvalid) stringResource(R.string.machine_project_path_invalid) else null
                     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FactoryTextField(
                             state = customPath,
                             placeholder = stringResource(R.string.new_session_folder_hint),
+                            modifier = Modifier.focusRequester(pathFocus),
                             keyboardType = KeyboardType.Uri,
-                            onDone = {
-                                if (trimmed.isNotEmpty()) {
-                                    onSelectProject(trimmed)
-                                    customPath.setTextAndPlaceCursorAtEnd("")
-                                    adding = false
-                                }
-                            },
+                            onDone = { submitPath(trimmed, clearCustom = true) },
                         )
+                        if (errorText != null) {
+                            BasicText(errorText, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                            FactoryButton(stringResource(R.string.cancel), { adding = false }, style = ButtonStyle.Text)
                             FactoryButton(
-                                stringResource(R.string.save),
+                                stringResource(R.string.cancel),
                                 {
-                                    onSelectProject(trimmed)
-                                    customPath.setTextAndPlaceCursorAtEnd("")
+                                    validationError = null
                                     adding = false
                                 },
-                                enabled = trimmed.isNotEmpty(),
+                                style = ButtonStyle.Text,
+                            )
+                            FactoryButton(
+                                stringResource(R.string.save),
+                                { submitPath(trimmed, clearCustom = true) },
+                                enabled = trimmed.isNotEmpty() && !pathInvalid && !validating,
                             )
                         }
                     }
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
+                if (shownProjects.isNotEmpty()) {
+                    shownProjects.forEach { row ->
+                        ProjectPickRow(
+                            label = row.label,
+                            selected = row.path == selectedProject,
+                            onClick = { onSelectProject(row.path) },
+                            subtitle = row.subtitle,
+                        )
+                    }
+                } else if (filter.isNotEmpty()) {
+                    BasicText(
+                        stringResource(R.string.machine_no_matching_projects),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                    )
                 }
             }
         }
