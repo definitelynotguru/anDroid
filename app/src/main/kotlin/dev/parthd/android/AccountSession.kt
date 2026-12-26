@@ -10,6 +10,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.FirstTurnStorage
 import dev.parthd.android.chat.FirstTurnStore
+import dev.parthd.android.chat.SessionDraftStore
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.FolderChecks
@@ -107,6 +108,8 @@ class AccountSession(
     val credentials: CredentialSource = SessionCredentials(upstreamCredentials) { !closed }
 
     val approvals = ApprovalsBroker()
+
+    internal val drafts = SessionDraftStore(accountId)
 
     val machines = MachinesRepository(
         scope = childScope(Dispatchers.Default.limitedParallelism(1)),
@@ -236,6 +239,7 @@ class AccountSession(
             if (closed) return
             closed = true
             safely("notifier") { notifier.close() }
+            safely("drafts") { drafts.close() }
             safely("chats") { chats.close(purge = purgeStorage) }
             safely("workstreams") { workstreams.close() }
             safely("automations") { automations.close() }
@@ -300,7 +304,9 @@ class AccountSessions(
         }
         if (!prepared) return false
         commitAuth()
-        _current.value = factory(accountId, credentials)
+        val created = factory(accountId, credentials)
+        if (!restored) created.drafts.disallowSavedStateRestore()
+        _current.value = created
         return true
     }
 

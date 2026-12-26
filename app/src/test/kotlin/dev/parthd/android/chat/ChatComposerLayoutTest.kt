@@ -7,15 +7,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -215,5 +222,131 @@ class ChatComposerLayoutTest {
         val sendBounds = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
         assertTrue("input height starved by status line: $inputBounds", (inputBounds.bottom - inputBounds.top) >= 44.dp)
         assertTrue("Send button overflowed 96dp composer: $sendBounds", sendBounds.bottom <= 96.dp + 1.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun landscapeWithImeAndOpenSuggestionMenusYieldsTopBarAndShowsTappableRows() {
+        val skillsJson = (1..10).joinToString(",", "[", "]") { i ->
+            """{"name":"skill$i","description":"Skill description $i"}"""
+        }
+        val filesJson = (1..10).joinToString(",", """{"files":[""", "]}") { i ->
+            """"src/main/kotlin/File$i.kt""""
+        }
+        val daemon = ScriptedDaemon(
+            transcript = "[]",
+            skills = skillsJson,
+            answers = mapOf(
+                "daemon.list_files" to filesJson,
+                "daemon.search_files" to filesJson,
+            ),
+        )
+        openChat(daemon)
+        val imeDp = 190
+        dispatchIme(imeDp)
+        val visibleBottom = (360 - imeDp).dp
+        compose.onNodeWithText("Fix the build").assertIsDisplayed()
+
+        compose.onNode(hasSetTextAction()).performTextInput("@")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("src/main/kotlin/File1.kt").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix the build").assertIsNotDisplayed()
+        val mentionRow = compose.onNodeWithText("src/main/kotlin/File1.kt")
+        mentionRow.assertIsDisplayed()
+        val mentionRowBounds = mentionRow.getBoundsInRoot()
+        assertTrue("@ suggestion row starved in landscape: $mentionRowBounds", (mentionRowBounds.bottom - mentionRowBounds.top) >= 44.dp)
+        val mentionInput = compose.onNode(hasSetTextAction()).getBoundsInRoot()
+        val mentionSend = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
+        assertTrue("input collapsed under landscape @ menu: $mentionInput", (mentionInput.bottom - mentionInput.top) >= 44.dp)
+        assertTrue("input behind IME under landscape @ menu: $mentionInput", mentionInput.bottom <= visibleBottom + 1.dp)
+        assertTrue("Send behind IME under landscape @ menu: $mentionSend", mentionSend.bottom <= visibleBottom + 1.dp)
+        mentionRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("@src/main/kotlin/File1.kt ")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Fix the build").assertIsDisplayed()
+
+        compose.onNode(hasSetTextAction()).performTextReplacement("/")
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix the build").assertIsNotDisplayed()
+        val slashRow = compose.onNodeWithText("/compress")
+        slashRow.assertIsDisplayed()
+        val slashInput = compose.onNode(hasSetTextAction()).getBoundsInRoot()
+        assertTrue("slash menu starved in landscape (input top ${slashInput.top})", slashInput.top >= 52.dp)
+        assertTrue("input collapsed under landscape / menu: $slashInput", (slashInput.bottom - slashInput.top) >= 44.dp)
+        assertTrue("input behind IME under landscape / menu: $slashInput", slashInput.bottom <= visibleBottom + 1.dp)
+        slashRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("/compress ")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Fix the build").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun tightComposerWithAttachmentsKeepsAttachmentVisibleAndRemovable() {
+        var draft by mutableStateOf(
+            AttachmentDraft(items = listOf(Attachment.Document("d1", "notes.txt", DocumentKind.Text, "hello".toByteArray()))),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.width(340.dp).height(96.dp)) {
+                    Composer(
+                        draft = rememberTextFieldState("With file"),
+                        prompt = ComposerPrompt.Message,
+                        status = StatusMode.Pondering,
+                        queued = 0,
+                        working = true,
+                        block = null,
+                        onSend = {},
+                        onStop = {},
+                        controls = {},
+                        rotatePhrases = false,
+                        attachments = if (draft.items.isEmpty()) {
+                            null
+                        } else {
+                            { AttachmentStrip(draft, noImagesModel = null, noPdfsModel = null, onRemove = { id -> draft = draft.copy(items = draft.items.filterNot { it.id == id }) }) }
+                        },
+                        hasAttachments = draft.items.isNotEmpty(),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("notes.txt").assertIsDisplayed()
+        val removeNode = compose.onNodeWithContentDescription("Remove file notes.txt")
+        removeNode.assertIsDisplayed()
+        val removeBounds = removeNode.getBoundsInRoot()
+        assertTrue("remove button collapsed: $removeBounds", (removeBounds.bottom - removeBounds.top) >= 24.dp)
+        val sendBounds = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
+        assertTrue("Send button overflowed 96dp composer: $sendBounds", sendBounds.bottom <= 96.dp + 1.dp)
+
+        removeNode.performClick()
+        compose.waitForIdle()
+        assertTrue(draft.items.isEmpty())
+        assertEquals(0, compose.onAllNodesWithText("notes.txt").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun landscapeChatScreenWithImeAndAttachmentKeepsAttachmentAndInputVisible() {
+        val daemon = ScriptedDaemon(transcript = "[]")
+        val chat = openChat(daemon)
+        chat.attach(listOf(PickedFile("report.txt", "text/plain", 6L) { "report".toByteArray() }))
+        runBlocking { chat.draft.await { it.pending == 0 && it.items.size == 1 } }
+        val imeDp = 190
+        dispatchIme(imeDp)
+        val visibleBottom = (360 - imeDp).dp
+
+        compose.onNodeWithText("Fix the build").assertIsNotDisplayed()
+        compose.onNodeWithText("report.txt").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove file report.txt").assertIsDisplayed()
+        val inputBounds = compose.onNode(hasSetTextAction()).getBoundsInRoot()
+        val sendBounds = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
+        assertTrue("input collapsed with attachment in landscape: $inputBounds", (inputBounds.bottom - inputBounds.top) >= 44.dp)
+        assertTrue("input behind IME with attachment: $inputBounds", inputBounds.bottom <= visibleBottom + 1.dp)
+        assertTrue("Send behind IME with attachment: $sendBounds", sendBounds.bottom <= visibleBottom + 1.dp)
+
+        compose.onNodeWithContentDescription("Remove file report.txt").performClick()
+        compose.waitForIdle()
+        assertEquals(0, chat.draft.value.items.size)
+        compose.onNodeWithText("Fix the build").assertIsDisplayed()
     }
 }

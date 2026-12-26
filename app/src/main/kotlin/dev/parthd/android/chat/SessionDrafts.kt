@@ -1,70 +1,139 @@
 package dev.parthd.android.chat
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.savedstate.SavedStateRegistry
 import dev.parthd.android.MachineId
 import dev.parthd.android.SessionKey
-import java.util.IdentityHashMap
+
+internal data class SessionDraft(
+    val text: String = "",
+    val attachments: List<Attachment> = emptyList(),
+) {
+    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty()
+
+    companion object {
+        val Empty = SessionDraft()
+    }
+}
+
+internal val LocalSessionDraftStore = compositionLocalOf<SessionDraftStore?> { null }
 
 /**
- * Keeps unsent composer text keyed by [SessionKey] across chat navigation within an Activity,
- * and saves a bounded MRU subset into the Activity's SavedStateRegistry across recreation.
+ * Keeps unsent per-session composer drafts (text + bounded in-memory attachments) scoped to one
+ * signed-in [accountId]. Lives on [dev.parthd.android.AccountSession] so drafts survive navigation
+ * and configuration changes while signing out clears memory and blocks writes from disposing screens.
  */
 internal class SessionDraftStore(
+    val accountId: String,
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     private val maxSavedChars: Int = DEFAULT_MAX_SAVED_CHARS,
+    private val maxAttachmentBytes: Long = DEFAULT_MAX_ATTACHMENT_BYTES,
 ) {
     private val lock = Any()
-    private val drafts = LinkedHashMap<SessionKey, String>(16, 0.75f, true)
+    private var closed = false
+    private var allowSavedStateRestore = true
+    private val drafts = LinkedHashMap<SessionKey, SessionDraft>(16, 0.75f, true)
 
-    fun get(key: SessionKey): String = synchronized(lock) { drafts[key].orEmpty() }
+    val isClosed: Boolean get() = synchronized(lock) { closed }
 
-    fun put(key: SessionKey, text: String) {
+    /** Marks a fresh interactive sign-in so any stale Activity SavedState bundle is discarded. */
+    fun disallowSavedStateRestore() {
+        synchronized(lock) { allowSavedStateRestore = false }
+    }
+
+    fun get(key: SessionKey): SessionDraft = synchronized(lock) {
+        if (closed) SessionDraft.Empty else drafts[key] ?: SessionDraft.Empty
+    }
+
+    fun put(key: SessionKey, draft: SessionDraft) {
         synchronized(lock) {
-            if (text.isEmpty()) {
+            if (closed) return
+            val normalized = if (draft.attachments.isNotEmpty() && attachmentBytes(draft.attachments) > maxAttachmentBytes) {
+                draft.copy(attachments = emptyList())
+            } else {
+                draft
+            }
+            if (normalized.isEmpty) {
                 drafts.remove(key)
             } else {
-                drafts[key] = text
-                while (drafts.size > maxEntries) {
-                    val eldest = drafts.entries.iterator().next()
-                    drafts.remove(eldest.key)
-                }
+                drafts[key] = normalized
+                trimLocked()
             }
         }
     }
+
+    fun put(key: SessionKey, text: String, attachments: List<Attachment> = emptyList()) =
+        put(key, SessionDraft(text, attachments))
 
     fun clear(key: SessionKey) {
         synchronized(lock) { drafts.remove(key) }
     }
 
+    /** Clears all in-memory drafts and rejects subsequent writes, e.g. from disposing screens on logout. */
+    fun close() {
+        synchronized(lock) {
+            closed = true
+            drafts.clear()
+        }
+    }
+
     internal fun saveState(): Bundle {
         val out = Bundle()
         synchronized(lock) {
-            // Save most-recently-used entries first so older drafts drop first if the bundle budget fills.
+            if (closed || drafts.isEmpty()) return out
+            // Save most-recently-used text entries first so older drafts drop first if the bundle budget fills.
+            // Raw attachment bytes stay in memory only and never enter Binder-backed SavedState bundles.
             var remaining = maxSavedChars
-            for ((key, text) in drafts.entries.toList().asReversed()) {
+            var wroteAny = false
+            for ((key, draft) in drafts.entries.toList().asReversed()) {
+                val text = draft.text
                 if (text.isEmpty() || text.length > remaining) continue
                 out.putString(encodeKey(key), text)
                 remaining -= text.length
+                wroteAny = true
             }
+            if (wroteAny) out.putString(KEY_ACCOUNT_ID, accountId)
         }
         return out
     }
 
     internal fun restoreState(saved: Bundle) {
         synchronized(lock) {
+            if (closed || !allowSavedStateRestore) return
+            if (saved.getString(KEY_ACCOUNT_ID) != accountId) return
             for (rawKey in saved.keySet()) {
+                if (rawKey == KEY_ACCOUNT_ID) continue
                 val key = decodeKey(rawKey) ?: continue
                 val text = saved.getString(rawKey) ?: continue
                 if (text.isNotEmpty() && key !in drafts) {
-                    drafts[key] = text
+                    drafts[key] = SessionDraft(text = text)
                 }
             }
-            while (drafts.size > maxEntries) {
-                val eldest = drafts.entries.iterator().next()
-                drafts.remove(eldest.key)
+            trimLocked()
+        }
+    }
+
+    private fun trimLocked() {
+        while (drafts.size > maxEntries) {
+            val eldest = drafts.entries.iterator().next()
+            drafts.remove(eldest.key)
+        }
+        var totalAttach = drafts.values.sumOf { attachmentBytes(it.attachments) }
+        if (totalAttach <= maxAttachmentBytes) return
+        val iter = drafts.entries.iterator()
+        while (iter.hasNext() && totalAttach > maxAttachmentBytes) {
+            val entry = iter.next()
+            val bytes = attachmentBytes(entry.value.attachments)
+            if (bytes == 0L) continue
+            totalAttach -= bytes
+            if (entry.value.text.isEmpty()) {
+                iter.remove()
+            } else {
+                entry.setValue(entry.value.copy(attachments = emptyList()))
             }
         }
     }
@@ -72,24 +141,16 @@ internal class SessionDraftStore(
     companion object {
         const val DEFAULT_MAX_ENTRIES = 64
         const val DEFAULT_MAX_SAVED_CHARS = 64_000
-        private const val REGISTRY_KEY = "chat-session-drafts"
-        private val stores = IdentityHashMap<ComponentActivity, SessionDraftStore>()
+        const val DEFAULT_MAX_ATTACHMENT_BYTES = 16L * 1024 * 1024
+        internal const val REGISTRY_KEY = "chat-session-drafts"
+        private const val KEY_ACCOUNT_ID = "account_id"
 
-        fun forActivity(activity: ComponentActivity): SessionDraftStore =
-            stores.getOrPut(activity) {
-                SessionDraftStore().also { store ->
-                    val registry = activity.savedStateRegistry
-                    registry.consumeRestoredStateForKey(REGISTRY_KEY)?.let(store::restoreState)
-                    registry.registerSavedStateProvider(REGISTRY_KEY, store::saveState)
-                    activity.lifecycle.addObserver(
-                        LifecycleEventObserver { _, event ->
-                            if (event == Lifecycle.Event.ON_DESTROY) {
-                                stores.remove(activity)
-                            }
-                        },
-                    )
-                }
+        internal fun attachmentBytes(attachments: List<Attachment>): Long = attachments.sumOf { item ->
+            when (item) {
+                is Attachment.Image -> item.jpeg.size.toLong() + item.thumbnail.size.toLong()
+                is Attachment.Document -> item.data.size.toLong()
             }
+        }
 
         internal fun encodeKey(key: SessionKey): String =
             "${key.machineId.value.length}:${key.machineId.value}:${key.sessionId}"
@@ -107,6 +168,31 @@ internal class SessionDraftStore(
             val session = raw.substring(start + len + 1)
             if (session.isEmpty()) return null
             return SessionKey(MachineId(machine), session)
+        }
+    }
+}
+
+/**
+ * Restores account-scoped drafts synchronously on first composition so child chat screens read them
+ * on frame 0, and registers the bounded SavedStateProvider for process death.
+ */
+@Composable
+internal fun BindSessionDrafts(
+    store: SessionDraftStore,
+    registry: SavedStateRegistry,
+) {
+    remember(registry, store) {
+        registry.consumeRestoredStateForKey(SessionDraftStore.REGISTRY_KEY)?.let(store::restoreState)
+        true
+    }
+    DisposableEffect(registry, store) {
+        val provider = SavedStateRegistry.SavedStateProvider { store.saveState() }
+        registry.unregisterSavedStateProvider(SessionDraftStore.REGISTRY_KEY)
+        registry.registerSavedStateProvider(SessionDraftStore.REGISTRY_KEY, provider)
+        onDispose {
+            if (registry.getSavedStateProvider(SessionDraftStore.REGISTRY_KEY) === provider) {
+                registry.unregisterSavedStateProvider(SessionDraftStore.REGISTRY_KEY)
+            }
         }
     }
 }

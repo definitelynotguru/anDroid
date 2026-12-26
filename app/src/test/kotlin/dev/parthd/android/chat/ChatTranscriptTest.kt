@@ -133,16 +133,61 @@ class ChatTranscriptTest {
         items = items + TranscriptItem.AssistantText("a1/0", "a1", "New output below", streaming = true)
         compose.waitForIdle()
         compose.onNodeWithText("New output below").assertIsNotDisplayed()
-        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Jump to latest, new output").assertIsDisplayed()
 
-        compose.onNodeWithContentDescription("Jump to latest").performClick()
+        compose.onNodeWithContentDescription("Jump to latest, new output").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("New output below").assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Jump to latest").assertCountEquals(0)
+        compose.onAllNodesWithContentDescription("Jump to latest, new output").assertCountEquals(0)
 
         items = items + TranscriptItem.AssistantText("a2/0", "a2", "Followed after jump", streaming = true)
         compose.waitForIdle()
         compose.onNodeWithText("Followed after jump").assertIsDisplayed()
+    }
+
+    @Test
+    fun unreadIndicatorUpdatesOnThinkingStreamingToolGroupGrowthAndToolRunCompletion() {
+        val base = messages(60)
+        var items by mutableStateOf<List<TranscriptItem>>(
+            base + TranscriptItem.Thinking("th1", "a1", "Initial thought", streaming = true),
+        )
+        showTranscript { items }
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+
+        // Streaming thinking text under the same row key must light up the unread semantics.
+        items = base + TranscriptItem.Thinking("th1", "a1", "Initial thought, checking more files", streaming = true)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest, new output").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+
+        // Growing an ExploredGroup under the same key while scrolled up must light up unread semantics.
+        val read1 = TranscriptItem.ToolRun("r1", "Read", "Read", "a.kt", ToolStatus.Running)
+        val grep1 = TranscriptItem.ToolRun("g1", "Grep", "Grep", "foo", ToolStatus.Running)
+        items = base + TranscriptItem.ExploredGroup("eg1", listOf(read1))
+        compose.waitForIdle()
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+
+        items = base + TranscriptItem.ExploredGroup("eg1", listOf(read1.copy(status = ToolStatus.Done), grep1))
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest, new output").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+
+        // Completing a ToolRun under the same key while scrolled up must light up unread semantics.
+        val tool = TranscriptItem.ToolRun("t1", "Execute", "Execute", "gradle test", ToolStatus.Running)
+        items = base + tool
+        compose.waitForIdle()
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+
+        items = base + tool.copy(status = ToolStatus.Done, result = "BUILD SUCCESSFUL")
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest, new output").assertIsDisplayed()
     }
 
     @Test

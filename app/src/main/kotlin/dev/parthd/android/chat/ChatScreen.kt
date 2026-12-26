@@ -1,7 +1,6 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -140,6 +139,7 @@ import kotlinx.coroutines.launch
 
 private val ColumnWidth = 768.dp
 private val MinSuggestionMenuHeight = 104.dp
+private val MinSuggestionRowHeight = 56.dp
 internal const val JUMP_TO_LATEST_TAG = "chat_jump_to_latest"
 
 /** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
@@ -313,7 +313,6 @@ private fun ChatScreenBody(
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
     val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
-    val attached by controller.draft.collectAsStateWithLifecycle()
     LaunchedEffect(status) {
         if (status != ChatStatus.Ready && (activeSheet is ChatSheet.Picker || activeSheet == ChatSheet.Settings || activeSheet is ChatSheet.ExitQuestion)) {
             activeSheet = null
@@ -354,8 +353,16 @@ private fun ChatScreenBody(
                 }
             }
     }
-    val draftStore = (activity as? ComponentActivity)?.let(SessionDraftStore::forActivity)
-    val draft = rememberTextFieldState(initialText = draftStore?.get(controller.key).orEmpty())
+    val draftStore = LocalSessionDraftStore.current
+    val initialDraft = remember(draftStore, controller) {
+        val saved = draftStore?.get(controller.key) ?: SessionDraft.Empty
+        if (saved.attachments.isNotEmpty() && controller.draft.value.items.isEmpty() && controller.draft.value.pending == 0) {
+            controller.restoreAttachments(saved.attachments)
+        }
+        saved
+    }
+    val attached by controller.draft.collectAsStateWithLifecycle()
+    val draft = rememberTextFieldState(initialText = initialDraft.text)
     var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
         mutableStateOf<RetryAttempt?>(null)
     }
@@ -368,17 +375,24 @@ private fun ChatScreenBody(
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
-    val currentDraftToStore by rememberUpdatedState<() -> String> {
+    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
+        // Read `attached` so snapshotFlow reacts to attachment edits while using the live StateFlow
+        // value so synchronous clears on send or archive cannot write stale attachments on dispose.
+        attached
         val current = draft.text.toString()
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
-        if (ownedByFirstTurn || restoredRetry != null) "" else current
+        if (ownedByFirstTurn || restoredRetry != null) {
+            SessionDraft.Empty
+        } else {
+            SessionDraft(current, controller.draft.value.items)
+        }
     }
     LaunchedEffect(draftStore, controller.key, draft) {
         if (draftStore == null) return@LaunchedEffect
-        snapshotFlow { currentDraftToStore() }.collect { text ->
-            draftStore.put(controller.key, text)
+        snapshotFlow { currentDraftToStore() }.collect { snapshot ->
+            draftStore.put(controller.key, snapshot)
         }
     }
     DisposableEffect(draftStore, controller.key, draft) {
@@ -959,6 +973,7 @@ private fun ChatScreenBody(
                     .safeDrawingPadding(),
                 imeVisible = imeVisible,
                 suggestionOpen = suggestionOpen,
+                hasAttachments = attached.items.isNotEmpty(),
                 topBar = {
                     if (!embedded) {
                         TopBar(
@@ -1708,6 +1723,7 @@ private fun ChatScreenLayout(
     modifier: Modifier,
     imeVisible: Boolean,
     suggestionOpen: Boolean,
+    hasAttachments: Boolean,
     topBar: @Composable () -> Unit,
     statusBanner: @Composable () -> Unit,
     transcript: @Composable () -> Unit,
@@ -1734,15 +1750,18 @@ private fun ChatScreenLayout(
         val colX = (width - colWidth) / 2
         val gapPx = 8.dp.roundToPx()
         val bottomPadPx = (if (imeVisible) 4.dp else 12.dp).roundToPx()
-        val minComposerPx = composerMinInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx()
+        val minAttachPx = if (hasAttachments) ComposerMinAttachmentHeight.roundToPx() else 0
+        val minComposerPx = composerMinInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
         val minMenuPx = MinSuggestionMenuHeight.roundToPx()
+        val minMenuYieldPx = MinSuggestionRowHeight.roundToPx() + gapPx
 
         val topBarP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = height))
         val statusP = measurables[1].measure(
             Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = (height - topBarP.height).coerceAtLeast(0)),
         )
-        // Yield the top bar only while the IME leaves too little height for both the header and a usable composer.
-        val hideTopBar = imeVisible && topBarP.height > 0 && (height - topBarP.height - statusP.height - bottomPadPx) < minComposerPx
+        val requiredForTopBar = minComposerPx + if (suggestionOpen) minMenuYieldPx else 0
+        // Yield the top bar only while the IME leaves too little height for the header, composer, and any open suggestion row.
+        val hideTopBar = imeVisible && topBarP.height > 0 && (height - topBarP.height - statusP.height - bottomPadPx) < requiredForTopBar
         val usedTopBarH = if (hideTopBar) 0 else topBarP.height
         val bodyTopY = usedTopBarH + statusP.height
         val bodyHeight = (height - bodyTopY).coerceAtLeast(0)
@@ -1820,16 +1839,13 @@ internal fun Transcript(
             .collect { (scrolling, index, offset) -> if (scrolling) latestSetFollow(index == 0 && offset < 48) }
     }
     val newest = items.lastOrNull()
-    val newestSignature = when (newest) {
-        is TranscriptItem.AssistantText -> "${newest.key}:${newest.text.length}"
-        else -> newest?.key
-    }
+    val newestSignature = transcriptOutputSignature(items)
     var unseenBelow by rememberSaveable { mutableStateOf(false) }
     var lastSeenNewest by rememberSaveable { mutableStateOf(newestSignature) }
     LaunchedEffect(following) {
         if (following) unseenBelow = false
     }
-    LaunchedEffect(items.size, newestSignature) {
+    LaunchedEffect(newestSignature) {
         if (newestSignature != null && newestSignature != lastSeenNewest) {
             if (!latestFollowing) unseenBelow = true
             lastSeenNewest = newestSignature
@@ -1885,6 +1901,26 @@ internal fun Transcript(
     }
 }
 
+internal fun transcriptOutputSignature(items: List<TranscriptItem>): String? {
+    val newest = items.lastOrNull() ?: return null
+    val tail = when (newest) {
+        is TranscriptItem.UserMessage -> "u:${newest.key}"
+        is TranscriptItem.AssistantText -> "a:${newest.key}:${newest.text.length}:${newest.text.lastOrNull()?.code ?: -1}"
+        is TranscriptItem.Thinking -> "th:${newest.key}:${newest.text.length}:${newest.text.lastOrNull()?.code ?: -1}"
+        is TranscriptItem.ToolRun -> "tr:${newest.key}:${newest.status.ordinal}:${newest.result?.length ?: 0}:${newest.diff.size}"
+        is TranscriptItem.ExploredGroup -> {
+            val active = newest.runs.count { it.status == ToolStatus.Pending || it.status == ToolStatus.Running }
+            val failed = newest.runs.count { it.status == ToolStatus.Error }
+            "eg:${newest.key}:${newest.runs.size}:${newest.runs.lastOrNull()?.key.orEmpty()}:$active:$failed"
+        }
+        is TranscriptItem.GitActionRow -> "ga:${newest.key}:${newest.running}"
+        is TranscriptItem.Interrupted -> "i:${newest.key}"
+        is TranscriptItem.Notice -> "n:${newest.key}:${newest.text.length}"
+        is TranscriptItem.Error -> "e:${newest.key}:${newest.message.length}"
+    }
+    return "${items.size}|$tail"
+}
+
 @Composable
 private fun JumpToLatestButton(
     unseenBelow: Boolean,
@@ -1893,11 +1929,12 @@ private fun JumpToLatestButton(
 ) {
     val colors = FactoryTheme.colors
     val label = stringResource(R.string.chat_jump_to_latest)
+    val description = if (unseenBelow) stringResource(R.string.chat_jump_to_latest_new_output) else label
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label }
+            .semantics { contentDescription = description }
             .testTag(JUMP_TO_LATEST_TAG),
         contentAlignment = Alignment.Center,
     ) {

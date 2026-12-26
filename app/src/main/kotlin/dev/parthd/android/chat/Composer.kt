@@ -120,6 +120,7 @@ private val StopPressed = Color(0xFF403A37)
 private val ComposerMinInputHeight = 44.dp
 private val ComposerInputVerticalPadding = 18.dp
 internal val ComposerFooterMinHeight = 46.dp
+internal val ComposerMinAttachmentHeight = 41.dp
 
 internal fun composerMinInputHeightPx(density: Density, bodyStyle: TextStyle): Int = with(density) {
     val lineSp = if (bodyStyle.lineHeight.isSpecified) bodyStyle.lineHeight else bodyStyle.fontSize
@@ -220,15 +221,23 @@ internal fun Composer(
         val footerP: Placeable
         val showHeader: Boolean
         if (bounded && !hasAnswer) {
-            // Prioritize footer + at least one full line of input before optional status/attachment chrome.
+            // Prioritize footer, visible attachments when present, and one full input line before optional status chrome.
             footerP = measurables[3].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = constraints.maxHeight))
             val afterFooter = (constraints.maxHeight - footerP.height).coerceAtLeast(0)
-            val optionalBudget = (afterFooter - minOf(minInputPx, afterFooter)).coerceAtLeast(0)
-            attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = optionalBudget))
-            val headerBudget = (optionalBudget - attachP.height).coerceAtLeast(0)
+            val naturalOptional = (afterFooter - minOf(minInputPx, afterFooter)).coerceAtLeast(0)
+            val attachBudget = if (hasAttachments) {
+                val reservedAttach = minOf(ComposerMinAttachmentHeight.roundToPx(), (afterFooter * 2) / 5)
+                val floorAttach = minOf(26.dp.roundToPx(), afterFooter / 2)
+                maxOf(naturalOptional, reservedAttach, floorAttach)
+            } else {
+                naturalOptional
+            }
+            attachP = measurables[1].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = attachBudget))
+            val remainingForInputAndHeader = (afterFooter - attachP.height).coerceAtLeast(0)
+            val headerBudget = (remainingForInputAndHeader - minOf(minInputPx, remainingForInputAndHeader)).coerceAtLeast(0)
             headerP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = Constraints.Infinity))
             showHeader = headerP.height > 0 && headerP.height <= headerBudget
-            val bodyMax = (afterFooter - attachP.height - if (showHeader) headerP.height else 0).coerceAtLeast(0)
+            val bodyMax = (remainingForInputAndHeader - if (showHeader) headerP.height else 0).coerceAtLeast(0)
             bodyP = measurables[2].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = bodyMax))
         } else {
             val headerMax = if (bounded) constraints.maxHeight else Constraints.Infinity

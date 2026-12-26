@@ -721,6 +721,7 @@ class ChatController internal constructor(
             failInto("archive/${UUID.randomUUID()}", keep = true) {
                 val result = stretch().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
                 if (!result.success) throw IllegalStateException(FAILED_TO_ARCHIVE)
+                _draft.update { it.copy(items = emptyList(), skipped = null) }
                 onArchived(result.archivedAt)
                 _archived.send(Unit)
             }
