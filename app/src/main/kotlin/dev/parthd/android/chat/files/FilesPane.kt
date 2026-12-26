@@ -65,6 +65,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
@@ -582,6 +584,11 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
             .onSizeChanged { width = it.width },
         readOnly = readOnly,
         textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary, textIndent = indent),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Text,
+        ),
         cursorBrush = SolidColor(colors.accentFill),
     )
 }

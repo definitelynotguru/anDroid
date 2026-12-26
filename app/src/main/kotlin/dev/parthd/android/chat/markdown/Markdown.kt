@@ -33,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -147,6 +148,29 @@ private val bullets = listOf("•", "◦", "▪")
 private fun ListBlock(list: MdBlock.ListBlock, style: TextStyle, depth: Int) {
     val colors = FactoryTheme.colors
     val tasks = list.items.any { it.checked != null }
+    val markerStyle = style.copy(color = colors.textSecondary, textAlign = TextAlign.End)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val markerWidth = remember(measurer, list.ordered, list.start, list.items.size, depth, tasks, markerStyle, density) {
+        if (tasks) {
+            24.dp
+        } else {
+            val widestPx = if (list.ordered && list.items.isNotEmpty()) {
+                val last = list.start + list.items.lastIndex
+                val digits = maxOf(list.start.toString().length, last.toString().length)
+                val widestDigit = ('0'..'9').maxBy { digit ->
+                    measurer.measure(digit.toString(), markerStyle, maxLines = 1, softWrap = false).size.width
+                }
+                maxOf(
+                    measurer.measure("${widestDigit.toString().repeat(digits)}.", markerStyle, maxLines = 1, softWrap = false).size.width,
+                    measurer.measure("$last.", markerStyle, maxLines = 1, softWrap = false).size.width,
+                )
+            } else {
+                measurer.measure(bullets[depth % bullets.size], markerStyle, maxLines = 1, softWrap = false).size.width
+            }
+            maxOf(18.dp, with(density) { widestPx.toDp() })
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         list.items.forEachIndexed { index, item ->
             Row {
@@ -155,8 +179,10 @@ private fun ListBlock(list: MdBlock.ListBlock, style: TextStyle, depth: Int) {
                     tasks -> Box(Modifier.width(24.dp))
                     else -> BasicText(
                         if (list.ordered) "${list.start + index}." else bullets[depth % bullets.size],
-                        Modifier.width(24.dp).padding(end = 6.dp),
-                        style = style.copy(color = colors.textSecondary, textAlign = TextAlign.End),
+                        Modifier.padding(end = 6.dp).width(markerWidth),
+                        style = markerStyle,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Column(Modifier.weight(1f)) {

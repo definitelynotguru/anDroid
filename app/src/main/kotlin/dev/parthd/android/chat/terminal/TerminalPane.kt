@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +52,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -162,34 +165,27 @@ private fun TerminalHeader(
             }
             Box(Modifier.size(7.dp).background(dotColor, CircleShape))
             Spacer(Modifier.width(8.dp))
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                if (selected != null) {
-                    val label = terminalTabLabel(selected)
+            if (selected != null) {
+                val label = terminalTabLabel(selected)
+                if (shortCwd != null) {
+                    TerminalHeaderTitle(label, shortCwd, Modifier.weight(1f))
+                } else {
                     BasicText(
                         label,
-                        Modifier.weight(1f, fill = false),
+                        Modifier.weight(1f),
                         style = FactoryTheme.type.mono.copy(color = colors.textSecondary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (shortCwd != null) {
-                        BasicText(
-                            " · $shortCwd",
-                            Modifier.weight(1f, fill = false),
-                            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    BasicText(
-                        shortCwd ?: stringResource(R.string.terminal_header_fallback),
-                        Modifier.weight(1f),
-                        style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
+            } else {
+                BasicText(
+                    shortCwd ?: stringResource(R.string.terminal_header_fallback),
+                    Modifier.weight(1f),
+                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                    maxLines = 1,
+                    overflow = if (shortCwd != null) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
+                )
             }
         } else {
             Row(
@@ -316,6 +312,59 @@ private fun TerminalHeader(
 }
 
 @Composable
+private fun TerminalHeaderTitle(
+    label: String,
+    folder: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FactoryTheme.colors
+    val mono = FactoryTheme.type.mono
+    Layout(
+        modifier = modifier,
+        content = {
+            BasicText(
+                label,
+                style = mono.copy(color = colors.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                " · ",
+                style = mono.copy(color = colors.textTertiary),
+                maxLines = 1,
+                softWrap = false,
+            )
+            BasicText(
+                folder,
+                style = mono.copy(color = colors.textTertiary),
+                maxLines = 1,
+                overflow = TextOverflow.StartEllipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val sep = measurables[1].measure(loose)
+        val rem = (maxWidth - sep.width).coerceAtLeast(0)
+        val folderNatural = measurables[2].maxIntrinsicWidth(constraints.maxHeight)
+        val labelMax = (rem - minOf(folderNatural, rem / 2)).coerceAtLeast(0)
+        val labelPlaceable = measurables[0].measure(loose.copy(maxWidth = labelMax))
+        val folderMax = (rem - labelPlaceable.width).coerceAtLeast(0)
+        val folderPlaceable = measurables[2].measure(loose.copy(maxWidth = folderMax))
+        val height = maxOf(labelPlaceable.height, sep.height, folderPlaceable.height)
+        val width = (labelPlaceable.width + sep.width + folderPlaceable.width).coerceIn(constraints.minWidth, maxWidth)
+        layout(width, height) {
+            var x = 0
+            labelPlaceable.placeRelative(x, (height - labelPlaceable.height) / 2)
+            x += labelPlaceable.width
+            sep.placeRelative(x, (height - sep.height) / 2)
+            x += sep.width
+            folderPlaceable.placeRelative(x, (height - folderPlaceable.height) / 2)
+        }
+    }
+}
+
+@Composable
 private fun terminalTabLabel(tab: TerminalTab): String =
     stringResource(R.string.terminal_tab, tab.number) + if (tab.exited) " " + stringResource(R.string.terminal_exited) else ""
 
@@ -338,15 +387,48 @@ private fun TerminalSurface(
     val cursor = String.format("#%06x", colors.accentFill.toArgb() and 0xffffff)
     // Before the view lays out, so a new emulator starts in the theme's colors.
     TerminalPalette.apply(colors.isDark, background, all, cursor = cursor)
+    val context = LocalContext.current
+    val hostView by rememberUpdatedState(LocalView.current)
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            TerminalView(context, null).apply {
+        factory = { viewContext ->
+            TerminalView(viewContext, null).apply {
                 ref[0] = this
                 isFocusable = true
                 isFocusableInTouchMode = true
+                // Track global focus because Android clears view focus before detach without firing OnGlobalFocusChangeListener.
+                var ownedFocus = false
+                var observer: ViewTreeObserver? = null
+                val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
+                    ownedFocus = newFocus === this
+                }
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        ref[0] = this@apply
+                        ownedFocus = v.hasFocus()
+                        observer?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        observer = v.viewTreeObserver.also { it.addOnGlobalFocusChangeListener(focusListener) }
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        observer?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        observer = null
+                        v.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
+                        val imm = viewContext.getSystemService(InputMethodManager::class.java)
+                        val hadInput = ownedFocus || v.hasFocus() || imm?.isActive(v) == true
+                        ownedFocus = false
+                        if (hadInput) {
+                            val token = v.windowToken ?: hostView.windowToken
+                            v.clearFocus()
+                            if (token != null) {
+                                imm?.hideSoftInputFromWindow(token, 0)
+                            }
+                        }
+                        if (ref[0] === this@apply) ref[0] = null
+                    }
+                })
                 setTextSize(with(density) { fontSp.sp.roundToPx() })
-                ResourcesCompat.getFont(context, R.font.geist_mono_regular)?.let(::setTypeface)
+                ResourcesCompat.getFont(viewContext, R.font.geist_mono_regular)?.let(::setTypeface)
                 setTerminalViewClient(object : TerminalViewClient {
                     override fun onScale(scale: Float): Float {
                         if (scale in 0.9f..1.1f) return scale
@@ -357,7 +439,7 @@ private fun TerminalSurface(
 
                     override fun onSingleTapUp(e: MotionEvent) {
                         requestFocus()
-                        context.getSystemService(InputMethodManager::class.java).showSoftInput(this@apply, 0)
+                        viewContext.getSystemService(InputMethodManager::class.java).showSoftInput(this@apply, 0)
                     }
 
                     override fun shouldBackButtonBeMappedToEscape() = false
@@ -380,7 +462,6 @@ private fun TerminalSurface(
             view.onScreenUpdated()
         },
     )
-    val context = LocalContext.current
     DisposableEffect(client, session) {
         client.onChanged = { changed -> ref[0]?.takeIf { it.currentSession === changed }?.onScreenUpdated() }
         client.onFinished = { finished -> ref[0]?.takeIf { it.currentSession === finished }?.invalidate() }
@@ -405,7 +486,6 @@ private fun TerminalSurface(
             client.onPaste = null
         }
     }
-    DisposableEffect(Unit) { onDispose { ref[0] = null } }
 }
 
 private sealed interface ExtraKey {
