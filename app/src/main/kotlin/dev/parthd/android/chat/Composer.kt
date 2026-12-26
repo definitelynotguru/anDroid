@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
@@ -119,13 +120,22 @@ private val StopFill = Color(0xFF342F2D)
 private val StopPressed = Color(0xFF403A37)
 private val ComposerMinInputHeight = 44.dp
 private val ComposerInputVerticalPadding = 18.dp
+private val ComposerTightMinInputHeight = 32.dp
+private val ComposerTightInputPad = 4.dp
 internal val ComposerFooterMinHeight = 46.dp
 internal val ComposerMinAttachmentHeight = 41.dp
+internal val ComposerCompactAttachmentMinHeight = 26.dp
 
 internal fun composerMinInputHeightPx(density: Density, bodyStyle: TextStyle): Int = with(density) {
     val lineSp = if (bodyStyle.lineHeight.isSpecified) bodyStyle.lineHeight else bodyStyle.fontSize
     val linePx = if (lineSp.isSpecified) lineSp.roundToPx() else 0
     maxOf(ComposerMinInputHeight.roundToPx(), linePx + ComposerInputVerticalPadding.roundToPx())
+}
+
+internal fun composerTightInputHeightPx(density: Density, bodyStyle: TextStyle): Int = with(density) {
+    val lineSp = if (bodyStyle.lineHeight.isSpecified) bodyStyle.lineHeight else bodyStyle.fontSize
+    val linePx = if (lineSp.isSpecified) lineSp.roundToPx() else 0
+    maxOf(ComposerTightMinInputHeight.roundToPx(), linePx + (ComposerTightInputPad * 2).roundToPx())
 }
 
 /** Preferred max height in pixels when the composer sits inside a scrollable host (unbounded height): caps multi-line draft growth while preserving [ComposerMinInputHeight]. */
@@ -227,7 +237,7 @@ internal fun Composer(
             val naturalOptional = (afterFooter - minOf(minInputPx, afterFooter)).coerceAtLeast(0)
             val attachBudget = if (hasAttachments) {
                 val reservedAttach = minOf(ComposerMinAttachmentHeight.roundToPx(), (afterFooter * 2) / 5)
-                val floorAttach = minOf(26.dp.roundToPx(), afterFooter / 2)
+                val floorAttach = minOf(ComposerCompactAttachmentMinHeight.roundToPx(), afterFooter / 2)
                 maxOf(naturalOptional, reservedAttach, floorAttach)
             } else {
                 naturalOptional
@@ -311,20 +321,32 @@ private fun InputSegment(
             }
         }
     }
-    BasicTextField(
-        state = draft,
-        modifier = Modifier.fillMaxWidth().heightIn(min = ComposerMinInputHeight, max = 250.dp).then(receiver),
-        textStyle = style,
-        lineLimits = TextFieldLineLimits.MultiLine(),
-        inputTransformation = transformation,
-        cursorBrush = SolidColor(colors.accentFill),
-        decorator = { inner ->
-            Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
-                if (draft.text.isEmpty()) BasicText(placeholder, style = style.copy(color = colors.textTertiary), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                inner()
-            }
-        },
-    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val tight = constraints.hasBoundedHeight && maxHeight < ComposerMinInputHeight
+        val minHeight = if (tight) minOf(ComposerTightMinInputHeight, maxHeight) else ComposerMinInputHeight
+        val topPad = if (tight) ComposerTightInputPad else 12.dp
+        val bottomPad = if (tight) ComposerTightInputPad else 6.dp
+        BasicTextField(
+            state = draft,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = minHeight, max = 250.dp)
+                .then(receiver),
+            textStyle = style,
+            lineLimits = TextFieldLineLimits.MultiLine(),
+            inputTransformation = transformation,
+            cursorBrush = SolidColor(colors.accentFill),
+            decorator = { inner ->
+                Box(
+                    Modifier.padding(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
+                    contentAlignment = if (tight) Alignment.CenterStart else Alignment.TopStart,
+                ) {
+                    if (draft.text.isEmpty()) BasicText(placeholder, style = style.copy(color = colors.textTertiary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    inner()
+                }
+            },
+        )
+    }
 }
 
 @Composable

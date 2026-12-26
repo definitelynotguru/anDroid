@@ -9,7 +9,9 @@ import dev.parthd.android.auth.CredentialVault
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.auth.accountId
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.Attachment
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.DocumentKind
 import dev.parthd.android.chat.FirstTurn
 import dev.parthd.android.chat.FirstTurnPhase
 import dev.parthd.android.chat.FirstTurnStorage
@@ -284,6 +286,48 @@ class AccountSessionTest {
         val sessionB = checkNotNull(sessions.current.value)
         assertEquals(emptyList<FirstTurn>(), sessionB.chats.turns.value)
         assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
+    }
+
+    @Test
+    fun credentialExpiryPreservesComposerDraftsForSameAccountAndPurgesOnSwitchOrSignOut() = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val betaJwt = jwt("""{"sub":"user-beta","exp":1790009999}""")
+        val key = SessionKey(MachineId("box"), "s1")
+        val doc = Attachment.Document("d1", "notes.txt", DocumentKind.Text, "hello".toByteArray())
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val (auth, sessions) = harness(vault)
+        val sessionA1 = checkNotNull(sessions.current.value)
+        sessionA1.drafts.put(key, "Unsent alpha thought", listOf(doc))
+
+        enqueue(401, """{"error":"invalid_grant"}""")
+        assertNull(auth.freshCredential(forceRefresh = false))
+        assertNull(sessions.current.value)
+        assertFalse("expiry retains alpha drafts until re-auth or sign-out", sessionA1.drafts.isClosed)
+
+        val alphaReAuth = Credential.WorkOs(jwt("""{"sub":"user-alpha","exp":1790009999}"""), "refresh-2", Long.MAX_VALUE)
+        assertTrue(sessions.onSignedIn(alphaReAuth, auth))
+        val sessionA2 = checkNotNull(sessions.current.value)
+        assertEquals("Unsent alpha thought", sessionA2.drafts.get(key).text)
+        assertEquals(1, sessionA2.drafts.get(key).attachments.size)
+
+        // Different account signing in after expiry closes and purges alpha's retained drafts.
+        sessions.onExpired()
+        assertTrue(sessions.onSignedIn(Credential.WorkOs(betaJwt, "refresh-beta", Long.MAX_VALUE), auth))
+        val sessionB = checkNotNull(sessions.current.value)
+        assertTrue(sessionA2.drafts.isClosed)
+        assertTrue(sessionA2.drafts.get(key).isEmpty)
+        assertTrue(sessionB.drafts.get(key).isEmpty)
+
+        // Explicit sign-out after expiry also closes and purges retained drafts.
+        sessionB.drafts.put(key, "Beta unsent draft")
+        sessions.onExpired()
+        sessions.onSignOut()
+        assertTrue(sessionB.drafts.isClosed)
+        assertTrue(sessionB.drafts.get(key).isEmpty)
+        assertTrue(sessions.onSignedIn(Credential.WorkOs(betaJwt, "refresh-beta-2", Long.MAX_VALUE), auth))
+        val sessionB2 = checkNotNull(sessions.current.value)
+        assertTrue(sessionB2.drafts.get(key).isEmpty)
+        sessionB2.close(purgeStorage = false)
     }
 
     @Test

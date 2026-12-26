@@ -88,15 +88,20 @@ internal class SessionDraftStore(
             // Save most-recently-used text entries first so older drafts drop first if the bundle budget fills.
             // Raw attachment bytes stay in memory only and never enter Binder-backed SavedState bundles.
             var remaining = maxSavedChars
-            var wroteAny = false
+            val order = ArrayList<String>()
             for ((key, draft) in drafts.entries.toList().asReversed()) {
                 val text = draft.text
                 if (text.isEmpty() || text.length > remaining) continue
-                out.putString(encodeKey(key), text)
+                val encoded = encodeKey(key)
+                out.putString(encoded, text)
+                order.add(encoded)
                 remaining -= text.length
-                wroteAny = true
             }
-            if (wroteAny) out.putString(KEY_ACCOUNT_ID, accountId)
+            if (order.isNotEmpty()) {
+                order.reverse()
+                out.putStringArrayList(KEY_ORDER, order)
+                out.putString(KEY_ACCOUNT_ID, accountId)
+            }
         }
         return out
     }
@@ -105,8 +110,8 @@ internal class SessionDraftStore(
         synchronized(lock) {
             if (closed || !allowSavedStateRestore) return
             if (saved.getString(KEY_ACCOUNT_ID) != accountId) return
-            for (rawKey in saved.keySet()) {
-                if (rawKey == KEY_ACCOUNT_ID) continue
+            val order = saved.getStringArrayList(KEY_ORDER) ?: return
+            for (rawKey in order) {
                 val key = decodeKey(rawKey) ?: continue
                 val text = saved.getString(rawKey) ?: continue
                 if (text.isNotEmpty() && key !in drafts) {
@@ -144,6 +149,7 @@ internal class SessionDraftStore(
         const val DEFAULT_MAX_ATTACHMENT_BYTES = 16L * 1024 * 1024
         internal const val REGISTRY_KEY = "chat-session-drafts"
         private const val KEY_ACCOUNT_ID = "account_id"
+        private const val KEY_ORDER = "order"
 
         internal fun attachmentBytes(attachments: List<Attachment>): Long = attachments.sumOf { item ->
             when (item) {

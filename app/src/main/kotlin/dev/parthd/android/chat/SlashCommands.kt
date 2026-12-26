@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -134,14 +135,17 @@ internal fun SlashMenu(
     MenuFrame {
         if (commands == null) Line(stringResource(R.string.slash_loading))
         if (commands != null && matches.isEmpty()) Line(stringResource(R.string.slash_empty))
-        LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
-            matches.forEachIndexed { index, command ->
-                if (index == 0 || group(matches[index - 1].source) != group(command.source)) {
-                    item(key = "group/${group(command.source)}") { GroupHeader(command.source) }
-                }
-                item(key = "${group(command.source)}/${command.name}") {
-                    CommandRow(command) {
-                        applyTokenReplacement(draft, token, "/${command.name}", onEdit)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val showHeaders = !constraints.hasBoundedHeight || maxHeight >= 80.dp
+            LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
+                matches.forEachIndexed { index, command ->
+                    if (showHeaders && (index == 0 || group(matches[index - 1].source) != group(command.source))) {
+                        item(key = "group/${group(command.source)}") { GroupHeader(command.source) }
+                    }
+                    item(key = "${group(command.source)}/${command.name}") {
+                        CommandRow(command) {
+                            applyTokenReplacement(draft, token, "/${command.name}", onEdit)
+                        }
                     }
                 }
             }

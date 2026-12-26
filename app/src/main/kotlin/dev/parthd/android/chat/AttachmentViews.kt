@@ -133,6 +133,9 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noP
                             is Attachment.Document -> FileChip(item.name, Modifier.height(chipHeight), minHeight = 24.dp, onRemove = { onRemove(item.id) })
                         }
                     }
+                    draft.skipped?.takeUnless { it.none }?.let { skipped ->
+                        SkippedChip(skippedText(LocalResources.current, skipped), chipHeight)
+                    }
                 }
                 if (availableHeight >= 58.dp) {
                     if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
@@ -253,6 +256,29 @@ private fun CompactImageChip(bitmap: ImageBitmap?, number: Int, height: Dp, onRe
             overflow = TextOverflow.Ellipsis,
         )
         RemoveButton(stringResource(R.string.attach_remove_image, number), onRemove)
+    }
+}
+
+@Composable
+private fun SkippedChip(text: String, height: Dp) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.surface
+    Row(
+        Modifier
+            .height(height)
+            .semantics(mergeDescendants = true) {}
+            .background(colors.surface, shape)
+            .border(1.dp, colors.borderInner, shape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text,
+            Modifier.widthIn(max = 220.dp),
+            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

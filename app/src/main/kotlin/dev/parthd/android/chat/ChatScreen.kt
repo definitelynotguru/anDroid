@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -362,7 +363,7 @@ private fun ChatScreenBody(
         saved
     }
     val attached by controller.draft.collectAsStateWithLifecycle()
-    val draft = rememberTextFieldState(initialText = initialDraft.text)
+    val draft = remember(controller) { TextFieldState(initialText = initialDraft.text) }
     var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
         mutableStateOf<RetryAttempt?>(null)
     }
@@ -536,6 +537,7 @@ private fun ChatScreenBody(
 
     val transcriptListState = rememberLazyListState()
     var transcriptFollow by rememberSaveable { mutableStateOf(true) }
+    var planExpanded by rememberSaveable(controller.key) { mutableStateOf(false) }
     val currentChanges by rememberUpdatedState(changes)
     val currentLiveWorking by rememberUpdatedState(liveWorking)
     val currentStatus by rememberUpdatedState(status)
@@ -573,6 +575,8 @@ private fun ChatScreenBody(
     val ready = status == ChatStatus.Ready
     val permission = state.pendingPermissions.firstOrNull()
     val question = state.pendingQuestions.firstOrNull()
+    val suggestionOpen = permission == null && question == null &&
+        draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
     val noImagesModel = state.settings?.modelId
         ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
         ?.let { modelLabel(it, models) }
@@ -745,7 +749,9 @@ private fun ChatScreenBody(
                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
             )
         }
-        if (state.queued.isNotEmpty()) QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
+        if (state.queued.isNotEmpty() && !suggestionOpen) {
+            QueuedStrip(state.queued, scrollable = scrollableQueued, offline = status != ChatStatus.Ready)
+        }
         if (permission == null && question == null) {
             SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
             MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
@@ -959,8 +965,6 @@ private fun ChatScreenBody(
             )
         } else {
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val suggestionOpen = permission == null && question == null &&
-            draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
         CompositionLocalProvider(LocalAnimate provides !occluded) {
             ChatScreenLayout(
                 modifier = Modifier
@@ -1006,7 +1010,9 @@ private fun ChatScreenBody(
                                 changesScope.value = null
                                 panel.open(PanelTab.Changes)
                             }
-                            if (!pendingPermission && !pendingQuestion) activePlan?.let { PlanStrip(it) }
+                            if (!pendingPermission && !pendingQuestion) {
+                                activePlan?.let { PlanStrip(it, expanded = planExpanded, onExpandedChange = { next -> planExpanded = next }) }
+                            }
                         }
                     }
                 },
@@ -1750,10 +1756,15 @@ private fun ChatScreenLayout(
         val colX = (width - colWidth) / 2
         val gapPx = 8.dp.roundToPx()
         val bottomPadPx = (if (imeVisible) 4.dp else 12.dp).roundToPx()
-        val minAttachPx = if (hasAttachments) ComposerMinAttachmentHeight.roundToPx() else 0
+        val minAttachPx = if (hasAttachments) {
+            if (suggestionOpen) ComposerCompactAttachmentMinHeight.roundToPx() else ComposerMinAttachmentHeight.roundToPx()
+        } else {
+            0
+        }
         val minComposerPx = composerMinInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
         val minMenuPx = MinSuggestionMenuHeight.roundToPx()
-        val minMenuYieldPx = MinSuggestionRowHeight.roundToPx() + gapPx
+        val minMenuRowPx = MinSuggestionRowHeight.roundToPx()
+        val minMenuYieldPx = minMenuRowPx + gapPx
 
         val topBarP = measurables[0].measure(Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = height))
         val statusP = measurables[1].measure(
@@ -1768,9 +1779,20 @@ private fun ChatScreenLayout(
         val effectiveBottomPad = minOf(bottomPadPx, bodyHeight)
         val availableAbovePad = (bodyHeight - effectiveBottomPad).coerceAtLeast(0)
 
-        // Measure composer first so banners, suggestion menus, and chips never starve the text field.
+        val tightSuggestion = suggestionOpen && availableAbovePad < minComposerPx + minMenuRowPx + gapPx
+        val bannersGapPx = if (tightSuggestion) 4.dp.roundToPx() else gapPx
+
+        // Measure composer first so banners, suggestion menus, and chips never starve the text field;
+        // when both attachments and a suggestion menu compete in tight landscape height, share space
+        // so the input line, compact attachments, and at least one tappable suggestion row fit.
         val composerMaxH = if (suggestionOpen) {
-            maxOf(minComposerPx, availableAbovePad - minMenuPx - gapPx).coerceAtMost(availableAbovePad)
+            if (tightSuggestion) {
+                val tightFloor = composerTightInputHeightPx(this, bodyStyle) + ComposerFooterMinHeight.roundToPx() + minAttachPx
+                (availableAbovePad - minMenuRowPx - bannersGapPx)
+                    .coerceIn(minOf(tightFloor, availableAbovePad), minOf(minComposerPx, availableAbovePad))
+            } else {
+                maxOf(minComposerPx, availableAbovePad - minMenuPx - bannersGapPx).coerceAtMost(availableAbovePad)
+            }
         } else {
             availableAbovePad
         }
@@ -1778,7 +1800,7 @@ private fun ChatScreenLayout(
             Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = composerMaxH),
         )
 
-        val bannersGapIfShown = if (composerP.height > 0) gapPx else 0
+        val bannersGapIfShown = if (composerP.height > 0) bannersGapPx else 0
         val bannersBudget = (availableAbovePad - composerP.height - bannersGapIfShown).coerceAtLeast(0)
         val bannersP = measurables[4].measure(
             Constraints(minWidth = colWidth, maxWidth = colWidth, minHeight = 0, maxHeight = bannersBudget),
@@ -1846,12 +1868,12 @@ internal fun Transcript(
         if (following) unseenBelow = false
     }
     LaunchedEffect(newestSignature) {
-        if (newestSignature != null && newestSignature != lastSeenNewest) {
-            if (!latestFollowing) unseenBelow = true
-            lastSeenNewest = newestSignature
-        } else if (newestSignature == null) {
+        if (newestSignature == null) {
             lastSeenNewest = null
             unseenBelow = false
+        } else if (newestSignature != lastSeenNewest) {
+            if (lastSeenNewest != null && !latestFollowing) unseenBelow = true
+            lastSeenNewest = newestSignature
         }
     }
     LaunchedEffect(items.size, newest?.key, showWorking) {
@@ -1901,24 +1923,86 @@ internal fun Transcript(
     }
 }
 
-internal fun transcriptOutputSignature(items: List<TranscriptItem>): String? {
-    val newest = items.lastOrNull() ?: return null
-    val tail = when (newest) {
-        is TranscriptItem.UserMessage -> "u:${newest.key}"
-        is TranscriptItem.AssistantText -> "a:${newest.key}:${newest.text.length}:${newest.text.lastOrNull()?.code ?: -1}"
-        is TranscriptItem.Thinking -> "th:${newest.key}:${newest.text.length}:${newest.text.lastOrNull()?.code ?: -1}"
-        is TranscriptItem.ToolRun -> "tr:${newest.key}:${newest.status.ordinal}:${newest.result?.length ?: 0}:${newest.diff.size}"
-        is TranscriptItem.ExploredGroup -> {
-            val active = newest.runs.count { it.status == ToolStatus.Pending || it.status == ToolStatus.Running }
-            val failed = newest.runs.count { it.status == ToolStatus.Error }
-            "eg:${newest.key}:${newest.runs.size}:${newest.runs.lastOrNull()?.key.orEmpty()}:$active:$failed"
-        }
-        is TranscriptItem.GitActionRow -> "ga:${newest.key}:${newest.running}"
-        is TranscriptItem.Interrupted -> "i:${newest.key}"
-        is TranscriptItem.Notice -> "n:${newest.key}:${newest.text.length}"
-        is TranscriptItem.Error -> "e:${newest.key}:${newest.message.length}"
+private fun mixHash(hash: Long, value: Long): Long = (hash xor value) * 1099511628211L
+
+private fun mixTextHash(hash: Long, text: String): Long {
+    val len = text.length
+    var h = mixHash(hash, len.toLong())
+    if (len > 0) {
+        h = mixHash(h, text[0].code.toLong())
+        h = mixHash(h, text[len ushr 1].code.toLong())
+        h = mixHash(h, text[len - 1].code.toLong())
     }
-    return "${items.size}|$tail"
+    return h
+}
+
+internal fun transcriptOutputSignature(items: List<TranscriptItem>): Long? {
+    if (items.isEmpty()) return null
+    var h = mixHash(-3750763034362895579L, items.size.toLong())
+    for (i in items.indices) {
+        h = when (val item = items[i]) {
+            is TranscriptItem.UserMessage -> {
+                var x = mixHash(h, 1L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixHash(x, item.text.length.toLong())
+                x = mixHash(x, item.images.size.toLong())
+                mixHash(x, item.files.size.toLong())
+            }
+            is TranscriptItem.AssistantText -> {
+                var x = mixHash(h, 2L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixTextHash(x, item.text)
+                mixHash(x, if (item.streaming) 1L else 0L)
+            }
+            is TranscriptItem.Thinking -> {
+                var x = mixHash(h, 3L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixTextHash(x, item.text)
+                x = mixHash(x, if (item.streaming) 1L else 0L)
+                mixHash(x, item.durationMs ?: -1L)
+            }
+            is TranscriptItem.ToolRun -> {
+                var x = mixHash(h, 4L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixHash(x, item.status.ordinal.toLong())
+                x = item.result?.let { mixTextHash(x, it) } ?: mixHash(x, -1L)
+                x = mixHash(x, item.diff.size.toLong())
+                mixHash(x, item.plan?.size?.toLong() ?: -1L)
+            }
+            is TranscriptItem.ExploredGroup -> {
+                var x = mixHash(h, 5L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                x = mixHash(x, item.runs.size.toLong())
+                for (j in item.runs.indices) {
+                    val run = item.runs[j]
+                    x = mixHash(x, run.key.hashCode().toLong())
+                    x = mixHash(x, run.status.ordinal.toLong())
+                    x = mixHash(x, run.result?.length?.toLong() ?: -1L)
+                }
+                x
+            }
+            is TranscriptItem.GitActionRow -> {
+                var x = mixHash(h, 6L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixHash(x, if (item.running) 1L else 0L)
+            }
+            is TranscriptItem.Interrupted -> {
+                var x = mixHash(h, 7L)
+                mixHash(x, item.key.hashCode().toLong())
+            }
+            is TranscriptItem.Notice -> {
+                var x = mixHash(h, 8L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixTextHash(x, item.text)
+            }
+            is TranscriptItem.Error -> {
+                var x = mixHash(h, 9L)
+                x = mixHash(x, item.key.hashCode().toLong())
+                mixTextHash(x, item.message)
+            }
+        }
+    }
+    return h
 }
 
 @Composable

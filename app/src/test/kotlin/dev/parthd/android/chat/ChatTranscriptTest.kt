@@ -5,6 +5,7 @@ import dev.parthd.android.MachineId
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -191,6 +192,42 @@ class ChatTranscriptTest {
     }
 
     @Test
+    fun unreadIndicatorTracksNonTailToolCompletionAndIgnoresInitialHistoryLoad() {
+        var items by mutableStateOf<List<TranscriptItem>>(emptyList())
+        var follow by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(360.dp, 640.dp)) {
+                    Transcript(
+                        items = items,
+                        showWorking = false,
+                        workingState = SessionState.IDLE,
+                        follow = follow,
+                        onFollowChange = { follow = it },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Initial empty-to-loaded history load must not falsely mark unread output.
+        val toolA = TranscriptItem.ToolRun("t-a", "Execute", "Execute", "lint", ToolStatus.Running)
+        val toolB = TranscriptItem.ToolRun("t-b", "Execute", "Execute", "test", ToolStatus.Running)
+        val loaded = messages(60) + toolA + toolB
+        items = loaded
+        compose.waitForIdle()
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Jump to latest, new output").assertCountEquals(0)
+
+        // Completing a concurrent non-tail tool call while scrolled up must light up unread semantics.
+        items = messages(60) + toolA.copy(status = ToolStatus.Done, result = "0 errors") + toolB
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest, new output").assertIsDisplayed()
+    }
+
+    @Test
     fun aReaderInScrollbackStaysThereAcrossRecreation() {
         var items by mutableStateOf<List<TranscriptItem>>(messages(60))
         val restoration = StateRestorationTester(compose)
@@ -249,8 +286,15 @@ class ChatTranscriptTest {
     fun aLongDraftSurvivesRecreation() {
         val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(emptyMap())
         val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val store = SessionDraftStore("acct-a")
         val restoration = StateRestorationTester(compose)
-        restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+        restoration.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                    ChatScreen(controller, "Title", onBack = {})
+                }
+            }
+        }
         val draft = (1..400).joinToString(" ") { "word$it" } + "\n" + "x".repeat(2_000)
         compose.onNode(hasSetTextAction()).performTextInput(draft)
         assertEquals(draft, editableText())

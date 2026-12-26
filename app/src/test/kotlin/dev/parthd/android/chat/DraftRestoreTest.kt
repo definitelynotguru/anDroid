@@ -59,21 +59,63 @@ class DraftRestoreTest {
         daemons.close()
     }
 
+    private class TestSavedStateOwner(saved: Bundle?) : SavedStateRegistryOwner {
+        val lifecycleRegistry = LifecycleRegistry(this)
+        val controller = SavedStateRegistryController.create(this)
+        override val lifecycle: Lifecycle get() = lifecycleRegistry
+        override val savedStateRegistry: SavedStateRegistry get() = controller.savedStateRegistry
+
+        init {
+            controller.performAttach()
+            controller.performRestore(saved)
+            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        }
+    }
+
     @Test
-    fun aComposerDraftComesBackWhenANewProcessRestoresTheChat() {
+    fun aComposerDraftComesBackThroughSessionDraftStoreAndNotComposeSaveable() {
         val connections = MutableStateFlow(mapOf(MachineId("box") to runBlocking { daemons.connect(ScriptedDaemon("[]")) }))
+        val firstOwner = TestSavedStateOwner(null)
+        val firstStore = SessionDraftStore("acct-a")
+        var binding by mutableStateOf(firstStore to firstOwner.savedStateRegistry)
         var chat by mutableStateOf(ChatController("box", SESSION, connections, syntheticCredentials, broker, scope))
         val restoration = StateRestorationTester(compose)
-        restoration.setContent { FactoryTheme { ChatScreen(chat, "Draft", onBack = {}) } }
+        restoration.setContent {
+            val (store, registry) = binding
+            FactoryTheme {
+                BindSessionDrafts(store, registry)
+                CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                    ChatScreen(chat, "Draft", onBack = {})
+                }
+            }
+        }
         compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("Half a thought")
+        compose.waitForIdle()
 
-        // A new process builds a new controller, so only the saved state can bring the draft back.
+        val savedBundle = Bundle()
+        firstOwner.controller.performSave(savedBundle)
+
+        // Same account restoring in a new process recovers the draft via SessionDraftStore.
+        val secondOwner = TestSavedStateOwner(savedBundle)
+        val restoredStore = SessionDraftStore("acct-a")
+        chat.close()
         chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        binding = restoredStore to secondOwner.savedStateRegistry
         restoration.emulateSavedInstanceStateRestore()
         compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
-
         assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Half a thought")).fetchSemanticsNodes().size)
+
+        // Different account restoring with Account A's Compose + Activity SavedState sees an empty composer.
+        val otherOwner = TestSavedStateOwner(savedBundle)
+        val otherStore = SessionDraftStore("acct-b")
+        chat.close()
+        chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        binding = otherStore to otherOwner.savedStateRegistry
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+        chat.close()
     }
 
     @Test
@@ -312,19 +354,42 @@ class DraftRestoreTest {
     }
 
     @Test
-    fun bindSessionDraftsRestoresMatchingAccountOnFrameZeroAndIgnoresOtherAccount() {
-        class TestSavedStateOwner(saved: Bundle?) : SavedStateRegistryOwner {
-            val lifecycleRegistry = LifecycleRegistry(this)
-            val controller = SavedStateRegistryController.create(this)
-            override val lifecycle: Lifecycle get() = lifecycleRegistry
-            override val savedStateRegistry: SavedStateRegistry get() = controller.savedStateRegistry
+    fun savedStatePreservesLruOrderAcrossRestore() {
+        val store = SessionDraftStore(accountId = "acct-a", maxEntries = 3)
+        val a = SessionKey(MachineId("box"), "s-a")
+        val b = SessionKey(MachineId("box"), "s-b")
+        val c = SessionKey(MachineId("box"), "s-c")
+        val d = SessionKey(MachineId("box"), "s-d")
 
-            init {
-                controller.performAttach()
-                controller.performRestore(saved)
-                lifecycleRegistry.currentState = Lifecycle.State.RESUMED
-            }
-        }
+        store.put(a, "draft A")
+        store.put(b, "draft B")
+        store.put(c, "draft C")
+        // Touching a makes b the eldest (LRU) and a the most recently used: [b, c, a].
+        assertEquals("draft A", store.get(a).text)
+
+        val saved = store.saveState()
+        assertEquals(
+            arrayListOf(SessionDraftStore.encodeKey(b), SessionDraftStore.encodeKey(c), SessionDraftStore.encodeKey(a)),
+            saved.getStringArrayList("order"),
+        )
+
+        val restored = SessionDraftStore(accountId = "acct-a", maxEntries = 3)
+        restored.restoreState(saved)
+        restored.put(d, "draft D")
+        assertEquals("", restored.get(b).text)
+        assertEquals("draft C", restored.get(c).text)
+        assertEquals("draft A", restored.get(a).text)
+        assertEquals("draft D", restored.get(d).text)
+
+        val smaller = SessionDraftStore(accountId = "acct-a", maxEntries = 2)
+        smaller.restoreState(saved)
+        assertEquals("", smaller.get(b).text)
+        assertEquals("draft C", smaller.get(c).text)
+        assertEquals("draft A", smaller.get(a).text)
+    }
+
+    @Test
+    fun bindSessionDraftsRestoresMatchingAccountOnFrameZeroAndIgnoresOtherAccount() {
 
         val key = SessionKey(MachineId("box"), "session-1")
         val firstOwner = TestSavedStateOwner(null)

@@ -42,8 +42,18 @@ internal fun currentStep(plan: List<PlanStep>): PlanStep = plan.firstOrNull { it
 
 @Composable
 internal fun PlanStrip(plan: List<PlanStep>) {
-    val colors = FactoryTheme.colors
     var open by rememberSaveable { mutableStateOf(false) }
+    PlanStrip(plan, expanded = open, onExpandedChange = { open = it })
+}
+
+@Composable
+internal fun PlanStrip(
+    plan: List<PlanStep>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    val open = expanded
     val done = plan.count { it.done }
     val stateText = stringResource(if (open) R.string.plan_expanded else R.string.plan_collapsed)
     val action = stringResource(if (open) R.string.plan_collapse else R.string.plan_expand)
@@ -57,7 +67,7 @@ internal fun PlanStrip(plan: List<PlanStep>) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClickLabel = action) { open = !open }
+                .clickable(role = Role.Button, onClickLabel = action) { onExpandedChange(!open) }
                 .semantics { stateDescription = stateText }
                 .padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

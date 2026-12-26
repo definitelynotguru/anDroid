@@ -118,11 +118,15 @@ class ChatComposerLayoutTest {
         openChat(daemon, waitForDiff = true, waitForPlan = true)
         compose.onNodeWithText("1 file changed").assertIsDisplayed()
         compose.onNodeWithText("Step 1 of the plan").assertIsDisplayed()
+        compose.onNodeWithText("Step 1 of the plan").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Step 2 of the plan").assertIsDisplayed()
 
         val imeDp = 190
         dispatchIme(imeDp)
         assertEquals(0, compose.onAllNodesWithText("1 file changed").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Step 1 of the plan").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Step 2 of the plan").fetchSemanticsNodes().size)
 
         val visibleBottom = (360 - imeDp).dp
         val inputBounds = compose.onNode(hasSetTextAction()).getBoundsInRoot()
@@ -135,6 +139,7 @@ class ChatComposerLayoutTest {
         dispatchIme(0)
         compose.onNodeWithText("1 file changed").assertIsDisplayed()
         compose.onNodeWithText("Step 1 of the plan").assertIsDisplayed()
+        compose.onNodeWithText("Step 2 of the plan").assertIsDisplayed()
     }
 
     @Test
@@ -348,5 +353,111 @@ class ChatComposerLayoutTest {
         compose.waitForIdle()
         assertEquals(0, chat.draft.value.items.size)
         compose.onNodeWithText("Fix the build").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun compactAttachmentStripShowsSkippedFileNoticeAlongsideRemovableChip() {
+        val draft = AttachmentDraft(
+            items = listOf(Attachment.Document("d1", "notes.txt", DocumentKind.Text, "hello".toByteArray())),
+            skipped = Skipped("huge.pdf", SkipReason.TooLarge),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.width(340.dp).height(96.dp)) {
+                    Composer(
+                        draft = rememberTextFieldState("With partial skip"),
+                        prompt = ComposerPrompt.Message,
+                        status = StatusMode.Idle,
+                        queued = 0,
+                        working = false,
+                        block = null,
+                        onSend = {},
+                        onStop = {},
+                        controls = {},
+                        rotatePhrases = false,
+                        attachments = { AttachmentStrip(draft, noImagesModel = null, noPdfsModel = null, onRemove = {}) },
+                        hasAttachments = true,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("notes.txt").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove file notes.txt").assertIsDisplayed()
+        compose.onNodeWithText("Skipped huge.pdf, over 5 MB").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun landscapeWithImeAndAttachmentsAndQueuedMessagesKeepsSuggestionRowsTappable() {
+        val skillsJson = (1..10).joinToString(",", "[", "]") { i ->
+            """{"name":"skill$i","description":"Skill description $i"}"""
+        }
+        val filesJson = (1..10).joinToString(",", """{"files":[""", "]}") { i ->
+            """"src/main/kotlin/File$i.kt""""
+        }
+        val daemon = ScriptedDaemon(
+            transcript = "[]",
+            skills = skillsJson,
+            loadExtra = ""","queuedMessages":[{"id":"q-1","text":"Queued follow-up message"}]""",
+            answers = mapOf(
+                "daemon.list_files" to filesJson,
+                "daemon.search_files" to filesJson,
+            ),
+        )
+        val chat = openChat(daemon)
+        runBlocking { chat.state.await { it.queued.isNotEmpty() } }
+
+        val imeDp = 190
+        dispatchIme(imeDp)
+        val visibleBottom = (360 - imeDp).dp
+
+        // Queued banner yields while a suggestion menu is open, then returns once the pick closes it.
+        compose.onNodeWithText("Queued follow-up message").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("@")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("src/main/kotlin/File1.kt").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Queued follow-up message").fetchSemanticsNodes().size)
+        compose.onNodeWithText("src/main/kotlin/File1.kt").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("@src/main/kotlin/File1.kt ")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Queued follow-up message").assertIsDisplayed()
+
+        // With an attachment also present, tight landscape shares space across attachment + input + >=1 tappable row.
+        chat.attach(listOf(PickedFile("report.txt", "text/plain", 6L) { "report".toByteArray() }))
+        runBlocking { chat.draft.await { it.pending == 0 && it.items.size == 1 } }
+        compose.waitForIdle()
+
+        compose.onNode(hasSetTextAction()).performTextReplacement("@")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("src/main/kotlin/File1.kt").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Queued follow-up message").fetchSemanticsNodes().size)
+        val mentionRow = compose.onNodeWithText("src/main/kotlin/File1.kt")
+        mentionRow.assertIsDisplayed()
+        val mentionRowBounds = mentionRow.getBoundsInRoot()
+        assertTrue("@ row starved beside attachment: $mentionRowBounds", (mentionRowBounds.bottom - mentionRowBounds.top) >= 44.dp)
+        compose.onNodeWithText("report.txt").assertIsDisplayed()
+        val mentionInput = compose.onNode(hasSetTextAction()).getBoundsInRoot()
+        val mentionSend = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
+        assertTrue("input collapsed beside attachment and @ menu: $mentionInput", (mentionInput.bottom - mentionInput.top) >= 32.dp)
+        assertTrue("input fell behind IME: $mentionInput", mentionInput.bottom <= visibleBottom + 1.dp)
+        assertTrue("Send fell behind IME: $mentionSend", mentionSend.bottom <= visibleBottom + 1.dp)
+        mentionRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("@src/main/kotlin/File1.kt ")).fetchSemanticsNodes().size)
+
+        compose.onNode(hasSetTextAction()).performTextReplacement("/")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Queued follow-up message").fetchSemanticsNodes().size)
+        val slashRow = compose.onNodeWithText("/compress")
+        slashRow.assertIsDisplayed()
+        val slashRowBounds = slashRow.getBoundsInRoot()
+        assertTrue("/ row starved beside attachment: $slashRowBounds", (slashRowBounds.bottom - slashRowBounds.top) >= 44.dp)
+        compose.onNodeWithText("report.txt").assertIsDisplayed()
+        val slashSend = compose.onNode(hasContentDescription("Send")).getBoundsInRoot()
+        assertTrue("Send fell behind IME under / menu: $slashSend", slashSend.bottom <= visibleBottom + 1.dp)
+        slashRow.performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("/compress ")).fetchSemanticsNodes().size)
     }
 }
