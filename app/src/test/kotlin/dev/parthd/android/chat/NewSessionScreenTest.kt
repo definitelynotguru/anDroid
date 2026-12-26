@@ -1,13 +1,21 @@
 package dev.parthd.android.chat
 
 import dev.parthd.android.MachineId
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -1052,6 +1060,257 @@ class NewSessionScreenTest {
         compose.onNodeWithText(SPEC).assertDoesNotExist()
         compose.onNodeWithText("What should we work on?").assertIsDisplayed()
         assertEquals(emptyList<SessionSettings?>(), started)
+    }
+
+    private fun assertFullyVisibleInViewport(label: String, node: androidx.compose.ui.semantics.SemanticsNode, viewportBottomPx: Float) {
+        val unclippedTop = node.positionInRoot.y
+        val unclippedBottom = unclippedTop + node.size.height
+        val clipped = node.boundsInRoot
+        assertTrue(
+            "$label must be non-empty and unclipped inside 0..$viewportBottomPx (unclipped=${unclippedTop}..${unclippedBottom}, clipped=${clipped.top}..${clipped.bottom}, size=${node.size.height})",
+            node.size.height > 0 &&
+                unclippedTop >= -1f &&
+                unclippedBottom <= viewportBottomPx + 1f &&
+                clipped.height >= node.size.height - 1f,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun smallPhoneWithKeyboardScrollsComposerAndFailureIntoView() {
+        var visibleHeight by mutableStateOf(640.dp)
+        var densityScale = 1f
+        compose.setContent {
+            densityScale = LocalDensity.current.density
+            FactoryTheme {
+                Box(Modifier.fillMaxWidth().height(visibleHeight)) {
+                    NewSessionScreen(
+                        machines = listOf(box),
+                        folders = { it.machine.repoDirs },
+                        defaults = { defaults },
+                        onLoadDefaults = {},
+                        turn = turn,
+                        onStart = { _, cwd, settings, message, _ ->
+                            started += settings
+                            messages += message
+                            folders += cwd
+                            true
+                        },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onAllNodes(hasSetTextAction())[0].performClick()
+        visibleHeight = 290.dp
+        compose.waitForIdle()
+
+        val viewportBottom = 290f * densityScale
+        assertFullyVisibleInViewport("Send", compose.onNode(hasContentDescription(SEND)).fetchSemanticsNode(), viewportBottom)
+        assertFullyVisibleInViewport("Folder chip", compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).fetchSemanticsNode(), viewportBottom)
+
+        send("Fix the login race")
+        turn = creating()
+        compose.waitForIdle()
+        turn = failed()
+        compose.waitForIdle()
+
+        assertFullyVisibleInViewport("Retry", compose.onNodeWithText("Retry").fetchSemanticsNode(), viewportBottom)
+        assertFullyVisibleInViewport("Discard", compose.onNodeWithText("Discard").fetchSemanticsNode(), viewportBottom)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun landscapeShowsComposerAndSendButton() {
+        var visibleHeight by mutableStateOf(360.dp)
+        var densityScale = 1f
+        compose.setContent {
+            densityScale = LocalDensity.current.density
+            FactoryTheme {
+                Box(Modifier.fillMaxWidth().height(visibleHeight)) {
+                    NewSessionScreen(
+                        machines = listOf(box),
+                        folders = { it.machine.repoDirs },
+                        defaults = { defaults },
+                        onLoadDefaults = {},
+                        turn = null,
+                        onStart = { _, _, _, _, _ -> true },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val landscapeBottom = 360f * densityScale
+        assertFullyVisibleInViewport("Landscape Send", compose.onNode(hasContentDescription(SEND)).fetchSemanticsNode(), landscapeBottom)
+
+        compose.onAllNodes(hasSetTextAction())[0].performClick()
+        visibleHeight = 190.dp
+        compose.waitForIdle()
+
+        val imeBottom = 190f * densityScale
+        assertFullyVisibleInViewport("Landscape IME Input", compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode(), imeBottom)
+        assertFullyVisibleInViewport("Landscape IME Send", compose.onNode(hasContentDescription(SEND)).fetchSemanticsNode(), imeBottom)
+    }
+
+    @Test
+    fun failedFirstPromptRestoresModelEffortAutonomyAndModeAcrossRebuildAndRetryUsesThem() {
+        val m1 = ModelInfo("m1", NonBlankString("Model One"), supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", NonBlankString("Model Two"), supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val twoModelDefaults = SessionDefaults(
+            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low", availableAutonomyLevels = listOf("low", "high")),
+            listOf(m1, m2),
+        )
+        val savedSettings = SessionSettings("m2", "medium", interactionMode = MODE_SPEC, autonomyLevel = "high")
+        turn = FirstTurn(
+            attempt = "a1",
+            text = "Fix the login race",
+            machineId = "box",
+            cwd = "/repo",
+            settings = savedSettings,
+            phase = FirstTurnPhase.Failed("The machine is not connected."),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { twoModelDefaults },
+                    onLoadDefaults = {},
+                    turn = turn,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Model Two").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Medium")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Autonomy: High", substring = true)).assertIsDisplayed()
+        compose.onNodeWithText(SPEC).assertIsDisplayed()
+
+        compose.onNodeWithText("Retry").performClick()
+        compose.waitForIdle()
+        assertEquals(savedSettings, started.last())
+    }
+
+    @Test
+    fun nonEmptyDraftPinsAutoFilledFolderWhenItDropsFromSuggestions() {
+        var suggestions by mutableStateOf(listOf("/proj-a", "/proj-b"))
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { suggestions },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, cwd, _, _, _ ->
+                        folders += cwd
+                        true
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("proj-a").assertIsDisplayed()
+
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Refactor auth")
+        compose.waitForIdle()
+
+        suggestions = listOf("/proj-b")
+        compose.waitForIdle()
+
+        compose.onNodeWithText("proj-a").assertIsDisplayed()
+        compose.onNode(hasContentDescription(SEND)).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("/proj-a"), folders)
+        compose.onNodeWithText("proj-b").assertIsDisplayed()
+    }
+
+    @Test
+    fun addNewProjectTransfersFocusFromSearchAndSitsReachableWithoutScrolling() {
+        val many = (1..16).map { "/srv/projects/repo-$it" }
+        val machine = MachineUi(Machine(MachineId("box"), "Box", Kind.BYOM, "", "", many, null, ConnectionMode.RELAY), MachineStatus.Online)
+        show(machines = listOf(machine))
+
+        openFolders()
+        compose.waitForIdle()
+        compose.onNodeWithText("Add new project").assertIsDisplayed()
+
+        compose.onAllNodes(hasSetTextAction())[1].performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[1].assertIsFocused()
+
+        compose.onNodeWithText("Add new project").performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[1].assertIsNotFocused()
+        compose.onAllNodes(hasSetTextAction()).onLast().assertIsFocused()
+    }
+
+    @Test
+    fun projectSearchShowsEmptyStateAndOffersDirectPathShortcut() {
+        show()
+        openFolders()
+        compose.waitForIdle()
+
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("no-such-repo")
+        compose.waitForIdle()
+        compose.onNodeWithText("No matching projects").assertIsDisplayed()
+
+        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/srv/brand-new")
+        compose.waitForIdle()
+        compose.onNodeWithText("No matching projects").assertIsDisplayed()
+        compose.onNodeWithText("Use /srv/brand-new").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("brand-new").assertIsDisplayed()
+        send("Ship it")
+        assertEquals(listOf("/srv/brand-new"), folders)
+    }
+
+    @Test
+    fun addNewProjectRejectsInvalidPathAndDiscardClearsMissingCustomFolder() {
+        show()
+        openFolders()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Add new project").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("not-a-path")
+        compose.waitForIdle()
+        compose.onNodeWithText("Enter a full path, like /home/you/project").assertIsDisplayed()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Save").assertIsDisplayed()
+
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextClearance()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("/nonexistent")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("nonexistent").assertIsDisplayed()
+
+        send("Fix the login race")
+        turn = FirstTurn(
+            attempt = "a1",
+            text = "Fix the login race",
+            machineId = "box",
+            cwd = "/nonexistent",
+            phase = FirstTurnPhase.Failed("/nonexistent is not on this machine. Choose another folder."),
+        )
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("repo").assertIsDisplayed()
+
+        send("Next task")
+        assertEquals(listOf("/nonexistent", "/repo"), folders)
     }
 
     private companion object {
