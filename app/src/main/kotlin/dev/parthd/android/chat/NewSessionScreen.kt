@@ -70,7 +70,8 @@ import dev.parthd.android.SidebarToggle
 import dev.parthd.android.StartNotice
 import dev.parthd.android.machines.MachineProjectPicker
 import dev.parthd.android.machines.MachineUi
-import dev.parthd.android.machines.missingFolderMessage
+import dev.parthd.android.machines.isMissingFolderFailure
+import dev.parthd.android.machines.normalizeProjectPath
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -132,11 +133,12 @@ fun NewSessionScreen(
     val loaded = machineId?.let(defaults)
     @Suppress("UnkeyedEntityState")
     var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<MachineId, SettingPicks>()) }
+    @Suppress("UnkeyedEntityState")
+    var editedSinceSend by rememberSaveable(stateSaver = MachineIdSetSaver) { mutableStateOf(setOf<MachineId>()) }
+    @Suppress("UnkeyedEntityState")
+    var restoredSettingsAttempt by rememberSaveable { mutableStateOf<String?>(null) }
     val machinePicks = machineId?.let(picks::get)
     val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
-    val pick = { update: SettingPicks.() -> SettingPicks ->
-        machineId?.let { id -> picks = picks + (id to (picks[id] ?: SettingPicks()).update()) }
-    }
     @Suppress("UnkeyedEntityState")
     var attempted by rememberSaveable(stateSaver = FolderKeySaver) { mutableStateOf<FolderKey?>(null) }
     @Suppress("UnkeyedEntityState")
@@ -152,6 +154,13 @@ fun NewSessionScreen(
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
     val composerTurn = failedTurns.firstOrNull { it.attempt == recoveredInComposer }
     val unknownTurns = turns.unknownTurns()
+    val pick = { update: SettingPicks.() -> SettingPicks ->
+        machineId?.let { id ->
+            picks = picks + (id to (picks[id] ?: SettingPicks()).update())
+            editedSinceSend = editedSinceSend + id
+            if (composerTurn?.machineId == id.value) restoredSettingsAttempt = null
+        }
+    }
     LaunchedEffect(activeFailed) {
         val failed = activeFailed ?: run {
             recovered = null
@@ -167,13 +176,16 @@ fun NewSessionScreen(
             picked = failedMachine
             failedTurnMachine = failedMachine
             placeFolder.place(failedMachine, failed.cwd)
-            picks = when (val savedSettings = failed.settings) {
-                null -> picks - failedMachine
-                else -> {
-                    val existing = picks[failedMachine]
-                    if (existing?.forStart(defaults(failedMachine)) == savedSettings) picks
-                    else picks + (failedMachine to savedSettings.toSettingPicks())
+            if (failedMachine !in editedSinceSend) {
+                picks = when (val savedSettings = failed.settings) {
+                    null -> picks - failedMachine
+                    else -> {
+                        val existing = picks[failedMachine]
+                        if (existing?.forStart(defaults(failedMachine)) == savedSettings) picks
+                        else picks + (failedMachine to savedSettings.toSettingPicks())
+                    }
                 }
+                restoredSettingsAttempt = failed.attempt
             }
         }
         attempted = FolderKey(failedMachine, failed.cwd)
@@ -189,16 +201,53 @@ fun NewSessionScreen(
         val currentFolder = machineId?.let { FolderKey(it, folder.text.toString()) }
         if (placeClosed && attempted != currentFolder) attempted = null
     }
+    val discardFailed = { failed: FirstTurn, reason: String ->
+        if (onDiscardTurn(failed.attempt)) {
+            saveFailed = false
+            val failedMachine = MachineId(failed.machineId)
+            val wasInComposer = recoveredInComposer == failed.attempt
+            if (wasInComposer) {
+                if (draft.text.toString() == failed.text) draft.clearText()
+                recoveredInComposer = null
+            }
+            if (restoredSettingsAttempt == failed.attempt) {
+                restoredSettingsAttempt = null
+            }
+            if (isMissingFolderFailure(reason, failed.cwd)) {
+                val fallback = if (machineId == failedMachine) {
+                    suggestions.firstOrNull { normalizeProjectPath(it) != normalizeProjectPath(failed.cwd) }
+                } else {
+                    null
+                }
+                placeFolder.clearIf(failedMachine, failed.cwd, fallback)
+            }
+            if (wasInComposer || attempted == FolderKey(failedMachine, failed.cwd)) {
+                attempted = null
+            }
+            if (wasInComposer || failedTurnMachine == failedMachine) {
+                failedTurnMachine = null
+            }
+        } else {
+            saveFailed = true
+        }
+    }
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
             // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
-            val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
-            if (onStart(it.machine.id, folder.text.toString(), machinePicks?.forStart(loaded), text, retiring)) {
+            val retiringTurn = composerTurn?.takeIf { turn -> turn.text == text }
+            val retiring = retiringTurn?.attempt
+            val useRestoredSettings = retiringTurn != null &&
+                restoredSettingsAttempt == retiring &&
+                retiringTurn.machineId == it.machine.id.value
+            val startSettings = if (useRestoredSettings) retiringTurn.settings else machinePicks?.forStart(loaded)
+            if (onStart(it.machine.id, folder.text.toString(), startSettings, text, retiring)) {
                 saveFailed = false
                 attempted = FolderKey(it.machine.id, folder.text.toString())
                 failedTurnMachine = null
                 recoveredInComposer = null
+                editedSinceSend = editedSinceSend - it.machine.id
+                restoredSettingsAttempt = null
                 draft.clearText()
             } else {
                 saveFailed = true
@@ -318,13 +367,7 @@ fun NewSessionScreen(
                                 )
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),
-                                    {
-                                        if (onDiscardTurn(separateFailed.attempt)) {
-                                            saveFailed = false
-                                        } else {
-                                            saveFailed = true
-                                        }
-                                    },
+                                    { discardFailed(separateFailed, failure.reason) },
                                     style = ButtonStyle.Text,
                                 )
                             }
@@ -451,24 +494,7 @@ fun NewSessionScreen(
                                     )
                                     FactoryButton(
                                         stringResource(R.string.first_turn_discard),
-                                        {
-                                            if (onDiscardTurn(activeFailed.attempt)) {
-                                                saveFailed = false
-                                                if (recoveredInComposer == activeFailed.attempt) {
-                                                    if (draft.text.toString() == activeFailed.text) draft.clearText()
-                                                    recoveredInComposer = null
-                                                }
-                                                val failedMachine = MachineId(activeFailed.machineId)
-                                                val missingFolder = activeFailed.cwd !in suggestions || failure.reason == missingFolderMessage(activeFailed.cwd)
-                                                if (machineId == failedMachine && folder.text.toString() == activeFailed.cwd && missingFolder) {
-                                                    placeFolder.clear(failedMachine, suggestions.firstOrNull { it != activeFailed.cwd })
-                                                }
-                                                attempted = null
-                                                failedTurnMachine = null
-                                            } else {
-                                                saveFailed = true
-                                            }
-                                        },
+                                        { discardFailed(activeFailed, failure.reason) },
                                         style = ButtonStyle.Text,
                                     )
                                 }
@@ -567,7 +593,8 @@ fun NewSessionScreen(
             )
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
-                    if (model.id != settings.modelId) {
+                    val overrideRetired = machinePicks?.modelId != null && machinePicks.modelId != model.id
+                    if (model.id != settings.modelId || overrideRetired) {
                         pick {
                             val current = if (!reasoningFromModel && reasoningEffort != null) settings.copy(reasoningEffort = reasoningEffort) else settings
                             val forced = modelChange(current, model)
@@ -690,7 +717,7 @@ private val picksSaver = Saver<Map<MachineId, SettingPicks>, ArrayList<String>>(
 internal class MachineFolder(
     val place: (machineId: MachineId, path: String) -> Unit,
     val reset: (machineId: MachineId?, path: String?) -> Unit,
-    val clear: (machineId: MachineId, fallback: String?) -> Unit = { _, _ -> },
+    val clearIf: (machineId: MachineId, path: String, fallback: String?) -> Unit = { _, _, _ -> },
 )
 
 /**
@@ -699,7 +726,8 @@ internal class MachineFolder(
  * a machine with none starts at its first suggestion. A fill the user has not edited since moves to the first of [suggestions]
  * once it drops out of them while [lockAutoFill] is false, as a folder its machine reports missing does. A folder the user typed
  * or picked stays. [MachineFolder.place] updates one machine without discarding other machines' folders; [MachineFolder.reset]
- * clears all others; [MachineFolder.clear] drops one machine's pinned folder back to an auto-filled fallback.
+ * clears all others; [MachineFolder.clearIf] drops one machine's pinned folder back to an auto-filled fallback only when it still
+ * matches the confirmed missing path.
  */
 @Suppress("UnkeyedEntityState")
 @Composable
@@ -760,11 +788,18 @@ internal fun rememberMachineFolder(
             shown = null
             seeds++
         },
-        clear = { id, fallback ->
-            kept = kept - id
-            fills = fills - id
-            if (shown == id) fill(fallback)
-            seeds++
+        clearIf = { id, path, fallback ->
+            if (shown == id) {
+                if (folder.text.toString() == path) {
+                    kept = kept - id
+                    fills = fills - id
+                    fill(fallback)
+                    seeds++
+                }
+            } else if (kept[id] == path) {
+                kept = kept - id
+                fills = fills - id
+            }
         },
     )
 }

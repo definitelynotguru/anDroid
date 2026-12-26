@@ -29,7 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -65,7 +64,6 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.Endpoint
-import kotlinx.coroutines.launch
 
 private val CardShape = RoundedCornerShape(8.dp)
 
@@ -351,13 +349,36 @@ internal fun ProjectPickRow(
     }
 }
 
-private fun isValidProjectPath(path: String): Boolean {
+internal fun normalizeProjectPath(path: String): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.all { it == '/' }) return "/"
+    if (trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && trimmed.substring(2).all { it == '/' || it == '\\' }) {
+        return trimmed.substring(0, 3)
+    }
+    val stripped = trimmed.trimEnd('/', '\\')
+    return if (stripped.isEmpty()) trimmed.substring(0, 1) else stripped
+}
+
+private fun isValidUncPath(path: String): Boolean {
+    if (!path.startsWith("\\\\")) return false
+    val rest = path.substring(2)
+    val sep = rest.indexOf('\\')
+    if (sep <= 0) return false
+    val server = rest.substring(0, sep)
+    if (server.isBlank() || '/' in server) return false
+    val share = rest.substring(sep + 1).substringBefore('\\').substringBefore('/')
+    return share.isNotBlank()
+}
+
+internal fun isValidProjectPath(path: String): Boolean {
     if (path.isEmpty() || path.any { it == '\u0000' || it == '\n' || it == '\r' }) return false
     return path.startsWith("/") ||
         path == "~" ||
         path.startsWith("~/") ||
         path.startsWith("~\\") ||
-        (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+        (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) ||
+        isValidUncPath(path)
 }
 
 @Composable
@@ -368,7 +389,6 @@ internal fun ColumnScope.MachineProjectPicker(
     selectedProject: String?,
     onSelectMachine: (MachineUi) -> Unit,
     onSelectProject: (String) -> Unit,
-    onValidateProject: (suspend (String) -> String?)? = null,
 ) {
     val colors = FactoryTheme.colors
     Column(
@@ -391,9 +411,6 @@ internal fun ColumnScope.MachineProjectPicker(
                 var adding by rememberSaveable { mutableStateOf(false) }
                 val customPath = rememberTextFieldState()
                 val pathFocus = remember { FocusRequester() }
-                val scope = rememberCoroutineScope()
-                var validationError by remember { mutableStateOf<String?>(null) }
-                var validating by remember { mutableStateOf(false) }
 
                 val filter = query.text.toString().trim()
                 val trimmed = customPath.text.toString().trim()
@@ -404,48 +421,27 @@ internal fun ColumnScope.MachineProjectPicker(
                         pathFocus.requestFocus()
                     }
                 }
-                LaunchedEffect(trimmed) {
-                    if (adding) validationError = null
-                }
-                LaunchedEffect(filter) {
-                    if (!adding) validationError = null
-                }
 
                 fun submitPath(path: String, clearCustom: Boolean) {
-                    val clean = path.trim()
-                    if (!isValidProjectPath(clean) || validating) return
-                    if (onValidateProject == null) {
-                        onSelectProject(clean)
-                        if (clearCustom) {
-                            customPath.setTextAndPlaceCursorAtEnd("")
-                            adding = false
-                        }
-                        return
-                    }
-                    validating = true
-                    validationError = null
-                    scope.launch {
-                        val error = try {
-                            onValidateProject(clean)
-                        } finally {
-                            validating = false
-                        }
-                        if (error != null) {
-                            validationError = error
-                        } else {
-                            onSelectProject(clean)
-                            if (clearCustom) {
-                                customPath.setTextAndPlaceCursorAtEnd("")
-                                adding = false
-                            }
-                        }
+                    val clean = normalizeProjectPath(path)
+                    if (!isValidProjectPath(clean)) return
+                    onSelectProject(clean)
+                    if (clearCustom) {
+                        customPath.setTextAndPlaceCursorAtEnd("")
+                        adding = false
                     }
                 }
 
                 SheetSearchField(query, stringResource(R.string.machine_search_projects), Modifier.padding(bottom = 6.dp))
+                val normalizedSelected = selectedProject?.let(::normalizeProjectPath)?.takeIf { it.isNotEmpty() }
                 val allProjects = remember(projects, selectedProject) {
                     val current = selectedProject?.trim().orEmpty()
-                    if (current.isNotEmpty() && current !in projects) listOf(current) + projects else projects
+                    val normalizedCurrent = normalizeProjectPath(current)
+                    if (normalizedCurrent.isNotEmpty() && projects.none { normalizeProjectPath(it) == normalizedCurrent }) {
+                        listOf(current) + projects
+                    } else {
+                        projects
+                    }
                 }
                 val projectRows = remember(allProjects) {
                     val entries = allProjects.map { path ->
@@ -468,18 +464,23 @@ internal fun ColumnScope.MachineProjectPicker(
                         )
                     }
                 }
+                val normalizedFilter = normalizeProjectPath(filter)
+                val filterIsPath = isValidProjectPath(filter)
+                val searchTerm = if (filterIsPath) normalizedFilter else filter
                 val shownProjects = if (filter.isEmpty()) {
                     projectRows
                 } else {
                     projectRows.filter { row ->
-                        row.path.contains(filter, ignoreCase = true) ||
-                            row.shortFullPath.contains(filter, ignoreCase = true) ||
-                            row.label.contains(filter, ignoreCase = true) ||
-                            row.subtitle?.contains(filter, ignoreCase = true) == true
+                        row.path.contains(searchTerm, ignoreCase = true) ||
+                            row.shortFullPath.contains(searchTerm, ignoreCase = true) ||
+                            row.label.contains(searchTerm, ignoreCase = true) ||
+                            row.subtitle?.contains(searchTerm, ignoreCase = true) == true
                     }
                 }
-                val directPath = filter.takeIf {
-                    isValidProjectPath(it) && shownProjects.none { row -> row.path == it || row.shortFullPath == it }
+                val directPath = normalizedFilter.takeIf { candidate ->
+                    filterIsPath && isValidProjectPath(candidate) && projectRows.none { row ->
+                        normalizeProjectPath(row.path) == candidate || normalizeProjectPath(row.shortFullPath) == candidate
+                    }
                 }
 
                 if (!adding) {
@@ -489,7 +490,7 @@ internal fun ColumnScope.MachineProjectPicker(
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp)
                                 .clip(CardShape)
-                                .clickable(role = Role.Button, enabled = !validating) {
+                                .clickable(role = Role.Button) {
                                     submitPath(directPath, clearCustom = false)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -504,13 +505,6 @@ internal fun ColumnScope.MachineProjectPicker(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        validationError?.let { error ->
-                            BasicText(
-                                error,
-                                Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
-                            )
-                        }
                     }
                     Row(
                         Modifier
@@ -521,7 +515,6 @@ internal fun ColumnScope.MachineProjectPicker(
                                 if (customPath.text.isBlank() && directPath != null) {
                                     customPath.setTextAndPlaceCursorAtEnd(directPath)
                                 }
-                                validationError = null
                                 adding = true
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -533,7 +526,6 @@ internal fun ColumnScope.MachineProjectPicker(
                     }
                 } else {
                     val pathInvalid = trimmed.isNotEmpty() && !isValidProjectPath(trimmed)
-                    val errorText = validationError ?: if (pathInvalid) stringResource(R.string.machine_project_path_invalid) else null
                     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FactoryTextField(
                             state = customPath,
@@ -542,22 +534,22 @@ internal fun ColumnScope.MachineProjectPicker(
                             keyboardType = KeyboardType.Uri,
                             onDone = { submitPath(trimmed, clearCustom = true) },
                         )
-                        if (errorText != null) {
-                            BasicText(errorText, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                        if (pathInvalid) {
+                            BasicText(
+                                stringResource(R.string.machine_project_path_invalid),
+                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                            )
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                             FactoryButton(
                                 stringResource(R.string.cancel),
-                                {
-                                    validationError = null
-                                    adding = false
-                                },
+                                { adding = false },
                                 style = ButtonStyle.Text,
                             )
                             FactoryButton(
                                 stringResource(R.string.save),
                                 { submitPath(trimmed, clearCustom = true) },
-                                enabled = trimmed.isNotEmpty() && !pathInvalid && !validating,
+                                enabled = trimmed.isNotEmpty() && !pathInvalid,
                             )
                         }
                     }
@@ -567,7 +559,7 @@ internal fun ColumnScope.MachineProjectPicker(
                     shownProjects.forEach { row ->
                         ProjectPickRow(
                             label = row.label,
-                            selected = row.path == selectedProject,
+                            selected = normalizedSelected != null && normalizeProjectPath(row.path) == normalizedSelected,
                             onClick = { onSelectProject(row.path) },
                             subtitle = row.subtitle,
                         )
