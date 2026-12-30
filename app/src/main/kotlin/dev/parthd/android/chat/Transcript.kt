@@ -391,6 +391,8 @@ internal fun messageIdOf(item: TranscriptItem): String? = when (item) {
     else -> null
 }
 
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
 internal fun freezeThinkingDuration(startedAtMs: Long?, nowMs: Long?): Long? {
     if (startedAtMs == null || nowMs == null) return null
     return (nowMs - startedAtMs).coerceAtLeast(0L).takeIf { it >= 1_000L }

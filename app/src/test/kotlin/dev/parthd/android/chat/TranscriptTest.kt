@@ -448,15 +448,38 @@ class TranscriptTest {
     }
 
     @Test
-    fun mergeThinkingTimingPreservesStartAcrossReloadAndFreezesWhenSettled() {
+    fun mergeThinkingTimingPreservesStreamingStartDoesNotRestartCompletedAndDoesNotCountDisconnectTime() {
         val priorStreaming = listOf(Thinking("a1/0", "a1", "Working", streaming = true, startedAtMs = 10_000L))
         val reloadedStillStreaming = listOf(Thinking("a1/0", "a1", "Working more", streaming = true, startedAtMs = 13_000L))
-        val kept = mergeThinkingTiming(priorStreaming, reloadedStillStreaming, nowMs = 13_000L).single() as Thinking
+        val kept = mergeThinkingTiming(priorStreaming, reloadedStillStreaming).single() as Thinking
+        assertEquals(true, kept.streaming)
         assertEquals(10_000L, kept.startedAtMs)
+        assertEquals(null, kept.durationMs)
 
-        val reloadedSettled = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = null))
-        val frozen = mergeThinkingTiming(priorStreaming, reloadedSettled, nowMs = 14_500L).single() as Thinking
-        assertEquals(4_500L, frozen.durationMs)
-        assertEquals(null, frozen.startedAtMs)
+        val reloadedSettledUnknown = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = null))
+        val settledUnknown = mergeThinkingTiming(priorStreaming, reloadedSettledUnknown).single() as Thinking
+        assertEquals(false, settledUnknown.streaming)
+        assertEquals(null, settledUnknown.durationMs)
+        assertEquals(null, settledUnknown.startedAtMs)
+
+        val reloadedSettledAuthoritative = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = 2_400L))
+        val settledAuthoritative = mergeThinkingTiming(priorStreaming, reloadedSettledAuthoritative).single() as Thinking
+        assertEquals(false, settledAuthoritative.streaming)
+        assertEquals(2_400L, settledAuthoritative.durationMs)
+        assertEquals(null, settledAuthoritative.startedAtMs)
+
+        val priorCompleted = listOf(Thinking("a2/0", "a2", "Done", streaming = false, durationMs = 3_500L, startedAtMs = null))
+        val reloadedAsStreaming = listOf(Thinking("a2/0", "a2", "Done", streaming = true, durationMs = null, startedAtMs = 20_000L))
+        val stayedCompleted = mergeThinkingTiming(priorCompleted, reloadedAsStreaming).single() as Thinking
+        assertEquals(false, stayedCompleted.streaming)
+        assertEquals(3_500L, stayedCompleted.durationMs)
+        assertEquals(null, stayedCompleted.startedAtMs)
+
+        val priorCompletedNoDuration = listOf(Thinking("a3/0", "a3", "Quick", streaming = false, durationMs = null, startedAtMs = null))
+        val reloadedShortAsStreaming = listOf(Thinking("a3/0", "a3", "Quick", streaming = true, durationMs = null, startedAtMs = 20_000L))
+        val stayedCompletedNoDuration = mergeThinkingTiming(priorCompletedNoDuration, reloadedShortAsStreaming).single() as Thinking
+        assertEquals(false, stayedCompletedNoDuration.streaming)
+        assertEquals(null, stayedCompletedNoDuration.durationMs)
+        assertEquals(null, stayedCompletedNoDuration.startedAtMs)
     }
 }

@@ -122,7 +122,7 @@ internal class DisclosureAnchor(
 }
 
 internal val LocalDisclosureAnchor = staticCompositionLocalOf<DisclosureAnchor?> { null }
-internal val LocalThinkingClock = staticCompositionLocalOf<() -> Long> { System::currentTimeMillis }
+internal val LocalThinkingClock = staticCompositionLocalOf<() -> Long> { ::monotonicMillis }
 
 private val disclosureEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 

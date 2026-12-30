@@ -294,7 +294,7 @@ private fun SessionState.mapItem(key: String, transform: (TranscriptItem) -> Tra
     return copy(items = items.toMutableList().also { it[index] = transform(it[index]) })
 }
 
-internal fun mergeThinkingTiming(previous: List<TranscriptItem>, fresh: List<TranscriptItem>, nowMs: Long?): List<TranscriptItem> {
+internal fun mergeThinkingTiming(previous: List<TranscriptItem>, fresh: List<TranscriptItem>): List<TranscriptItem> {
     val priorThinking = HashMap<String, TranscriptItem.Thinking>()
     for (item in previous) {
         if (item is TranscriptItem.Thinking) priorThinking[item.key] = item
@@ -303,14 +303,15 @@ internal fun mergeThinkingTiming(previous: List<TranscriptItem>, fresh: List<Tra
     return fresh.map { item ->
         if (item !is TranscriptItem.Thinking) return@map item
         val prior = priorThinking[item.key] ?: return@map item
-        if (item.streaming) {
+        if (prior.streaming && item.streaming) {
             item.copy(
                 durationMs = item.durationMs ?: prior.durationMs,
                 startedAtMs = prior.startedAtMs ?: item.startedAtMs,
             )
         } else {
             item.copy(
-                durationMs = item.durationMs ?: prior.durationMs ?: freezeThinkingDuration(prior.startedAtMs, nowMs),
+                streaming = false,
+                durationMs = item.durationMs ?: prior.durationMs,
                 startedAtMs = null,
             )
         }

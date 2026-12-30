@@ -2877,4 +2877,60 @@ class ChatControllerTest {
         assertFalse(ChatController.isUnreachableLoadError(kotlinx.serialization.SerializationException("bad json")))
         assertFalse(ChatController.isUnreachableLoadError(IllegalStateException("bug")))
     }
+
+    @Test
+    fun reconnectDoesNotRestartCompletedThinkingOrCountDisconnectOutageAsDuration() = runBlocking {
+        var now = 10_000L
+        val first = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf(MachineId("box") to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope, thinkingClock = { now })
+        try {
+            chat.status.await { it == ChatStatus.Ready }
+
+            first.notify("""{"type":"thinking_text_delta","messageId":"a1","blockIndex":0,"textDelta":"Finished"}""")
+            chat.state.await { s -> s.items.any { it.key == "a1/0" } }
+            now = 14_000L
+            first.notify("""{"type":"thinking_text_complete","messageId":"a1","blockIndex":0}""")
+            val completed = chat.state.await { s ->
+                (s.items.find { it.key == "a1/0" } as? TranscriptItem.Thinking)?.streaming == false
+            }.items.find { it.key == "a1/0" } as TranscriptItem.Thinking
+            assertEquals(4_000L, completed.durationMs)
+            assertNull(completed.startedAtMs)
+
+            connections.value = emptyMap()
+            chat.status.await { it == ChatStatus.Connecting }
+            now = 50_000L
+            val reloadedActive = ScriptedDaemon(
+                """[{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Finished"}]}]""",
+                loadExtra = ""","isAgentLoopInProgress":true,"workingState":"executing_tool"""",
+            )
+            connections.value = mapOf(MachineId("box") to connect(reloadedActive))
+            chat.status.await { it == ChatStatus.Ready }
+            val afterActiveReload = chat.state.await { it.workingState == "executing_tool" }
+                .items.find { it.key == "a1/0" } as TranscriptItem.Thinking
+            assertFalse(afterActiveReload.streaming)
+            assertEquals(4_000L, afterActiveReload.durationMs)
+            assertNull(afterActiveReload.startedAtMs)
+
+            now = 60_000L
+            reloadedActive.notify("""{"type":"thinking_text_delta","messageId":"a2","blockIndex":0,"textDelta":"During outage"}""")
+            chat.state.await { s -> s.items.any { it.key == "a2/0" } }
+
+            connections.value = emptyMap()
+            chat.status.await { it == ChatStatus.Connecting }
+            now = 360_000L
+            val reloadedIdle = ScriptedDaemon(
+                """[{"id":"a2","role":"assistant","content":[{"type":"thinking","thinking":"During outage"},{"type":"text","text":"Done"}]}]""",
+            )
+            connections.value = mapOf(MachineId("box") to connect(reloadedIdle))
+            chat.status.await { it == ChatStatus.Ready }
+            val afterOutageReload = chat.state.await { s -> s.items.any { it.key == "a2/1" } }
+                .items.find { it.key == "a2/0" } as TranscriptItem.Thinking
+            assertFalse(afterOutageReload.streaming)
+            assertNull(afterOutageReload.durationMs)
+            assertNull(afterOutageReload.startedAtMs)
+        } finally {
+            chat.close()
+        }
+    }
 }

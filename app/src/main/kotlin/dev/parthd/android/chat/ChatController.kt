@@ -162,7 +162,7 @@ class ChatController internal constructor(
     private val putBackRetry: Duration = PUT_BACK_RETRY,
     private val beforeAttachPublish: (() -> Unit)? = null,
     private val beforeAttachReady: (() -> Unit)? = null,
-    internal val thinkingClock: () -> Long = System::currentTimeMillis,
+    internal val thinkingClock: () -> Long = ::monotonicMillis,
 ) {
     internal val machineKey = MachineId(machineId)
     internal val key = SessionKey(machineKey, sessionId)
@@ -1313,8 +1313,7 @@ class ChatController internal constructor(
             }
         }
         val loaded = marked.result
-        val loadedAt = thinkingClock()
-        val fresh = initialState(loaded, nowMs = loadedAt)
+        val fresh = initialState(loaded, nowMs = thinkingClock())
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         val deliveredErrorKeys = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
@@ -1328,7 +1327,6 @@ class ChatController internal constructor(
             val items = mergeThinkingTiming(
                 previous = session.value.items,
                 fresh = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages),
-                nowMs = loadedAt,
             )
             failedSends = kept.filter { it in items }
             val shown = shownSettingsLocked()
