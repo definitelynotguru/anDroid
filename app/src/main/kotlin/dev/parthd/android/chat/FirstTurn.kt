@@ -54,7 +54,7 @@ sealed interface FirstTurnPhase {
     /** The session was never made, so the message waits in New session's composer. */
     @Serializable
     @SerialName("failed")
-    data class Failed(val reason: String) : FirstTurnPhase
+    data class Failed(val reason: String, val missingFolder: Boolean = false) : FirstTurnPhase
 
     /** Whether the daemon has it is not known, as after the process died or an answer was lost. [created] when the session surely exists; [resume] when a live start cutoff should open and deliver if the session was made; [error] when a delivery check timed out waiting for the user to retry it. */
     @Serializable

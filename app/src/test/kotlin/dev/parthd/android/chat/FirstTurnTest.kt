@@ -4139,6 +4139,48 @@ class FirstTurnTest {
         }
     }
 
+    @Test
+    fun initializeSessionMarksMissingFolderOnlyForConfirmedDirectoryNotFound(): Unit = runBlocking {
+        val spawnDaemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.initialize_session" to """{"code":-32603,"message":"spawn droid ENOENT"}"""),
+        )
+        connections.value = mapOf(MachineId("box") to daemons.connect(spawnDaemon))
+        val live = sessions()
+
+        assertTrue(live.create("box", "/srv/custom-app", firstMessage = PROMPT))
+        val spawnFailed = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }.single()
+        val spawnPhase = spawnFailed.phase as FirstTurnPhase.Failed
+        assertEquals("spawn droid ENOENT", spawnPhase.reason)
+        assertEquals(false, spawnPhase.missingFolder)
+        assertTrue(live.discardTurn(spawnFailed.attempt))
+
+        val invalidParamsSpawn = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.initialize_session" to """{"code":-32602,"message":"spawn droid ENOENT"}"""),
+        )
+        connections.value = mapOf(MachineId("box") to daemons.connect(invalidParamsSpawn))
+        assertTrue(live.create("box", "/srv/custom-app", firstMessage = PROMPT))
+        val invalidSpawnFailed = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }.single()
+        assertEquals(false, (invalidSpawnFailed.phase as FirstTurnPhase.Failed).missingFolder)
+        assertTrue(live.discardTurn(invalidSpawnFailed.attempt))
+
+        val missingDirDaemon = ScriptedDaemon(
+            "[]",
+            errors = mapOf("daemon.initialize_session" to """{"code":-32602,"message":"Directory not found"}"""),
+        )
+        connections.value = mapOf(MachineId("box") to daemons.connect(missingDirDaemon))
+        assertTrue(live.create("box", "/gone", firstMessage = PROMPT))
+        val missingFailed = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }.single()
+        val missingPhase = missingFailed.phase as FirstTurnPhase.Failed
+        assertEquals("/gone is not on this machine. Choose another folder.", missingPhase.reason)
+        assertEquals(true, missingPhase.missingFolder)
+
+        val encoded = FirstTurnStore.json.encodeToString(FirstTurnStore.serializer, listOf(missingFailed))
+        val decoded = FirstTurnStore.json.decodeFromString(FirstTurnStore.serializer, encoded).single()
+        assertEquals(true, (decoded.phase as FirstTurnPhase.Failed).missingFolder)
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 

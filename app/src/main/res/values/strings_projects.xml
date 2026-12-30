@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="machine_no_matching_projects">No matching projects</string>
+    <string name="machine_use_project_path">Use %1$s</string>
+    <string name="machine_project_path_invalid">Enter a full path, like /home/you/project</string>
+</resources>

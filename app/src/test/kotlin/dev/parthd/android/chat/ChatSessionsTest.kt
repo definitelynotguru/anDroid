@@ -13,9 +13,11 @@ import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -672,12 +674,10 @@ class ChatSessionsTest {
         assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
 
         val t2 = sequencer.nextTicket(key)
-        val j2 = launch(Dispatchers.Default) {
+        val j2 = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
             sequencer.run(t2, Unit) { _ -> error("cancelled ticket must not run") }
         }
-        delay(50)
-        j2.cancel()
-        j2.join()
+        j2.cancelAndJoin()
 
         releaseFirst.countDown()
         j1.join()
@@ -719,8 +719,8 @@ class ChatSessionsTest {
         assertTrue(failStarted.await(5, TimeUnit.SECONDS))
 
         chat.rename("CancelledControllerRename")
-        delay(50)
         sessions.close("box", SESSION)
+        withTimeout(5_000) { chat.awaitClosed() }
 
         releaseFail.countDown()
         sessions.awaitWorkIdle()

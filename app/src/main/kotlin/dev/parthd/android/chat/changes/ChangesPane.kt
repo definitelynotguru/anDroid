@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
@@ -83,7 +85,6 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private const val HIGHLIGHT_LINE_LIMIT = 3_000
 
@@ -141,12 +142,16 @@ internal fun disabledReason(action: GitAction, availability: GitAvailability, wo
     if (working && action.mutates) return stringResource(R.string.git_disabled_running)
     val request = availability.abbreviation
     if (action.aboutRequest) {
+        if (!availability.hasRemote) return stringResource(R.string.git_disabled_no_remote_request, Provider.GitHub.abbreviation)
         if (availability.remote == null) return stringResource(R.string.git_disabled_unsupported_remote, Provider.GitHub.abbreviation)
         when (availability.requestState) {
             RequestState.Unknown -> return stringResource(R.string.git_disabled_lookup_pending, request)
             RequestState.Unavailable -> return stringResource(R.string.git_disabled_lookup_failed, request)
             else -> {}
         }
+    }
+    if ((action == GitAction.CommitAndPush || action == GitAction.Push) && !availability.hasRemote) {
+        return stringResource(R.string.git_disabled_no_remote_push)
     }
     return when (action) {
         GitAction.Commit, GitAction.CommitAndPush -> stringResource(R.string.git_unavailable_commit)
@@ -219,6 +224,7 @@ fun ChangesPane(
     var showCommitBox by rememberSaveable { mutableStateOf(false) }
     var commitRevealTick by remember { mutableIntStateOf(0) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
+    var filterFocusTick by remember { mutableIntStateOf(0) }
     val filterField = rememberTextFieldState()
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
     val diff = state.diff
@@ -269,6 +275,7 @@ fun ChangesPane(
                         filterOpen = false
                     } else {
                         filterOpen = true
+                        filterFocusTick++
                     }
                 },
             )
@@ -276,6 +283,7 @@ fun ChangesPane(
             if (filterOpen) {
                 FileFilterBar(
                     field = filterField,
+                    focusTick = filterFocusTick,
                     onClose = {
                         filterField.clearText()
                         filterOpen = false
@@ -383,7 +391,7 @@ private fun BranchActionBar(
                             .heightIn(min = 44.dp)
                             .alpha(if (reason == null) 1f else 0.4f)
                             .clickable(enabled = reason == null, role = Role.Button) { onAction(primary) }
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -396,7 +404,7 @@ private fun BranchActionBar(
                         BasicText(
                             gitActionLabel(primary, availability.abbreviation),
                             style = FactoryTheme.type.ui.copy(fontWeight = FontWeight.Medium, color = colors.onAccent),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -443,21 +451,37 @@ private fun BranchActionLayout(
         modifier = Modifier.fillMaxWidth(),
     ) { measurables, constraints ->
         val gapPx = 10.dp.roundToPx()
-        val maxActionWidth = ((constraints.maxWidth - gapPx) * 0.62f).roundToInt().coerceAtLeast(0)
-        val actionPlaceable = measurables[1].measure(
-            constraints.copy(minWidth = 0, maxWidth = maxActionWidth),
-        )
-        val maxBranchWidth = (constraints.maxWidth - actionPlaceable.width - gapPx).coerceAtLeast(0)
-        val branchPlaceable = measurables[0].measure(
-            constraints.copy(minWidth = 0, maxWidth = maxBranchWidth),
-        )
-        val height = maxOf(branchPlaceable.height, actionPlaceable.height)
+        val rowGapPx = 6.dp.roundToPx()
+        val minBranchPx = 72.dp.roundToPx()
+        val actionIntrinsic = measurables[1].maxIntrinsicWidth(constraints.maxHeight)
+        val branchNeed = minOf(measurables[0].maxIntrinsicWidth(constraints.maxHeight), minBranchPx)
         val width = constraints.maxWidth
-        layout(width, height) {
-            val branchY = (height - branchPlaceable.height) / 2
-            val actionY = (height - actionPlaceable.height) / 2
-            branchPlaceable.placeRelative(0, branchY)
-            actionPlaceable.placeRelative(width - actionPlaceable.width, actionY)
+        if (actionIntrinsic + gapPx + branchNeed <= width) {
+            val maxActionWidth = (width - gapPx - branchNeed).coerceAtLeast(0)
+            val actionPlaceable = measurables[1].measure(
+                constraints.copy(minWidth = 0, maxWidth = maxActionWidth),
+            )
+            val maxBranchWidth = (width - actionPlaceable.width - gapPx).coerceAtLeast(0)
+            val branchPlaceable = measurables[0].measure(
+                constraints.copy(minWidth = 0, maxWidth = maxBranchWidth),
+            )
+            val height = maxOf(branchPlaceable.height, actionPlaceable.height)
+            layout(width, height) {
+                branchPlaceable.placeRelative(0, (height - branchPlaceable.height) / 2)
+                actionPlaceable.placeRelative(width - actionPlaceable.width, (height - actionPlaceable.height) / 2)
+            }
+        } else {
+            val branchPlaceable = measurables[0].measure(
+                constraints.copy(minWidth = 0, maxWidth = width),
+            )
+            val actionPlaceable = measurables[1].measure(
+                constraints.copy(minWidth = 0, maxWidth = width),
+            )
+            val height = branchPlaceable.height + rowGapPx + actionPlaceable.height
+            layout(width, height) {
+                branchPlaceable.placeRelative(0, 0)
+                actionPlaceable.placeRelative(0, branchPlaceable.height + rowGapPx)
+            }
         }
     }
 }
@@ -512,7 +536,7 @@ private fun ScopeSummaryBar(
                     Modifier.size(12.dp),
                     colorFilter = ColorFilter.tint(colors.textTertiary),
                 )
-                if (stats.first > 0) {
+                if (stats.first > 0 && (stats.second > 0 || stats.third > 0)) {
                     BasicText(
                         diffStat(stats.second, stats.third),
                         style = FactoryTheme.type.mono,
@@ -667,14 +691,18 @@ private fun OverflowMenuItem(@DrawableRes icon: Int, label: String, onClick: () 
 }
 
 @Composable
-private fun FileFilterBar(field: TextFieldState, onClose: () -> Unit) {
+private fun FileFilterBar(field: TextFieldState, focusTick: Int, onClose: () -> Unit) {
     val colors = FactoryTheme.colors
     val placeholder = stringResource(R.string.diff_filter_files)
     val clearLabel = stringResource(R.string.diff_clear_filter)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(focusTick) {
+        if (focusTick > 0) focusRequester.requestFocus()
+    }
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         BasicTextField(
             state = field,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             textStyle = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             lineLimits = TextFieldLineLimits.SingleLine,
             cursorBrush = SolidColor(colors.accentFill),
@@ -898,7 +926,16 @@ private fun FileHeader(file: FileDiff, open: Boolean, onToggle: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.StartEllipsis,
             )
-            BasicText(diffStat(file.additions, file.deletions), style = FactoryTheme.type.mono, maxLines = 1, softWrap = false)
+            if (file.binary) {
+                BasicText(
+                    stringResource(R.string.diff_binary_stat),
+                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else {
+                BasicText(diffStat(file.additions, file.deletions), style = FactoryTheme.type.mono, maxLines = 1, softWrap = false)
+            }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
     }

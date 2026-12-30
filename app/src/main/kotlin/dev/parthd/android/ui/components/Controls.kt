@@ -54,7 +54,7 @@ fun FactoryButton(
     enabled: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
-    val shape = FactoryTheme.shapes.control
+    val shape = FactoryTheme.shapes.card
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val fill by animateColorAsState(
@@ -74,23 +74,19 @@ fun FactoryButton(
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp)
+            .heightIn(min = 40.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .background(fill, shape)
+            .then(if (style == ButtonStyle.Secondary) Modifier.border(1.dp, colors.borderInner, shape) else Modifier)
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .heightIn(min = 40.dp)
-                .alpha(if (enabled) 1f else 0.4f)
-                .background(fill, shape)
-                .then(if (style == ButtonStyle.Secondary) Modifier.border(1.dp, colors.borderInner, shape) else Modifier)
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicText(
-                text = text,
-                style = FactoryTheme.type.ui.copy(color = textColor, textAlign = TextAlign.Center),
-            )
-        }
+        BasicText(
+            text = text,
+            style = FactoryTheme.type.ui.copy(color = textColor, textAlign = TextAlign.Center),
+        )
     }
 }
 

@@ -561,6 +561,7 @@ internal fun ModelChip(
     val model = models.firstOrNull { it.id == settings.modelId }
     val supported = model?.supportedReasoningEfforts.orEmpty()
     val meter = reasoningMeter(settings.reasoningEffort, supported)
+    val showEffort = meter != null || (model == null && settings.reasoningEffort.isNotBlank())
     Row(modifier.heightIn(min = 40.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
         val title = stringResource(R.string.model_title, modelLabel(settings.modelId, models))
         BasicText(
@@ -571,13 +572,13 @@ internal fun ModelChip(
                 .heightIn(min = 40.dp)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
                 .semantics { contentDescription = title }
-                .padding(start = 6.dp, end = if (meter == null) 6.dp else 4.dp)
+                .padding(start = 6.dp, end = if (showEffort) 4.dp else 6.dp)
                 .wrapCenter(),
             style = chipText(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (meter != null) {
+        if (showEffort) {
             val shown = shownEffort(settings.reasoningEffort, supported)
             val fullEffort = effortLabel(shown)
             val compactEffort = chipEffortLabel(shown)

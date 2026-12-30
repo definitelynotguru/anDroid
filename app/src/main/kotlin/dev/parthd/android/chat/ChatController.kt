@@ -165,6 +165,7 @@ class ChatController internal constructor(
     private val beforeAttachReady: (() -> Unit)? = null,
     private val renameSequencer: RenameSequencer = RenameSequencer(),
     private val onArchiveRequest: ((taskId: Int) -> Unit)? = null,
+    internal val thinkingClock: () -> Long = ::monotonicMillis,
 ) {
     internal val machineKey = MachineId(machineId)
     internal val key = SessionKey(machineKey, sessionId)
@@ -366,7 +367,11 @@ class ChatController internal constructor(
 
     private fun notifyAttachmentEdit() = attachmentEditListeners.forEach { it() }
 
-    private class Pick(val resolve: () -> List<PickedFile>, val hold: Hold)
+    private class Pick(
+        val resolve: () -> List<PickedFile>,
+        val hold: Hold,
+        val onAdded: () -> Unit = {},
+    )
 
     // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
     private val picks = Channel<Pick>(Channel.UNLIMITED) { it.hold.close() }
@@ -380,7 +385,7 @@ class ChatController internal constructor(
                 pick.hold.use {
                     @Suppress("SilentBroadCatch")
                     try {
-                        take(pick.resolve)
+                        take(pick.resolve, pick.onAdded)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -395,17 +400,23 @@ class ChatController internal constructor(
     fun attach(picked: List<PickedFile>) = attachLater { picked }
 
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
-    fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve) {}
+    fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve, {})
 
     /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
-    fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
+    fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) = attachLater(resolve, release) {}
+
+    internal fun attachLater(
+        resolve: () -> List<PickedFile>,
+        release: () -> Unit,
+        onAdded: () -> Unit,
+    ) {
         val hold = Hold.once(release)
         _draft.update { it.copy(pending = it.pending + 1) }
         // A closed channel does not hand a failed trySend to onUndeliveredElement.
-        if (picks.trySend(Pick(resolve, hold)).isFailure) hold.close()
+        if (picks.trySend(Pick(resolve, hold, onAdded)).isFailure) hold.close()
     }
 
-    private fun take(resolve: () -> List<PickedFile>) {
+    private fun take(resolve: () -> List<PickedFile>, onAdded: () -> Unit) {
         val added = mutableListOf<Attachment>()
         val addedPickIndices = mutableListOf<Int>()
         val skips = mutableListOf<IndexedValue<SkippedFile>>()
@@ -460,7 +471,10 @@ class ChatController internal constructor(
                     changed = kept != it.items
                     it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none })
                 }
-                if (changed) notifyAttachmentEdit()
+                if (changed) {
+                    onAdded()
+                    notifyAttachmentEdit()
+                }
             } finally {
                 _draft.update { it.copy(pending = it.pending - 1) }
             }
@@ -474,7 +488,7 @@ class ChatController internal constructor(
         _draft.update { it.copy(items = it.items + attachments, skipped = null) }
     }
 
-    fun removeAttachment(id: String) {
+    fun removeAttachment(id: String): Boolean {
         var removed = false
         _draft.update { draft ->
             val items = draft.items.filterNot { it.id == id }
@@ -482,6 +496,7 @@ class ChatController internal constructor(
             if (!removed) draft else draft.copy(items = items, skipped = null)
         }
         if (removed) notifyAttachmentEdit()
+        return removed
     }
 
     /**
@@ -696,7 +711,7 @@ class ChatController internal constructor(
 
     private fun rename(title: String, stretch: ReadyStretch?) {
         val ticket = renameSequencer.nextTicket(key)
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             renameSequencer.run(ticket, Unit) { isCurrent ->
                 try {
                     val active = stretch ?: stretch()
@@ -712,6 +727,7 @@ class ChatController internal constructor(
             }
         }
         job.invokeOnCompletion { renameSequencer.retire(ticket) }
+        if (!job.start()) renameSequencer.retire(ticket)
     }
 
     /**
@@ -979,13 +995,13 @@ class ChatController internal constructor(
 
     private fun applyQueuedDiscard(event: SessionEvent.QueuedMessagesDiscarded) {
         giveBack(event.drained, if (interrupts.isNotEmpty()) event.handedBack else emptyList())
-        session.update { reduce(it, event) }
+        session.update { reduce(it, event, thinkingClock()) }
     }
 
     private fun applyQueuedHandBack(event: SessionEvent.QueuedMessageHandedBack) {
         val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
         giveBack(listOf(event.requestId), listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) }))
-        session.update { reduce(it, event) }
+        session.update { reduce(it, event, thinkingClock()) }
     }
 
     private fun giveBack(left: List<String>, returned: List<SessionEvent.DiscardedMessage>) {
@@ -1404,7 +1420,10 @@ class ChatController internal constructor(
             }
             confirmedSettings = loaded.settings
             val kept = failedSends.filterNot { it.key in deliveredErrorKeys }
-            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+            val items = mergeThinkingTiming(
+                previous = session.value.items,
+                fresh = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages),
+            )
             failedSends = kept.filter { it in items }
             val shown = shownSettingsLocked()
             session.update { current ->
@@ -1472,7 +1491,7 @@ class ChatController internal constructor(
         while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) {}
         ownSends.keys.removeAll(settled)
         if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(key, handoffBeforeLoad)
-        mcp?.let { status -> session.update { reduce(it, status) } }
+        mcp?.let { status -> session.update { reduce(it, status, thinkingClock()) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
@@ -1485,7 +1504,7 @@ class ChatController internal constructor(
      * connection cancels this, so what the next snapshot cannot show still lands.
      */
     private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
-        while (true) handleBeforeLoad(events.next(), onMcp = { status -> session.update { reduce(it, status) } })
+        while (true) handleBeforeLoad(events.next(), onMcp = { status -> session.update { reduce(it, status, thinkingClock()) } })
     }
 
     private fun handleBeforeLoad(
@@ -1533,11 +1552,11 @@ class ChatController internal constructor(
         is SessionEvent.QueuedMessageHandedBack -> applyQueuedHandBack(event)
         is SessionEvent.AgentTurnCompleted -> {
             specHandoffs.ended(key)
-            session.update { reduce(it, event) }
+            session.update { reduce(it, event, thinkingClock()) }
         }
         is SessionEvent.CreateMessage -> {
             event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
-            session.update { reduce(it, event) }
+            session.update { reduce(it, event, thinkingClock()) }
         }
         is SessionEvent.AssistantTextDelta,
         is SessionEvent.AssistantTextComplete,
@@ -1556,7 +1575,7 @@ class ChatController internal constructor(
         is SessionEvent.MissionProgressChanged,
         is SessionEvent.MissionWorkerStarted,
         is SessionEvent.MissionWorkerCompleted,
-        -> session.update { reduce(it, event) }
+        -> session.update { reduce(it, event, thinkingClock()) }
         is SessionEvent.ToolProgressUpdate,
         is SessionEvent.PermissionResolved,
         is SessionEvent.TokenUsageChanged,
@@ -2748,8 +2767,9 @@ class ChatSessions(
             is RpcOutcome.Ok -> initOutcome.value
             is RpcOutcome.NotFound -> {
                 recordOutcomeFailure("initialize_session", debug, initOutcome)
-                val reason = if (initOutcome.kind == NotFoundKind.Directory) missingFolderMessage(turn.cwd) else initOutcome.describeFailure()
-                settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason) }
+                val missingFolder = initOutcome.kind == NotFoundKind.Directory
+                val reason = if (missingFolder) missingFolderMessage(turn.cwd) else initOutcome.describeFailure()
+                settleTurn(turn.attempt) { FirstTurnPhase.Failed(reason, missingFolder = missingFolder) }
                 return
             }
             is RpcOutcome.AuthRejected -> {
