@@ -162,6 +162,7 @@ class ChatController internal constructor(
     private val putBackRetry: Duration = PUT_BACK_RETRY,
     private val beforeAttachPublish: (() -> Unit)? = null,
     private val beforeAttachReady: (() -> Unit)? = null,
+    internal val thinkingClock: () -> Long = ::monotonicMillis,
 ) {
     internal val machineKey = MachineId(machineId)
     internal val key = SessionKey(machineKey, sessionId)
@@ -902,13 +903,13 @@ class ChatController internal constructor(
 
     private fun applyQueuedDiscard(event: SessionEvent.QueuedMessagesDiscarded) {
         giveBack(event.drained, if (interrupts.isNotEmpty()) event.handedBack else emptyList())
-        session.update { reduce(it, event) }
+        session.update { reduce(it, event, thinkingClock()) }
     }
 
     private fun applyQueuedHandBack(event: SessionEvent.QueuedMessageHandedBack) {
         val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
         giveBack(listOf(event.requestId), listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) }))
-        session.update { reduce(it, event) }
+        session.update { reduce(it, event, thinkingClock()) }
     }
 
     private fun giveBack(left: List<String>, returned: List<SessionEvent.DiscardedMessage>) {
@@ -1323,7 +1324,10 @@ class ChatController internal constructor(
             }
             confirmedSettings = loaded.settings
             val kept = failedSends.filterNot { it.key in deliveredErrorKeys }
-            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+            val items = mergeThinkingTiming(
+                previous = session.value.items,
+                fresh = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages),
+            )
             failedSends = kept.filter { it in items }
             val shown = shownSettingsLocked()
             session.update { current ->
@@ -1391,7 +1395,7 @@ class ChatController internal constructor(
         while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) {}
         ownSends.keys.removeAll(settled)
         if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(key, handoffBeforeLoad)
-        mcp?.let { status -> session.update { reduce(it, status) } }
+        mcp?.let { status -> session.update { reduce(it, status, thinkingClock()) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
@@ -1404,7 +1408,7 @@ class ChatController internal constructor(
      * connection cancels this, so what the next snapshot cannot show still lands.
      */
     private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
-        while (true) handleBeforeLoad(events.next(), onMcp = { status -> session.update { reduce(it, status) } })
+        while (true) handleBeforeLoad(events.next(), onMcp = { status -> session.update { reduce(it, status, thinkingClock()) } })
     }
 
     private fun handleBeforeLoad(
@@ -1452,11 +1456,11 @@ class ChatController internal constructor(
         is SessionEvent.QueuedMessageHandedBack -> applyQueuedHandBack(event)
         is SessionEvent.AgentTurnCompleted -> {
             specHandoffs.ended(key)
-            session.update { reduce(it, event) }
+            session.update { reduce(it, event, thinkingClock()) }
         }
         is SessionEvent.CreateMessage -> {
             event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
-            session.update { reduce(it, event) }
+            session.update { reduce(it, event, thinkingClock()) }
         }
         is SessionEvent.AssistantTextDelta,
         is SessionEvent.AssistantTextComplete,
@@ -1475,7 +1479,7 @@ class ChatController internal constructor(
         is SessionEvent.MissionProgressChanged,
         is SessionEvent.MissionWorkerStarted,
         is SessionEvent.MissionWorkerCompleted,
-        -> session.update { reduce(it, event) }
+        -> session.update { reduce(it, event, thinkingClock()) }
         is SessionEvent.ToolProgressUpdate,
         is SessionEvent.PermissionResolved,
         is SessionEvent.TokenUsageChanged,

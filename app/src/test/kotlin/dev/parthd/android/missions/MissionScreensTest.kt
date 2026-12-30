@@ -538,7 +538,7 @@ class MissionScreensTest {
         compose.onNodeWithContentDescription("More changes actions").performClick()
         compose.onNodeWithText("Commit changes…").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("ship mission fix")
-        compose.onNodeWithText("Commit").performClick()
+        compose.onAllNodesWithText("Commit")[1].performClick()
         compose.waitForIdle()
 
         compose.onNode(roleTab and hasText("Mission")).performClick()

@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +78,9 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -136,8 +141,10 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val ColumnWidth = 768.dp
+private val TranscriptVerticalPadding = 14.dp
 private val MinSuggestionMenuHeight = 104.dp
 private val MinSuggestionRowHeight = 56.dp
 internal const val JUMP_TO_LATEST_TAG = "chat_jump_to_latest"
@@ -623,15 +630,17 @@ private fun ChatScreenBody(
                 )
             }
         } else {
-            Transcript(
-                items = transcript,
-                showWorking = state.working && transcript.lastOrNull().isQuiet(),
-                workingState = state.workingState,
-                rewind = rewindOffer,
-                list = transcriptListState,
-                follow = transcriptFollow,
-                onFollowChange = { transcriptFollow = it },
-            )
+            CompositionLocalProvider(LocalThinkingClock provides controller.thinkingClock) {
+                Transcript(
+                    items = transcript,
+                    showWorking = state.working && transcript.lastOrNull().isQuiet(),
+                    workingState = state.workingState,
+                    rewind = rewindOffer,
+                    list = transcriptListState,
+                    follow = transcriptFollow,
+                    onFollowChange = { transcriptFollow = it },
+                )
+            }
         }
     }
 
@@ -1926,40 +1935,69 @@ internal fun Transcript(
     LaunchedEffect(items.size, newest?.key, showWorking) {
         if (following && list.firstVisibleItemIndex != 0) list.scrollToItem(0)
     }
+    val scrolledAway by remember(list) {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 48 }
+    }
+    val verticalPaddingPx by rememberUpdatedState(with(LocalDensity.current) { TranscriptVerticalPadding.toPx() })
+    var listCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val disclosureAnchor = remember(list) {
+        DisclosureAnchor(
+            viewportTop = { listCoords?.takeIf { it.isAttached }?.positionInRoot()?.y ?: 0f },
+            viewportHeight = { listCoords?.takeIf { it.isAttached }?.size?.height?.toFloat() ?: 0f },
+            topPadding = { verticalPaddingPx },
+            bottomPadding = { verticalPaddingPx },
+            scrollBy = { delta ->
+                val consumed = list.scrollBy(delta)
+                if (abs(consumed) >= 0.5f) {
+                    latestSetFollow(list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 48)
+                }
+                consumed
+            },
+        )
+    }
+    LaunchedEffect(list, disclosureAnchor) {
+        list.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) disclosureAnchor.cancel()
+        }
+    }
     LaunchedEffect(newest?.key) {
         if (newest is TranscriptItem.UserMessage && newest.pending) {
+            disclosureAnchor.cancel()
             setFollow(true)
             list.scrollToItem(0)
         }
     }
-    val scrolledAway by remember(list) {
-        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 48 }
-    }
     Box(Modifier.widthIn(max = ColumnWidth).fillMaxSize().clipToBounds()) {
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize().testTag(TRANSCRIPT_TAG),
-            reverseLayout = true,
-            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            if (showWorking) {
-                item(key = "working") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner()
-                        BasicText(
-                            workingLabel(workingState) ?: "",
-                            style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
-                        )
+        CompositionLocalProvider(LocalDisclosureAnchor provides disclosureAnchor) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { listCoords = it }
+                    .testTag(TRANSCRIPT_TAG),
+                reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = TranscriptVerticalPadding),
+            ) {
+                if (showWorking) {
+                    item(key = "working") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner()
+                            BasicText(
+                                workingLabel(workingState) ?: "",
+                                style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary),
+                            )
+                        }
                     }
                 }
+                items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
             }
-            items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
         }
         if (!following && scrolledAway) {
             JumpToLatestButton(
                 unseenBelow = unseenBelow,
                 onClick = {
+                    disclosureAnchor.cancel()
                     setFollow(true)
                     unseenBelow = false
                     scope.launch { list.scrollToItem(0) }

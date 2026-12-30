@@ -48,6 +48,7 @@ sealed interface TranscriptItem {
         val text: String,
         val streaming: Boolean,
         val durationMs: Long? = null,
+        val startedAtMs: Long? = null,
     ) : TranscriptItem
 
     /** [key] is the tool use id. [title] is desktop's verb or display name, [header] its arguments. */
@@ -288,12 +289,13 @@ private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean):
             }
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
-            fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
+            val blockStreaming = streaming && index == blocks.lastIndex
+            fun text(name: String) = block.string(name)?.let { if (blockStreaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
             when (block.string("type")) {
-                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, streaming) }
+                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, blockStreaming) }
                 "thinking" -> text("thinking")?.let {
                     val duration = (block["durationMs"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                    TranscriptItem.Thinking("$id/$index", id, it, streaming, durationMs = duration)
+                    TranscriptItem.Thinking("$id/$index", id, it, blockStreaming, durationMs = duration)
                 }
                 "tool_use" -> {
                     val toolId = block.string("id") ?: "$id/$index"
@@ -390,9 +392,24 @@ internal fun messageIdOf(item: TranscriptItem): String? = when (item) {
     else -> null
 }
 
-internal fun settleItem(item: TranscriptItem): TranscriptItem = when (item) {
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
+internal fun freezeThinkingDuration(startedAtMs: Long?, nowMs: Long?): Long? {
+    if (startedAtMs == null || nowMs == null) return null
+    return (nowMs - startedAtMs).coerceAtLeast(0L).takeIf { it >= 1_000L }
+}
+
+internal fun settleItem(item: TranscriptItem, nowMs: Long? = null): TranscriptItem = when (item) {
     is TranscriptItem.AssistantText -> if (item.streaming) item.copy(streaming = false) else item
-    is TranscriptItem.Thinking -> if (item.streaming) item.copy(streaming = false) else item
+    is TranscriptItem.Thinking -> if (item.streaming) {
+        item.copy(
+            streaming = false,
+            durationMs = item.durationMs ?: freezeThinkingDuration(item.startedAtMs, nowMs),
+            startedAtMs = null,
+        )
+    } else {
+        item
+    }
     is TranscriptItem.ToolRun -> if (item.status == ToolStatus.Pending || item.status == ToolStatus.Running) item.copy(status = ToolStatus.Cancelled) else item
     is TranscriptItem.UserMessage -> if (item.pending) item.copy(pending = false) else item
     else -> item
@@ -413,8 +430,9 @@ internal data class TranscriptProjection(
         fallbackId: String,
         streaming: Boolean = false,
         defaultToolStatus: ToolStatus = ToolStatus.Pending,
+        nowMs: Long? = null,
     ): TranscriptProjection = TranscriptAccumulator(items, toolOutcomes, retiredToolResults, settledInterruptIds)
-        .apply { applyMessage(message, fallbackId, streaming, defaultToolStatus) }
+        .apply { applyMessage(message, fallbackId, streaming, defaultToolStatus, nowMs) }
         .snapshot()
 
     fun applyToolCall(id: String, name: String, input: JsonObject): TranscriptProjection =
@@ -427,8 +445,8 @@ internal data class TranscriptProjection(
             .apply { applyToolResult(messageId, toolUseId, content, isError) }
             .snapshot()
 
-    fun settle(): TranscriptProjection {
-        val settledItems = items.map(::settleItem)
+    fun settle(nowMs: Long? = null): TranscriptProjection {
+        val settledItems = items.map { settleItem(it, nowMs) }
         val retainedOutcomes = if (toolOutcomes.isEmpty()) {
             emptyMap()
         } else {
@@ -506,6 +524,7 @@ private class TranscriptAccumulator(
         fallbackId: String,
         streaming: Boolean = false,
         defaultToolStatus: ToolStatus = ToolStatus.Pending,
+        nowMs: Long? = null,
     ) {
         val id = message.string("id") ?: fallbackId
         val hidden = message.hiddenFromUserViews
@@ -528,18 +547,36 @@ private class TranscriptAccumulator(
         val duplicateInterrupt = isInterrupt && (id in settledInterruptIds || "interrupted/$id" in keyToIndex)
         if (isInterrupt && !duplicateInterrupt) {
             settledInterruptIds.addBounded(id, MAX_SETTLED_INTERRUPT_IDS)
-            for (i in items.indices) items[i] = settleItem(items[i])
+            for (i in items.indices) items[i] = settleItem(items[i], nowMs)
         }
         val incoming = messageItems(message, id, streaming)
         if (message.string("role") == "assistant") {
             val merged = incoming.map { item ->
-                if (item !is TranscriptItem.ToolRun) return@map item
-                val outcome = toolOutcomes[item.key]
-                val existing = keyToIndex[item.key]?.let { items[it] as? TranscriptItem.ToolRun }
-                when {
-                    outcome != null -> outcome.applyTo(item)
-                    existing != null -> item.copy(status = existing.status, result = existing.result)
-                    else -> item.copy(status = defaultToolStatus)
+                when (item) {
+                    is TranscriptItem.ToolRun -> {
+                        val outcome = toolOutcomes[item.key]
+                        val existing = keyToIndex[item.key]?.let { items[it] as? TranscriptItem.ToolRun }
+                        when {
+                            outcome != null -> outcome.applyTo(item)
+                            existing != null -> item.copy(status = existing.status, result = existing.result)
+                            else -> item.copy(status = defaultToolStatus)
+                        }
+                    }
+                    is TranscriptItem.Thinking -> {
+                        val existing = keyToIndex[item.key]?.let { items[it] as? TranscriptItem.Thinking }
+                        when {
+                            existing == null -> item
+                            item.streaming -> item.copy(
+                                durationMs = item.durationMs ?: existing.durationMs,
+                                startedAtMs = existing.startedAtMs ?: item.startedAtMs,
+                            )
+                            else -> item.copy(
+                                durationMs = item.durationMs ?: existing.durationMs ?: freezeThinkingDuration(existing.startedAtMs, nowMs),
+                                startedAtMs = null,
+                            )
+                        }
+                    }
+                    else -> item
                 }
             }
             val toolIds = toolUseIds(message)

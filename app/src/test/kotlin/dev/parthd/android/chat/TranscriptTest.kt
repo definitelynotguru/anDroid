@@ -87,20 +87,20 @@ class TranscriptTest {
     }
 
     @Test
-    fun onlyTheLastAssistantMessageOfATurnInProgressKeepsStreaming() {
+    fun onlyTheFinalBlockOfTheLastAssistantMessageInProgressKeepsStreaming() {
         val messages = """[
             {"id":"a0","role":"assistant","content":[{"type":"text","text":"Old "}]},
             {"id":"u1","role":"user","content":[{"type":"text","text":"Next"}]},
             {"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "},{"type":"text","text":"Hel "}]}]"""
-        fun state(working: String) = initialState(
-            load("""{"session":{"messages":$messages},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"$working"}"""),
+        fun state(working: String, body: String = messages) = initialState(
+            load("""{"session":{"messages":$body},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"$working"}"""),
         )
 
         assertEquals(
             listOf(
                 AssistantText("a0/0", "a0", "Old", streaming = false),
                 UserMessage("u1", "Next"),
-                Thinking("a1/0", "a1", "Hmm ", streaming = true),
+                Thinking("a1/0", "a1", "Hmm", streaming = false),
                 AssistantText("a1/1", "a1", "Hel ", streaming = true),
             ),
             state("streaming_assistant_message").items,
@@ -113,6 +113,25 @@ class TranscriptTest {
                 AssistantText("a1/1", "a1", "Hel", streaming = false),
             ),
             state("idle").items,
+        )
+
+        val thinkingThenTool = """[
+            {"id":"a1","role":"assistant","content":[
+              {"type":"thinking","thinking":"Planning "},
+              {"type":"tool_use","id":"t1","name":"Execute","input":{"command":"ls"}}
+            ]}]"""
+        assertEquals(
+            listOf(
+                Thinking("a1/0", "a1", "Planning", streaming = false),
+                ToolRun("t1", "Execute", "Execute", "ls", ToolStatus.Running, null, "a1"),
+            ),
+            state("executing_tool", thinkingThenTool).items,
+        )
+
+        val thinkingOnly = """[{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Still "}]}]"""
+        assertEquals(
+            listOf(Thinking("a1/0", "a1", "Still ", streaming = true)),
+            state("thinking", thinkingOnly).items,
         )
     }
 
@@ -404,5 +423,82 @@ class TranscriptTest {
             """{"id":"u2","role":"user","content":[{"type":"image","source":{"type":"base64","data":"/9j/","mediaType":"image/png"}}]}""",
         ) as JsonObject
         assertEquals(listOf(UserMessage("u2", "", images = listOf(MessageImage("/9j/", "image/png")))), messageItems(message, "#0"))
+    }
+
+    @Test
+    fun reducerCapturesThinkingStartAndFreezesElapsedDurationOnStop() {
+        var state = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a1", 0, "Checking"), nowMs = 10_000L)
+        state = reduce(state, SessionEvent.ThinkingTextDelta("s1", "a1", 0, " files"), nowMs = 12_000L)
+        val live = state.items.single() as Thinking
+        assertEquals(10_000L, live.startedAtMs)
+        assertEquals(true, live.streaming)
+        assertEquals(null, live.durationMs)
+
+        val stopped = reduce(state, SessionEvent.AgentTurnCompleted("s1", "cancelled"), nowMs = 14_200L)
+        val frozen = stopped.items.filterIsInstance<Thinking>().single()
+        assertEquals(false, frozen.streaming)
+        assertEquals(4_200L, frozen.durationMs)
+        assertEquals(null, frozen.startedAtMs)
+
+        val afterMessage = reduce(
+            stopped,
+            SessionEvent.CreateMessage("s1", json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Checking files"}]}""")),
+            nowMs = 30_000L,
+        )
+        val preserved = afterMessage.items.filterIsInstance<Thinking>().single()
+        assertEquals(4_200L, preserved.durationMs)
+        assertEquals(null, preserved.startedAtMs)
+    }
+
+    @Test
+    fun thinkingUnderOneSecondLeavesDurationNullAndDaemonDurationWins() {
+        val shortStart = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a1", 0, "Quick"), nowMs = 10_000L)
+        val shortEnd = reduce(shortStart, SessionEvent.ThinkingTextComplete("s1", "a1", 0, durationMs = null), nowMs = 10_400L)
+        val shortItem = shortEnd.items.single() as Thinking
+        assertEquals(false, shortItem.streaming)
+        assertEquals(null, shortItem.durationMs)
+        assertEquals(null, shortItem.startedAtMs)
+
+        val daemonStart = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a2", 0, "Reported"), nowMs = 10_000L)
+        val daemonEnd = reduce(daemonStart, SessionEvent.ThinkingTextComplete("s1", "a2", 0, durationMs = 750L), nowMs = 15_000L)
+        val daemonItem = daemonEnd.items.single() as Thinking
+        assertEquals(750L, daemonItem.durationMs)
+        assertEquals(null, daemonItem.startedAtMs)
+    }
+
+    @Test
+    fun mergeThinkingTimingDropsOutageStartDoesNotRestartCompletedAndKeepsKnownDuration() {
+        val priorStreaming = listOf(Thinking("a1/0", "a1", "Working", streaming = true, startedAtMs = 10_000L))
+        val reloadedStillStreaming = listOf(Thinking("a1/0", "a1", "Working more", streaming = true, startedAtMs = 13_000L))
+        val kept = mergeThinkingTiming(priorStreaming, reloadedStillStreaming).single() as Thinking
+        assertEquals(true, kept.streaming)
+        assertEquals(null, kept.startedAtMs)
+        assertEquals(null, kept.durationMs)
+
+        val reloadedSettledUnknown = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = null))
+        val settledUnknown = mergeThinkingTiming(priorStreaming, reloadedSettledUnknown).single() as Thinking
+        assertEquals(false, settledUnknown.streaming)
+        assertEquals(null, settledUnknown.durationMs)
+        assertEquals(null, settledUnknown.startedAtMs)
+
+        val reloadedSettledAuthoritative = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = 2_400L))
+        val settledAuthoritative = mergeThinkingTiming(priorStreaming, reloadedSettledAuthoritative).single() as Thinking
+        assertEquals(false, settledAuthoritative.streaming)
+        assertEquals(2_400L, settledAuthoritative.durationMs)
+        assertEquals(null, settledAuthoritative.startedAtMs)
+
+        val priorCompleted = listOf(Thinking("a2/0", "a2", "Done", streaming = false, durationMs = 3_500L, startedAtMs = null))
+        val reloadedAsStreaming = listOf(Thinking("a2/0", "a2", "Done", streaming = true, durationMs = null, startedAtMs = 20_000L))
+        val stayedCompleted = mergeThinkingTiming(priorCompleted, reloadedAsStreaming).single() as Thinking
+        assertEquals(false, stayedCompleted.streaming)
+        assertEquals(3_500L, stayedCompleted.durationMs)
+        assertEquals(null, stayedCompleted.startedAtMs)
+
+        val priorCompletedNoDuration = listOf(Thinking("a3/0", "a3", "Quick", streaming = false, durationMs = null, startedAtMs = null))
+        val reloadedShortAsStreaming = listOf(Thinking("a3/0", "a3", "Quick", streaming = true, durationMs = null, startedAtMs = 20_000L))
+        val stayedCompletedNoDuration = mergeThinkingTiming(priorCompletedNoDuration, reloadedShortAsStreaming).single() as Thinking
+        assertEquals(false, stayedCompletedNoDuration.streaming)
+        assertEquals(null, stayedCompletedNoDuration.durationMs)
+        assertEquals(null, stayedCompletedNoDuration.startedAtMs)
     }
 }

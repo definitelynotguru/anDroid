@@ -39,6 +39,7 @@ data class GitAvailability(
     val hasPushable: Boolean = false,
     val hasUncommitted: Boolean = false,
     val remote: Remote? = null,
+    val hasRemote: Boolean = remote != null,
     val requestState: RequestState = RequestState.Unknown,
     /** The open PR or MR, only when it is an https link to [remote]'s host. */
     val requestUrl: String? = null,
@@ -46,8 +47,9 @@ data class GitAvailability(
     val abbreviation: String get() = (remote?.provider ?: Provider.GitHub).abbreviation
 
     fun allows(action: GitAction): Boolean = when (action) {
-        GitAction.Commit, GitAction.CommitAndPush -> hasUncommitted
-        GitAction.Push -> hasPushable
+        GitAction.Commit -> hasUncommitted
+        GitAction.CommitAndPush -> hasRemote && hasUncommitted
+        GitAction.Push -> hasRemote && hasPushable
         GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest ->
             remote != null && (requestState == RequestState.None || requestState == RequestState.Unavailable) && (hasUncommitted || hasCommitted)
         GitAction.CreateStackedPullRequest, GitAction.CreateStackedDraftPullRequest ->
@@ -57,10 +59,13 @@ data class GitAvailability(
 
     /** Desktop's split button: the first allowed action leads; with an open request, View replaces Create. */
     val order: List<GitAction>
-        get() = if (allows(GitAction.ViewPullRequest)) {
-            listOf(GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest, GitAction.Commit)
-        } else {
-            listOf(GitAction.CreatePullRequest, GitAction.CommitAndPush, GitAction.Push, GitAction.Commit, GitAction.CreateDraftPullRequest)
+        get() = when {
+            allows(GitAction.ViewPullRequest) ->
+                listOf(GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest, GitAction.Commit)
+            !hasRemote ->
+                listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest)
+            else ->
+                listOf(GitAction.CreatePullRequest, GitAction.CommitAndPush, GitAction.Push, GitAction.Commit, GitAction.CreateDraftPullRequest)
         }
 
     val primary: GitAction get() = order.firstOrNull(::allows) ?: order.first()
@@ -92,6 +97,7 @@ fun availabilityOf(diff: GitDiff?): GitAvailability {
         hasPushable = diff.pushableCommitCount?.let { it > 0 } ?: committed,
         hasUncommitted = diff.unstagedFiles.isNotEmpty(),
         remote = remote,
+        hasRemote = diff.remoteUrl != null,
         requestState = state,
         requestUrl = if (state == RequestState.Open && remote != null) trustedRequestUrl(diff.pullRequestStatus?.url?.value, remote) else null,
     )
