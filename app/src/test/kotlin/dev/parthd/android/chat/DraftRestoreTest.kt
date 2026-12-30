@@ -814,4 +814,77 @@ class DraftRestoreTest {
             chats.close(purge = false)
         }
     }
+
+    @Test
+    fun attachmentEditFromAnotherWindowDoesNotUnlockStaleEmptyComposerToOverwriteDraftStore(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        var showWindowA by mutableStateOf(true)
+        var showWindowB by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (showWindowA) {
+                            ChatScreen(chat, "Window A", onBack = {}, onArchived = {})
+                        }
+                        if (showWindowB) {
+                            ChatScreen(chat, "Window B", onBack = {}, onArchived = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive A")
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput("Pre-archive B")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive B" }
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+            assertTrue("central archive callback must clear pre-archive draft", store.get(key).isEmpty)
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Newer draft from A")
+            compose.waitUntil(5_000) { store.get(key).text == "Newer draft from A" }
+
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            val attachedId = chat.draft.await { it.pending == 0 && it.items.size == 1 }.items.single().id
+            compose.waitUntil(5_000) {
+                store.get(key).text == "Newer draft from A" && store.get(key).attachments.size == 1
+            }
+
+            chat.removeAttachment(attachedId)
+            chat.draft.await { it.items.isEmpty() }
+            compose.waitForIdle()
+            assertEquals("removing attachment from another window must not unlock Window B", "Newer draft from A", store.get(key).text)
+
+            showWindowB = false
+            compose.waitForIdle()
+            assertEquals("Window B disposing after another window's attachment edit must not wipe Window A's draft", "Newer draft from A", store.get(key).text)
+
+            showWindowA = false
+            compose.waitForIdle()
+            assertEquals("Window A's draft must survive disposal", "Newer draft from A", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
 }

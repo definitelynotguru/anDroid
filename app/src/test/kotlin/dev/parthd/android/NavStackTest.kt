@@ -383,11 +383,12 @@ class NavStackTest {
         )
         val stack = NavStack(listOf(Screen.Inbox, s1))
         for (move in moves) {
-            val router = NavRouter(stack, move, initialArchiveEventId = 7L)
+            val router = NavRouter(stack, move, initialArchiveEventId = 7L, initialArchiveEventEpoch = 42L)
             val saved = with(NavRouter.Saver) { SaverScope { true }.save(router) }!!
             val restored = NavRouter.Saver.restore(saved)!!
             assertEquals(stack, restored.stack)
             assertEquals(move, restored.pending)
+            assertEquals(42L, restored.lastReconciledArchiveEpoch)
             assertEquals(7L, restored.lastReconciledArchiveId)
         }
     }
@@ -593,19 +594,19 @@ class NavStackTest {
         val router = routerWith(listOf(otherWs, ws, agent), ended)
 
         val event = listOf(ArchiveEvent(1L, SessionKey(MachineId("box"), "o1")))
-        router.reconcileArchiveEvents(event)
+        router.reconcileArchiveEvents(10L, event)
         assertEquals(NavStack(listOf(otherWs, agent)), router.stack)
         assertEquals(listOf("chat box o1"), ended)
 
         val unresolvedEnded = mutableListOf<String>()
         val unresolved = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), unresolvedEnded)
-        unresolved.reconcileArchiveEvents(event)
+        unresolved.reconcileArchiveEvents(10L, event)
         assertEquals(NavStack(), unresolved.stack)
         assertEquals(emptyList<String>(), unresolvedEnded)
 
         val otherMachineEnded = mutableListOf<String>()
         val otherMachine = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", MachineId("other"))), otherMachineEnded)
-        otherMachine.reconcileArchiveEvents(event)
+        otherMachine.reconcileArchiveEvents(10L, event)
         assertEquals(1, otherMachine.screens.size)
         assertEquals(emptyList<String>(), otherMachineEnded)
     }
@@ -613,7 +614,13 @@ class NavStackTest {
     @Test
     fun archiveEventCursorPrunesAcrossRotationWithoutPruningLaterReopen() {
         val key = SessionKey(MachineId("box"), "s1")
-        val beforeRotation = NavRouter(NavStack(listOf(Screen.Inbox, s1)), initialArchiveEventId = 0L)
+        val oldEpoch = 100L
+        val newEpoch = 200L
+        val beforeRotation = NavRouter(
+            NavStack(listOf(Screen.Inbox, s1)),
+            initialArchiveEventId = 0L,
+            initialArchiveEventEpoch = oldEpoch,
+        )
         val saved = with(NavRouter.Saver) { SaverScope { true }.save(beforeRotation) }!!
 
         val closed = mutableListOf<String>()
@@ -621,23 +628,35 @@ class NavStackTest {
             bind(closeChat = { m, s -> closed += "${m.value}:$s" })
         }
         val events = listOf(ArchiveEvent(1L, key))
-        restored.reconcileArchiveEvents(events)
+        restored.reconcileArchiveEvents(oldEpoch, events)
         assertEquals(NavStack(listOf(Screen.Inbox)), restored.stack)
         assertEquals(listOf("box:s1"), closed)
+        assertEquals(oldEpoch, restored.lastReconciledArchiveEpoch)
         assertEquals(1L, restored.lastReconciledArchiveId)
 
         restored.requestPush(s1)
-        restored.reconcileArchiveEvents(events)
+        restored.reconcileArchiveEvents(oldEpoch, events)
         assertEquals(NavStack(listOf(Screen.Inbox, s1)), restored.stack)
 
-        val freshWindow = NavRouter(NavStack(listOf(s1)), initialArchiveEventId = events.last().id)
-        freshWindow.reconcileArchiveEvents(events)
+        val freshWindow = NavRouter(
+            NavStack(listOf(s1)),
+            initialArchiveEventId = events.last().id,
+            initialArchiveEventEpoch = oldEpoch,
+        )
+        freshWindow.reconcileArchiveEvents(oldEpoch, events)
         assertEquals(NavStack(listOf(s1)), freshWindow.stack)
 
-        val afterProcessDeath = NavRouter(NavStack(listOf(s1)), initialArchiveEventId = 5L)
-        afterProcessDeath.reconcileArchiveEvents(emptyList())
-        afterProcessDeath.reconcileArchiveEvents(events)
+        val savedFromDeadProcess = with(NavRouter.Saver) {
+            SaverScope { true }.save(
+                NavRouter(NavStack(listOf(s1)), initialArchiveEventId = 1L, initialArchiveEventEpoch = oldEpoch),
+            )
+        }!!
+        val afterProcessDeath = NavRouter.Saver.restore(savedFromDeadProcess)!!
+        assertEquals(oldEpoch, afterProcessDeath.lastReconciledArchiveEpoch)
+        assertEquals(1L, afterProcessDeath.lastReconciledArchiveId)
+        afterProcessDeath.reconcileArchiveEvents(newEpoch, events)
         assertEquals(NavStack(), afterProcessDeath.stack)
+        assertEquals(newEpoch, afterProcessDeath.lastReconciledArchiveEpoch)
         assertEquals(1L, afterProcessDeath.lastReconciledArchiveId)
     }
 }

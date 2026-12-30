@@ -195,6 +195,7 @@ internal class NavRouter(
     initial: NavStack = NavStack(),
     pending: PendingMove? = null,
     initialArchiveEventId: Long = 0L,
+    initialArchiveEventEpoch: Long = 0L,
     private var closeChat: (machineId: MachineId, sessionId: String) -> Unit = { _, _ -> },
     private var clearSearch: () -> Unit = {},
     private var onLogOut: () -> Unit = {},
@@ -205,6 +206,9 @@ internal class NavRouter(
         private set
 
     var pending by mutableStateOf(pending)
+        private set
+
+    var lastReconciledArchiveEpoch: Long = initialArchiveEventEpoch
         private set
 
     var lastReconciledArchiveId: Long = initialArchiveEventId.coerceAtLeast(0L)
@@ -251,7 +255,11 @@ internal class NavRouter(
     fun requestRemoveSession(key: SessionKey, refreshSessions: Boolean = false): Boolean =
         request(PendingMove.RemoveSession(key, refreshSessions))
 
-    fun reconcileArchiveEvents(events: List<ArchiveEvent>) {
+    fun reconcileArchiveEvents(epoch: Long, events: List<ArchiveEvent>) {
+        if (lastReconciledArchiveEpoch != epoch) {
+            lastReconciledArchiveEpoch = epoch
+            lastReconciledArchiveId = 0L
+        }
         val latest = events.lastOrNull()?.id ?: 0L
         if (lastReconciledArchiveId > latest) {
             lastReconciledArchiveId = 0L
@@ -357,6 +365,7 @@ internal class NavRouter(
             save = { router ->
                 val out = ArrayList<String>()
                 val screenTokens = router.stack.screens.flatMap(::savedScreen)
+                out += router.lastReconciledArchiveEpoch.toString()
                 out += router.lastReconciledArchiveId.toString()
                 out += screenTokens.size.toString()
                 out += screenTokens
@@ -364,11 +373,17 @@ internal class NavRouter(
                 out
             },
             restore = { saved ->
-                val lastArchiveId = saved.getOrNull(0)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                val count = saved.getOrNull(1)?.toIntOrNull()?.coerceIn(0, (saved.size - 2).coerceAtLeast(0)) ?: 0
-                val screens = if (count > 0) restoredScreens(saved.subList(2, 2 + count)) else emptyList()
-                val move = if (2 + count < saved.size) restoredMove(saved.subList(2 + count, saved.size)) else null
-                NavRouter(NavStack(screens), move, initialArchiveEventId = lastArchiveId)
+                val lastArchiveEpoch = saved.getOrNull(0)?.toLongOrNull() ?: 0L
+                val lastArchiveId = saved.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val count = saved.getOrNull(2)?.toIntOrNull()?.coerceIn(0, (saved.size - 3).coerceAtLeast(0)) ?: 0
+                val screens = if (count > 0) restoredScreens(saved.subList(3, 3 + count)) else emptyList()
+                val move = if (3 + count < saved.size) restoredMove(saved.subList(3 + count, saved.size)) else null
+                NavRouter(
+                    NavStack(screens),
+                    move,
+                    initialArchiveEventId = lastArchiveId,
+                    initialArchiveEventEpoch = lastArchiveEpoch,
+                )
             },
         )
 

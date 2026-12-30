@@ -387,12 +387,7 @@ private fun ChatScreenBody(
     var clearedArchiveGeneration by remember(controller) { mutableStateOf(controller.archiveGeneration.value) }
     var awaitingPostArchiveEdit by remember(controller) { mutableStateOf(false) }
     DisposableEffect(controller) {
-        val dispose = controller.onAttachmentEdit {
-            restoredRetry = null
-            if (controller.archiveGeneration.value == clearedArchiveGeneration) {
-                awaitingPostArchiveEdit = false
-            }
-        }
+        val dispose = controller.onAttachmentEdit { restoredRetry = null }
         onDispose(dispose)
     }
     val clearArchivedDraft: (Long) -> Unit = { generation ->
@@ -439,6 +434,18 @@ private fun ChatScreenBody(
             awaitingPostArchiveEdit = false
             restoredRetry = null
             if (current.isBlank()) firstTurnInComposer = null
+        }
+    }
+    val onAttach: (() -> List<PickedFile>, () -> Unit) -> Unit = remember(controller) {
+        { resolve, release ->
+            awaitingPostArchiveEdit = false
+            controller.attachLater(resolve, release)
+        }
+    }
+    val onRemoveAttachment: (String) -> Unit = remember(controller) {
+        { id ->
+            awaitingPostArchiveEdit = false
+            controller.removeAttachment(id)
         }
     }
     val pendingRestored by controller.restoredDrafts.collectAsStateWithLifecycle()
@@ -889,7 +896,7 @@ private fun ChatScreenBody(
                 ready = currentReady,
                 showStop = showStop,
                 controls = {
-                    AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = controller::attachLater)
+                    AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = { onAttach(it, {}) })
                     val settings = state.settings
                     if (settings != null) {
                         ModelChip(
@@ -951,12 +958,12 @@ private fun ChatScreenBody(
                 attachments = if (attached.items.isEmpty() && attached.skipped == null) {
                     null
                 } else {
-                    { AttachmentStrip(attached, imagesBlockedModel, pdfsBlockedModel, controller::removeAttachment) }
+                    { AttachmentStrip(attached, imagesBlockedModel, pdfsBlockedModel, onRemoveAttachment) }
                 },
                 noImagesModel = imagesBlockedModel,
                 hasAttachments = attached.items.isNotEmpty(),
                 noPdfsModel = pdfsBlockedModel,
-                onPasteImages = { paste -> controller.attachLater({ paste.images.map { currentContext.picked(it.uri, it.mimeType) } }, paste::release) },
+                onPasteImages = { paste -> onAttach({ paste.images.map { currentContext.picked(it.uri, it.mimeType) } }, paste::release) },
             )
         }
     }
@@ -1110,10 +1117,10 @@ private fun ChatScreenBody(
         }
         }
         val addPhotosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
-            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+            if (uris.isNotEmpty()) onAttach({ uris.map { context.picked(it) } }, {})
         }
         val addFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+            if (uris.isNotEmpty()) onAttach({ uris.map { context.picked(it) } }, {})
         }
         var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
         val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
@@ -1122,7 +1129,7 @@ private fun ChatScreenBody(
             if (path != null) {
                 val file = java.io.File(path)
                 if (captured && file.exists() && file.length() > 0L) {
-                    controller.attachLater({ listOf(cameraPhotoToPickedFile(file)) }, release = { file.delete() })
+                    onAttach({ listOf(cameraPhotoToPickedFile(file)) }, { file.delete() })
                 } else {
                     file.delete()
                 }

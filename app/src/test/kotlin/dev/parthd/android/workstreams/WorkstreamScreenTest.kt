@@ -357,8 +357,8 @@ class WorkstreamScreenTest {
         try {
             compose.setContent {
                 val archiveEvents by chats.archiveEvents.collectAsState()
-                LaunchedEffect(archiveEvents, router) {
-                    router.reconcileArchiveEvents(archiveEvents)
+                LaunchedEffect(archiveEvents, router, chats.archiveStreamEpoch) {
+                    router.reconcileArchiveEvents(chats.archiveStreamEpoch, archiveEvents)
                 }
                 FactoryTheme {
                     CompositionLocalProvider(LocalSessionDraftStore provides drafts) {

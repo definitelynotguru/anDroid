@@ -169,7 +169,10 @@ class MainActivity : ComponentActivity() {
                     val myTaskId = taskId.coerceAtLeast(0)
                     val saved = rememberSaveableStateHolder()
                     val router = rememberSaveable(saver = NavRouter.Saver) {
-                        NavRouter(initialArchiveEventId = session.chats.archiveEvents.value.lastOrNull()?.id ?: 0L)
+                        NavRouter(
+                            initialArchiveEventId = session.chats.archiveEvents.value.lastOrNull()?.id ?: 0L,
+                            initialArchiveEventEpoch = session.chats.archiveStreamEpoch,
+                        )
                     }
                     SideEffect {
                         router.bind(
@@ -244,8 +247,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val archiveEvents by session.chats.archiveEvents.collectAsStateWithLifecycle()
-                    LaunchedEffect(archiveEvents, router) {
-                        router.reconcileArchiveEvents(archiveEvents)
+                    LaunchedEffect(archiveEvents, router, session.chats.archiveStreamEpoch) {
+                        router.reconcileArchiveEvents(session.chats.archiveStreamEpoch, archiveEvents)
                     }
                     val actionErrors by session.chats.actionErrors.collectAsStateWithLifecycle()
                     LaunchedEffect(actionErrors) {

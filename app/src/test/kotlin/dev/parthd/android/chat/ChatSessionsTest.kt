@@ -473,9 +473,9 @@ class ChatSessionsTest {
             closeChat = { m, s -> closedTwo += "${m.value}:$s" },
         )
 
-        routerOne.reconcileArchiveEvents(sessions.archiveEvents.value)
-        routerOne.reconcileArchiveEvents(sessions.archiveEvents.value)
-        routerTwo.reconcileArchiveEvents(sessions.archiveEvents.value)
+        routerOne.reconcileArchiveEvents(sessions.archiveStreamEpoch, sessions.archiveEvents.value)
+        routerOne.reconcileArchiveEvents(sessions.archiveStreamEpoch, sessions.archiveEvents.value)
+        routerTwo.reconcileArchiveEvents(sessions.archiveStreamEpoch, sessions.archiveEvents.value)
         assertEquals(NavStack(listOf(Screen.Settings)), routerOne.stack)
         assertEquals(listOf("box:s-buried"), closedOne)
         assertEquals(NavStack(), routerTwo.stack)
@@ -483,7 +483,7 @@ class ChatSessionsTest {
 
         // Reopening after remote unarchive (even without any daemon snapshot) does not re-prune.
         routerTwo.requestShowSession(OpenSession(MachineId("box"), "s-buried", "Buried"))
-        routerTwo.reconcileArchiveEvents(sessions.archiveEvents.value)
+        routerTwo.reconcileArchiveEvents(sessions.archiveStreamEpoch, sessions.archiveEvents.value)
         assertEquals(1, routerTwo.screens.size)
 
         sessions.close(purge = false)

@@ -2050,6 +2050,7 @@ class ChatSessions(
     private val accountId: String? = null,
     private val loadTimeout: Duration = ChatController.LOAD_TIMEOUT,
     private val replacementLookupTimeout: Duration = REPLACEMENT_LOOKUP_TIMEOUT,
+    val archiveStreamEpoch: Long = UUID.randomUUID().mostSignificantBits.let { if (it == 0L) 1L else it },
 ) {
     private val open = mutableMapOf<SessionKey, ChatController>()
 
