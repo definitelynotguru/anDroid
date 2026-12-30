@@ -42,7 +42,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,9 +104,22 @@ internal const val SCROLL_FADE_TAG = "scroll fade"
 
 internal class DisclosureAnchor(
     val viewportTop: () -> Float,
-    val userScrollEpoch: () -> Int,
+    val viewportHeight: () -> Float,
+    val topPadding: () -> Float,
+    val bottomPadding: () -> Float,
     val scrollBy: suspend (Float) -> Float,
-)
+) {
+    private var nextToken = 0
+    private var activeToken = 0
+
+    fun beginAnchor(): Int = (++nextToken).also { activeToken = it }
+
+    fun isActive(token: Int): Boolean = token != 0 && activeToken == token
+
+    fun cancel() {
+        activeToken = 0
+    }
+}
 
 internal val LocalDisclosureAnchor = staticCompositionLocalOf<DisclosureAnchor?> { null }
 internal val LocalThinkingClock = staticCompositionLocalOf<() -> Long> { System::currentTimeMillis }
@@ -314,9 +326,10 @@ private fun ThinkingRow(item: TranscriptItem.Thinking) {
     val colors = FactoryTheme.colors
     val animate = LocalAnimate.current
     val clock = LocalThinkingClock.current
-    val startedAt = remember(item.key) { if (item.streaming) clock() else null }
-    var stoppedDurationMs by rememberSaveable(item.key) { mutableStateOf<Long?>(null) }
-    var elapsed by remember(item.key) { mutableLongStateOf(0L) }
+    val startedAt = item.startedAtMs
+    var elapsed by remember(item.key, startedAt) {
+        mutableLongStateOf(if (item.streaming && startedAt != null) (clock() - startedAt).coerceAtLeast(0L) else 0L)
+    }
     if (item.streaming && animate && startedAt != null) {
         LaunchedEffect(item.key, startedAt) {
             while (true) {
@@ -325,18 +338,9 @@ private fun ThinkingRow(item: TranscriptItem.Thinking) {
             }
         }
     }
-    val effectiveStoppedMs = if (!item.streaming && item.durationMs == null && startedAt != null) {
-        stoppedDurationMs ?: maxOf(elapsed, (clock() - startedAt).coerceAtLeast(0L))
-    } else {
-        stoppedDurationMs
-    }
-    if (effectiveStoppedMs != stoppedDurationMs) {
-        SideEffect { stoppedDurationMs = effectiveStoppedMs }
-    }
-    val durationMs = item.durationMs ?: effectiveStoppedMs?.takeIf { it >= 1_000L }
     val label = when {
         item.streaming -> if (elapsed >= 1_000) stringResource(R.string.chat_thinking_for, formatDuration(elapsed)) else stringResource(R.string.chat_thinking)
-        durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(durationMs))
+        item.durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(item.durationMs))
         else -> stringResource(R.string.chat_thought)
     }
     Disclosure(label = buildAnnotatedString { append(label) }, icon = null, running = item.streaming, showSpinner = false) {
@@ -432,25 +436,42 @@ private fun Disclosure(
     var open by rememberSaveable { mutableStateOf(false) }
     val visibility = remember { MutableTransitionState(open) }
     visibility.targetState = open
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var headerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var anchorTargetY by remember { mutableFloatStateOf(Float.NaN) }
-    var anchorSeq by remember { mutableIntStateOf(0) }
+    var anchorExpanding by remember { mutableStateOf(false) }
+    var anchorToken by remember { mutableIntStateOf(0) }
     if (anchor != null) {
-        LaunchedEffect(anchorSeq) {
-            if (anchorSeq == 0) return@LaunchedEffect
+        LaunchedEffect(anchor, anchorToken) {
+            if (anchorToken == 0) return@LaunchedEffect
             val targetY = anchorTargetY
             if (targetY.isNaN()) return@LaunchedEffect
-            val startEpoch = anchor.userScrollEpoch()
-            while (true) {
+            val expanding = anchorExpanding
+            var settledFrames = 0
+            while (anchor.isActive(anchorToken)) {
                 withFrameNanos {}
-                if (anchor.userScrollEpoch() != startEpoch) break
+                if (!anchor.isActive(anchorToken)) break
                 val coords = headerCoords?.takeIf { it.isAttached } ?: break
                 val currentY = coords.positionInRoot().y - anchor.viewportTop()
-                val delta = targetY - currentY
-                val settled = visibility.isIdle && visibility.currentState == open
+                val desiredY = if (expanding) {
+                    val viewportHeight = anchor.viewportHeight()
+                    if (viewportHeight > 0f) {
+                        val rowHeight = rowCoords?.takeIf { it.isAttached }?.size?.height?.toFloat() ?: coords.size.height.toFloat()
+                        val topBound = minOf(targetY, anchor.topPadding()).coerceAtLeast(0f)
+                        val bottomBound = (viewportHeight - anchor.bottomPadding()).coerceAtLeast(topBound)
+                        val maxY = (bottomBound - rowHeight).coerceAtLeast(topBound)
+                        targetY.coerceIn(topBound, maxY)
+                    } else {
+                        targetY
+                    }
+                } else {
+                    targetY
+                }
+                val delta = desiredY - currentY
+                val settled = visibility.isIdle && visibility.currentState == expanding
                 if (abs(delta) >= 0.5f) {
                     val consumed = anchor.scrollBy(delta)
-                    if (settled && abs(consumed) < 0.5f) break
+                    if (settled && (abs(consumed) < 0.5f || ++settledFrames >= 2)) break
                 } else if (settled) {
                     break
                 }
@@ -463,7 +484,7 @@ private fun Disclosure(
     val base = FactoryTheme.type.mono.copy(color = colors.textSecondary)
     val brush = shimmer(colors.textSecondary, running)
     val style: TextStyle = if (brush != null) base.copy(brush = brush) else base
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().onGloballyPositioned { rowCoords = it }) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -471,16 +492,18 @@ private fun Disclosure(
                 .onGloballyPositioned { headerCoords = it }
                 .background(if (pressed) colors.hover else Color.Transparent, FactoryTheme.shapes.surface)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                    val nextOpen = !open
                     val liveY = if (anchor != null) {
                         headerCoords?.takeIf { it.isAttached }?.let { it.positionInRoot().y - anchor.viewportTop() }
                     } else {
                         null
                     }
-                    if (liveY != null) {
+                    if (anchor != null && liveY != null) {
                         anchorTargetY = liveY
-                        anchorSeq++
+                        anchorExpanding = nextOpen
+                        anchorToken = anchor.beginAnchor()
                     }
-                    open = !open
+                    open = nextOpen
                 }
                 .padding(horizontal = if (nested) 4.dp else 2.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

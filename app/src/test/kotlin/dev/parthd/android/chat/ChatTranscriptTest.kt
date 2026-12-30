@@ -35,11 +35,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.FoldPosture
+import dev.parthd.android.LocalFoldPosture
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ReadyStretch
+import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -573,12 +578,104 @@ class ChatTranscriptTest {
     }
 
     @Test
+    fun expandingNewestDisclosureAtBottomKeepsHeaderAndExpandedBodyVisible() {
+        val longOutput = (1..40).joinToString("\n") { "bottom output line $it" }
+        val longThought = (1..40).joinToString("\n\n") { "Bottom reasoning step $it with detail." }
+        val tool = TranscriptItem.ToolRun("t-bottom", "Execute", "Execute", "cat tail.log", ToolStatus.Done, result = longOutput)
+        val thinking = TranscriptItem.Thinking("th-bottom", "m-tail", longThought, streaming = false, durationMs = 3_000L)
+        val items = messages(30) + thinking + tool
+        showTranscript { items }
+        compose.waitForIdle()
+
+        val toolNode = compose.onNodeWithText("Execute cat tail.log")
+        toolNode.performClick()
+        compose.waitForIdle()
+
+        val toolBounds = toolNode.getBoundsInRoot()
+        val bodyBounds = compose.onNodeWithText("bottom output line 1", substring = true).assertIsDisplayed().getBoundsInRoot()
+        assertTrue("bottom tool header must stay inside viewport top: $toolBounds", toolBounds.top >= 0.dp)
+        assertTrue("expanded tool body must be visible inside 640dp viewport: $bodyBounds", bodyBounds.top >= toolBounds.bottom && bodyBounds.top < 640.dp && bodyBounds.bottom <= 640.dp)
+
+        toolNode.performClick()
+        compose.waitForIdle()
+
+        val thoughtNode = compose.onNodeWithText("Thought for 3s")
+        thoughtNode.performClick()
+        compose.waitForIdle()
+
+        val thoughtBounds = thoughtNode.getBoundsInRoot()
+        val thoughtBodyBounds = compose.onNodeWithText("Bottom reasoning step 1 with detail.").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("bottom thought header must stay inside viewport top: $thoughtBounds", thoughtBounds.top >= 0.dp)
+        assertTrue("expanded thought body must be visible inside 640dp viewport: $thoughtBodyBounds", thoughtBodyBounds.top >= thoughtBounds.bottom && thoughtBodyBounds.top < 640.dp && thoughtBodyBounds.bottom <= 640.dp)
+    }
+
+    @Test
+    fun rapidAlternatingDisclosureTapsSettleWithoutOscillation() {
+        val longOutput = (1..40).joinToString("\n") { "run output line $it" }
+        val toolA = TranscriptItem.ToolRun("t-a", "Execute", "Execute", "cmd alpha", ToolStatus.Done, result = longOutput)
+        val toolB = TranscriptItem.ToolRun("t-b", "Execute", "Execute", "cmd beta", ToolStatus.Done, result = longOutput)
+        val items = messages(30) + toolA + toolB + messages(4).mapIndexed { i, m -> m.copy(key = "tail-$i", text = "Tail $i") }
+        showTranscript { items }
+        compose.waitForIdle()
+
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Execute cmd alpha").performClick()
+            compose.mainClock.advanceTimeBy(48L)
+            compose.onNodeWithText("Execute cmd beta").performClick()
+            compose.mainClock.advanceTimeBy(48L)
+            compose.onNodeWithText("Execute cmd alpha").performClick()
+            compose.mainClock.advanceTimeBy(600L)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+
+        val betaHeader = compose.onNodeWithText("Execute cmd beta").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("second disclosure header stayed inside viewport: $betaHeader", betaHeader.top >= 0.dp && betaHeader.bottom <= 640.dp)
+        val settledY = betaHeader.top
+        compose.mainClock.advanceTimeBy(200L)
+        compose.waitForIdle()
+        val afterY = compose.onNodeWithText("Execute cmd beta").getBoundsInRoot().top
+        assertTrue("disclosure kept oscillating after settling: before=$settledY after=$afterY", kotlin.math.abs((afterY - settledY).value) < 1f)
+    }
+
+    @Test
+    fun jumpToLatestDuringActiveDisclosureExpansionIsNotUndoneByAnchor() {
+        val longOutput = (1..50).joinToString("\n") { "scrollback line $it" }
+        val tool = TranscriptItem.ToolRun("t-jump", "Execute", "Execute", "cat jump.log", ToolStatus.Done, result = longOutput)
+        val tail = (0 until 12).map { TranscriptItem.UserMessage("tail-$it", "Newest $it") }
+        val items = messages(20) + tool + tail
+        showTranscript { items }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown(startY = 120f, endY = 420f) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+        compose.onNodeWithText("Execute cat jump.log").assertIsDisplayed()
+
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Execute cat jump.log").performClick()
+            compose.mainClock.advanceTimeBy(64L)
+            compose.onNodeWithContentDescription("Jump to latest").performClick()
+            compose.mainClock.advanceTimeBy(600L)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Newest 11").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Jump to latest").assertCountEquals(0)
+    }
+
+    @Test
     fun stoppedThinkingRowPreservesElapsedDuration() {
         var now = 10_000L
-        var item by mutableStateOf(TranscriptItem.Thinking("th-stop", "m1", "Checking files", streaming = true, durationMs = null))
+        var state by mutableStateOf(reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "m1", 0, "Checking files"), nowMs = now))
         compose.setContent {
             CompositionLocalProvider(LocalThinkingClock provides { now }) {
-                FactoryTheme { Box(Modifier.width(360.dp)) { TranscriptRow(item) } }
+                FactoryTheme { Box(Modifier.width(360.dp)) { TranscriptRow(state.items.filterIsInstance<TranscriptItem.Thinking>().single()) } }
             }
         }
         compose.onNodeWithText("Thinking").assertIsDisplayed()
@@ -589,7 +686,7 @@ class ChatTranscriptTest {
         compose.onNodeWithText("Thinking for 4s").assertIsDisplayed()
 
         now += 200L
-        item = item.copy(streaming = false)
+        state = reduce(state, SessionEvent.AgentTurnCompleted("s1", "cancelled"), nowMs = now)
         compose.waitForIdle()
         compose.onNodeWithText("Thought for 4s").assertIsDisplayed()
 
@@ -602,22 +699,104 @@ class ChatTranscriptTest {
     @Test
     fun stoppedThinkingUnderOneSecondAndHistoricalThinkingShowPlainThought() {
         var now = 10_000L
-        var shortStreaming by mutableStateOf(TranscriptItem.Thinking("th-short", "m1", "Quick", streaming = true, durationMs = null))
+        var shortState by mutableStateOf(reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "m1", 0, "Quick"), nowMs = now))
         val historical = TranscriptItem.Thinking("th-hist", "m2", "Loaded from disk", streaming = false, durationMs = null)
         compose.setContent {
             CompositionLocalProvider(LocalThinkingClock provides { now }) {
                 FactoryTheme {
                     Column(Modifier.width(360.dp)) {
-                        TranscriptRow(shortStreaming)
+                        TranscriptRow(shortState.items.single())
                         TranscriptRow(historical)
                     }
                 }
             }
         }
         now += 400L
-        shortStreaming = shortStreaming.copy(streaming = false)
+        shortState = reduce(shortState, SessionEvent.ThinkingTextComplete("s1", "m1", 0, durationMs = null), nowMs = now)
         compose.waitForIdle()
         compose.onAllNodesWithText("Thought").assertCountEquals(2)
+    }
+
+    @Test
+    fun scrollingAwayAndReturningToThinkingRowPreservesStartAndFinalDuration() {
+        var now = 10_000L
+        var state by mutableStateOf(reduce(SessionState(items = messages(40)), SessionEvent.ThinkingTextDelta("s1", "m-live", 0, "Deep trace"), nowMs = now))
+        compose.setContent {
+            CompositionLocalProvider(LocalThinkingClock provides { now }) {
+                FactoryTheme { Box(Modifier.size(360.dp, 640.dp)) { Transcript(state.transcript, showWorking = false, workingState = "thinking") } }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Thinking").assertIsDisplayed()
+
+        repeat(4) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Thinking", substring = true).assertCountEquals(0)
+
+        now += 5_000L
+        repeat(4) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeUp() } }
+        compose.waitForIdle()
+        compose.onNodeWithText("Thinking for 5s").assertIsDisplayed()
+
+        now += 2_000L
+        state = reduce(state, SessionEvent.AgentTurnCompleted("s1", "cancelled"), nowMs = now)
+        compose.waitForIdle()
+        compose.onNodeWithText("Thought for 7s").assertIsDisplayed()
+    }
+
+    @Test
+    fun stoppingThinkingWhileChangesPaneIsOpenFreezesDurationAtStopTime() {
+        var now = 10_000L
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val diff = """{"success":true,"data":{"diff":"","branch":"main","baseBranch":"main","unstagedFiles":[{"path":"A.kt","additions":1,"deletions":0,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":0}}"""
+            val daemon = ScriptedDaemon("[]", gitDiff = diff)
+            val connection = runBlocking { daemons.connect(daemon) }
+            val controller = ChatController(
+                "box",
+                SESSION,
+                MutableStateFlow(mapOf(MachineId("box") to connection)),
+                syntheticCredentials,
+                broker,
+                scope,
+                thinkingClock = { now },
+            )
+            try {
+                runBlocking { controller.status.await { it == ChatStatus.Ready } }
+                compose.setContent {
+                    val hingePx = with(LocalDensity.current) { 336.dp.roundToPx() }
+                    FactoryTheme(dark = true) {
+                        CompositionLocalProvider(LocalFoldPosture provides FoldPosture.Tabletop(hingePx, hingePx)) {
+                            Box(Modifier.size(841.dp, 673.dp)) {
+                                ChatScreen(controller, "Thinking while Changes open", onBack = {})
+                            }
+                        }
+                    }
+                }
+                compose.waitForIdle()
+
+                daemon.notify("""{"type":"thinking_text_delta","messageId":"m-hide","blockIndex":0,"textDelta":"Inspecting diff"}""")
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Thinking").fetchSemanticsNodes().isNotEmpty() }
+
+                compose.waitUntil(5_000) { compose.onAllNodesWithTag(TABLETOP_CHANGES_TAG).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag(TABLETOP_CHANGES_TAG).performClick()
+                compose.waitForIdle()
+                compose.onAllNodesWithText("Thinking", substring = true).assertCountEquals(0)
+
+                now += 4_000L
+                daemon.notify("""{"type":"agent_turn_completed","reason":"cancelled","turnId":"t-hide"}""")
+                compose.waitUntil(5_000) {
+                    controller.state.value.items.filterIsInstance<TranscriptItem.Thinking>().singleOrNull()?.streaming == false
+                }
+
+                now += 30_000L
+                compose.onNodeWithText("Chat").performClick()
+                compose.waitForIdle()
+                compose.onNodeWithText("Thought for 4s").assertIsDisplayed()
+            } finally {
+                controller.close()
+            }
+        }
     }
 
     @Test

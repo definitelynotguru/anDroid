@@ -356,6 +356,50 @@ class ChangesPaneTest {
         assertCommitAndPushDoesNotEllipsize(width = 320.dp, fontScale = 2.0f)
     }
 
+    @Test
+    fun compactImeHeightStackedBranchActionsRemainVisibleAndReadable() {
+        val openPrDirty = onMaster.copy(
+            branch = "feature/compact-ime-stacked-branch",
+            baseBranch = "main",
+            defaultBranch = NonBlankString("main"),
+            remoteUrl = NonBlankString("git@github.com:owner/repo.git"),
+            pullRequestStatus = PullRequestStatus("open", url = NonBlankString("https://github.com/owner/repo/pull/7")),
+        )
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(openPrDirty, scopesOf(openPrDirty))))
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.5f)) {
+                FactoryTheme {
+                    Box(Modifier.width(320.dp).height(360.dp)) {
+                        ChangesPane(state, working = false, onRefresh = {}, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val viewportHeightPx = with(compose.density) { 360.dp.toPx() }
+        val branchBounds = compose.onNodeWithText("feature/compact-ime-stacked-branch").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val actionNode = compose.onNodeWithText("Commit and push").assertIsDisplayed().fetchSemanticsNode()
+        val actionBounds = actionNode.boundsInRoot
+        assertTrue(
+            "expected action row stacked below branch row: branch=$branchBounds action=$actionBounds",
+            actionBounds.top >= branchBounds.bottom - 1f,
+        )
+        assertTrue(
+            "expected stacked action inside compact 360dp viewport: action=$actionBounds viewportHeightPx=$viewportHeightPx",
+            actionBounds.bottom <= viewportHeightPx + 1f,
+        )
+        val layouts = mutableListOf<TextLayoutResult>()
+        actionNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertTrue("expected text layout result", layouts.isNotEmpty())
+        val layout = layouts.first()
+        for (line in 0 until layout.lineCount) {
+            assertFalse("Commit and push ellipsized on line $line in compact IME height", layout.isLineEllipsized(line))
+        }
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+    }
+
     private fun assertCommitAndPushDoesNotEllipsize(width: Dp, fontScale: Float) {
         val label = "Commit and push"
         val openPrDirty = onMaster.copy(

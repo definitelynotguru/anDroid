@@ -405,4 +405,58 @@ class TranscriptTest {
         ) as JsonObject
         assertEquals(listOf(UserMessage("u2", "", images = listOf(MessageImage("/9j/", "image/png")))), messageItems(message, "#0"))
     }
+
+    @Test
+    fun reducerCapturesThinkingStartAndFreezesElapsedDurationOnStop() {
+        var state = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a1", 0, "Checking"), nowMs = 10_000L)
+        state = reduce(state, SessionEvent.ThinkingTextDelta("s1", "a1", 0, " files"), nowMs = 12_000L)
+        val live = state.items.single() as Thinking
+        assertEquals(10_000L, live.startedAtMs)
+        assertEquals(true, live.streaming)
+        assertEquals(null, live.durationMs)
+
+        val stopped = reduce(state, SessionEvent.AgentTurnCompleted("s1", "cancelled"), nowMs = 14_200L)
+        val frozen = stopped.items.filterIsInstance<Thinking>().single()
+        assertEquals(false, frozen.streaming)
+        assertEquals(4_200L, frozen.durationMs)
+        assertEquals(null, frozen.startedAtMs)
+
+        val afterMessage = reduce(
+            stopped,
+            SessionEvent.CreateMessage("s1", json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Checking files"}]}""")),
+            nowMs = 30_000L,
+        )
+        val preserved = afterMessage.items.filterIsInstance<Thinking>().single()
+        assertEquals(4_200L, preserved.durationMs)
+        assertEquals(null, preserved.startedAtMs)
+    }
+
+    @Test
+    fun thinkingUnderOneSecondLeavesDurationNullAndDaemonDurationWins() {
+        val shortStart = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a1", 0, "Quick"), nowMs = 10_000L)
+        val shortEnd = reduce(shortStart, SessionEvent.ThinkingTextComplete("s1", "a1", 0, durationMs = null), nowMs = 10_400L)
+        val shortItem = shortEnd.items.single() as Thinking
+        assertEquals(false, shortItem.streaming)
+        assertEquals(null, shortItem.durationMs)
+        assertEquals(null, shortItem.startedAtMs)
+
+        val daemonStart = reduce(SessionState(), SessionEvent.ThinkingTextDelta("s1", "a2", 0, "Reported"), nowMs = 10_000L)
+        val daemonEnd = reduce(daemonStart, SessionEvent.ThinkingTextComplete("s1", "a2", 0, durationMs = 750L), nowMs = 15_000L)
+        val daemonItem = daemonEnd.items.single() as Thinking
+        assertEquals(750L, daemonItem.durationMs)
+        assertEquals(null, daemonItem.startedAtMs)
+    }
+
+    @Test
+    fun mergeThinkingTimingPreservesStartAcrossReloadAndFreezesWhenSettled() {
+        val priorStreaming = listOf(Thinking("a1/0", "a1", "Working", streaming = true, startedAtMs = 10_000L))
+        val reloadedStillStreaming = listOf(Thinking("a1/0", "a1", "Working more", streaming = true, startedAtMs = 13_000L))
+        val kept = mergeThinkingTiming(priorStreaming, reloadedStillStreaming, nowMs = 13_000L).single() as Thinking
+        assertEquals(10_000L, kept.startedAtMs)
+
+        val reloadedSettled = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = null))
+        val frozen = mergeThinkingTiming(priorStreaming, reloadedSettled, nowMs = 14_500L).single() as Thinking
+        assertEquals(4_500L, frozen.durationMs)
+        assertEquals(null, frozen.startedAtMs)
+    }
 }

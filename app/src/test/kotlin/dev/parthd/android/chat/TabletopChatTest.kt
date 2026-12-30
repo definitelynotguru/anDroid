@@ -1186,19 +1186,18 @@ class TabletopChatTest {
         compose.waitForIdle()
         compose.onNode(hasText("Changes") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
 
-        // Run the lead git action from the Changes header -> panel closes back to Chat showing the action row.
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Commit and push").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Commit and push").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Commit").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Commit").performClick()
         compose.waitUntil(5_000) { daemon.calls.any { it.first == "daemon.add_user_message" } }
         val markerCall = daemon.calls.first { it.first == "daemon.add_user_message" }.second
         val markerText = markerCall["text"]?.toString() ?: ""
         daemon.notify("""{"type":"create_message","message":{"id":"git-1","role":"user","visibility":"user_only","content":[{"type":"text","text":$markerText}]}}""")
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Committing and pushing changes", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Committing changes", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
 
         compose.onNode(hasText("Chat") and hasAnyAncestor(hasTestTag(TABLETOP_SWITCH_TAG))).assertIsSelected()
         assertEquals(0, compose.onAllNodesWithTag(PANEL_TAG).fetchSemanticsNodes().size)
-        compose.onNodeWithText("Committing and pushing changes", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Committing changes", substring = true).assertIsDisplayed()
     }
 
     @Test

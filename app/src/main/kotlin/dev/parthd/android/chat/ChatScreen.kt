@@ -56,7 +56,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -145,6 +144,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private val ColumnWidth = 768.dp
+private val TranscriptVerticalPadding = 14.dp
 private val MinSuggestionMenuHeight = 104.dp
 private val MinSuggestionRowHeight = 56.dp
 internal const val JUMP_TO_LATEST_TAG = "chat_jump_to_latest"
@@ -630,15 +630,17 @@ private fun ChatScreenBody(
                 )
             }
         } else {
-            Transcript(
-                items = transcript,
-                showWorking = state.working && transcript.lastOrNull().isQuiet(),
-                workingState = state.workingState,
-                rewind = rewindOffer,
-                list = transcriptListState,
-                follow = transcriptFollow,
-                onFollowChange = { transcriptFollow = it },
-            )
+            CompositionLocalProvider(LocalThinkingClock provides controller.thinkingClock) {
+                Transcript(
+                    items = transcript,
+                    showWorking = state.working && transcript.lastOrNull().isQuiet(),
+                    workingState = state.workingState,
+                    rewind = rewindOffer,
+                    list = transcriptListState,
+                    follow = transcriptFollow,
+                    onFollowChange = { transcriptFollow = it },
+                )
+            }
         }
     }
 
@@ -1933,26 +1935,17 @@ internal fun Transcript(
     LaunchedEffect(items.size, newest?.key, showWorking) {
         if (following && list.firstVisibleItemIndex != 0) list.scrollToItem(0)
     }
-    LaunchedEffect(newest?.key) {
-        if (newest is TranscriptItem.UserMessage && newest.pending) {
-            setFollow(true)
-            list.scrollToItem(0)
-        }
-    }
     val scrolledAway by remember(list) {
         derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 48 }
     }
+    val verticalPaddingPx by rememberUpdatedState(with(LocalDensity.current) { TranscriptVerticalPadding.toPx() })
     var listCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var userScrollEpoch by remember(list) { mutableIntStateOf(0) }
-    LaunchedEffect(list) {
-        list.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) userScrollEpoch++
-        }
-    }
     val disclosureAnchor = remember(list) {
         DisclosureAnchor(
             viewportTop = { listCoords?.takeIf { it.isAttached }?.positionInRoot()?.y ?: 0f },
-            userScrollEpoch = { userScrollEpoch },
+            viewportHeight = { listCoords?.takeIf { it.isAttached }?.size?.height?.toFloat() ?: 0f },
+            topPadding = { verticalPaddingPx },
+            bottomPadding = { verticalPaddingPx },
             scrollBy = { delta ->
                 val consumed = list.scrollBy(delta)
                 if (abs(consumed) >= 0.5f) {
@@ -1961,6 +1954,18 @@ internal fun Transcript(
                 consumed
             },
         )
+    }
+    LaunchedEffect(list, disclosureAnchor) {
+        list.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) disclosureAnchor.cancel()
+        }
+    }
+    LaunchedEffect(newest?.key) {
+        if (newest is TranscriptItem.UserMessage && newest.pending) {
+            disclosureAnchor.cancel()
+            setFollow(true)
+            list.scrollToItem(0)
+        }
     }
     Box(Modifier.widthIn(max = ColumnWidth).fillMaxSize().clipToBounds()) {
         CompositionLocalProvider(LocalDisclosureAnchor provides disclosureAnchor) {
@@ -1972,7 +1977,7 @@ internal fun Transcript(
                     .testTag(TRANSCRIPT_TAG),
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = TranscriptVerticalPadding),
             ) {
                 if (showWorking) {
                     item(key = "working") {
@@ -1992,6 +1997,7 @@ internal fun Transcript(
             JumpToLatestButton(
                 unseenBelow = unseenBelow,
                 onClick = {
+                    disclosureAnchor.cancel()
                     setFollow(true)
                     unseenBelow = false
                     scope.launch { list.scrollToItem(0) }

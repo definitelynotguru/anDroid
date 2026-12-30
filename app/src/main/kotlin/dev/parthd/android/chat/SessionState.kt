@@ -78,11 +78,14 @@ data class SessionState(
     }
 }
 
-fun initialState(load: LoadSessionResult): SessionState {
+fun initialState(load: LoadSessionResult): SessionState = initialState(load, nowMs = null)
+
+fun initialState(load: LoadSessionResult, nowMs: Long?): SessionState {
     val workingState = load.workingState ?: if (load.isAgentLoopInProgress) "thinking" else SessionState.IDLE
     val projection = projectTranscript(
         load.session.messages,
         inProgress = load.isAgentLoopInProgress || workingState != SessionState.IDLE,
+        nowMs = nowMs,
     )
     return SessionState(
         items = projection.items,
@@ -157,14 +160,24 @@ internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem
     return (0..fresh.size).flatMap { slot -> slots[slot].orEmpty() + listOfNotNull(fresh.getOrNull(slot)) }
 }
 
-fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event) {
-    is SessionEvent.AssistantTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = false)
-    is SessionEvent.ThinkingTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = true)
+fun reduce(state: SessionState, event: SessionEvent): SessionState = reduce(state, event, nowMs = null)
+
+fun reduce(state: SessionState, event: SessionEvent, nowMs: Long?): SessionState = when (event) {
+    is SessionEvent.AssistantTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = false, nowMs = nowMs)
+    is SessionEvent.ThinkingTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = true, nowMs = nowMs)
     is SessionEvent.AssistantTextComplete -> state.mapItem("${event.messageId}/${event.blockIndex}") {
         if (it is TranscriptItem.AssistantText) it.copy(streaming = false) else it
     }
     is SessionEvent.ThinkingTextComplete -> state.mapItem("${event.messageId}/${event.blockIndex}") {
-        if (it is TranscriptItem.Thinking) it.copy(streaming = false, durationMs = event.durationMs ?: it.durationMs) else it
+        if (it is TranscriptItem.Thinking) {
+            it.copy(
+                streaming = false,
+                durationMs = event.durationMs ?: it.durationMs ?: freezeThinkingDuration(it.startedAtMs, nowMs),
+                startedAtMs = null,
+            )
+        } else {
+            it
+        }
     }
     is SessionEvent.AssistantMessageRetracted -> {
         val retractedTools = state.items.mapNotNullTo(HashSet()) { item ->
@@ -182,7 +195,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     }
     is SessionEvent.CreateMessage -> {
         val id = event.message.string("id") ?: return state
-        val projection = state.projection().applyMessage(event.message, fallbackId = id)
+        val projection = state.projection().applyMessage(event.message, fallbackId = id, nowMs = nowMs)
         val queued = if (event.message.string("role") == "user") state.queued.filterNot { it.id == id } else state.queued
         state.withProjection(projection, queued = queued)
     }
@@ -204,7 +217,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.WorkingStateChanged ->
         state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
-        val settled = state.withProjection(state.projection().settle()).copy(liveRows = state.liveRows + 1)
+        val settled = state.withProjection(state.projection().settle(nowMs = nowMs)).copy(liveRows = state.liveRows + 1)
         if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: "live-${state.liveRows}"}") else settled
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
@@ -281,12 +294,35 @@ private fun SessionState.mapItem(key: String, transform: (TranscriptItem) -> Tra
     return copy(items = items.toMutableList().also { it[index] = transform(it[index]) })
 }
 
-private fun appendText(state: SessionState, messageId: String, blockIndex: Int, delta: String, thinking: Boolean): SessionState {
+internal fun mergeThinkingTiming(previous: List<TranscriptItem>, fresh: List<TranscriptItem>, nowMs: Long?): List<TranscriptItem> {
+    val priorThinking = HashMap<String, TranscriptItem.Thinking>()
+    for (item in previous) {
+        if (item is TranscriptItem.Thinking) priorThinking[item.key] = item
+    }
+    if (priorThinking.isEmpty()) return fresh
+    return fresh.map { item ->
+        if (item !is TranscriptItem.Thinking) return@map item
+        val prior = priorThinking[item.key] ?: return@map item
+        if (item.streaming) {
+            item.copy(
+                durationMs = item.durationMs ?: prior.durationMs,
+                startedAtMs = prior.startedAtMs ?: item.startedAtMs,
+            )
+        } else {
+            item.copy(
+                durationMs = item.durationMs ?: prior.durationMs ?: freezeThinkingDuration(prior.startedAtMs, nowMs),
+                startedAtMs = null,
+            )
+        }
+    }
+}
+
+private fun appendText(state: SessionState, messageId: String, blockIndex: Int, delta: String, thinking: Boolean, nowMs: Long?): SessionState {
     val key = "$messageId/$blockIndex"
     val index = state.items.indexOfFirst { it.key == key }
     if (index < 0) {
         val item = if (thinking) {
-            TranscriptItem.Thinking(key, messageId, delta, streaming = true)
+            TranscriptItem.Thinking(key, messageId, delta, streaming = true, startedAtMs = nowMs)
         } else {
             TranscriptItem.AssistantText(key, messageId, delta, streaming = true)
         }
@@ -296,7 +332,7 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
     return state.mapItem(key) {
         when {
             it is TranscriptItem.AssistantText && it.streaming -> it.copy(text = it.text + delta)
-            it is TranscriptItem.Thinking && it.streaming -> it.copy(text = it.text + delta)
+            it is TranscriptItem.Thinking && it.streaming -> it.copy(text = it.text + delta, startedAtMs = it.startedAtMs ?: nowMs)
             else -> it
         }
     }
