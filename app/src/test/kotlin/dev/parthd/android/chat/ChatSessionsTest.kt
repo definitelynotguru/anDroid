@@ -6,6 +6,7 @@ import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
 import dev.parthd.android.SessionKey
+import dev.parthd.android.reconcileArchivedSessions
 import dev.parthd.android.sessions.SearchState
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
@@ -435,7 +436,7 @@ class ChatSessionsTest {
     }
 
     @Test
-    fun rowArchiveAndFailureEventsSurviveZeroCollectorGapAndPruneStackedSessions() = runBlocking {
+    fun archivedSessionsAndActionErrorsSurviveRotationAndReconcileMultipleTasks() = runBlocking {
         val archivedKey = SessionKey(MachineId("box"), "s-buried")
         val failedKey = SessionKey(MachineId("box"), "s-fail")
         val daemon = ScriptedDaemon("[]")
@@ -450,26 +451,110 @@ class ChatSessionsTest {
         }
         connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
 
-        // No collector attached (simulating the gap while Activity #1 is destroyed and Activity #2 is recreating).
         sessions.archiveSession(archivedKey)
         sessions.archiveSession(failedKey)
         sessions.awaitWorkIdle()
 
-        // Recreated Activity's fresh collector and restored NavRouter consume all buffered outcomes.
-        val firstEvent = withTimeout(5_000) { sessions.actionEvents.first() }
-        val secondEvent = withTimeout(5_000) { sessions.actionEvents.first() }
-        val events = setOf(firstEvent, secondEvent)
-        assertTrue(SessionActionEvent.Archived(archivedKey) in events)
-        assertTrue(SessionActionEvent.Failed(ChatController.FAILED_TO_ARCHIVE) in events)
+        assertTrue(archivedKey in sessions.archivedSessions.value)
+        val error = sessions.actionError.value as SessionActionError.Failed
+        assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
+        assertFalse(sessions.acknowledgeActionError(error.id + 99))
+        assertEquals(error, sessions.actionError.value)
+        assertTrue(sessions.acknowledgeActionError(error.id))
+        assertNull(sessions.actionError.value)
 
-        val closed = mutableListOf<String>()
-        val recreatedRouter = NavRouter(
+        val closedOne = mutableListOf<String>()
+        val routerOne = NavRouter(
             initial = NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), "s-buried", "Buried")), Screen.Settings)),
-            closeChat = { m, s -> closed += "${m.value}:$s" },
+            closeChat = { m, s -> closedOne += "${m.value}:$s" },
         )
-        recreatedRouter.requestRemoveSession(archivedKey, refreshSessions = true)
-        assertEquals(NavStack(listOf(Screen.Settings)), recreatedRouter.stack)
-        assertEquals(listOf("box:s-buried"), closed)
+        val closedTwo = mutableListOf<String>()
+        val routerTwo = NavRouter(
+            initial = NavStack(listOf(Screen.Session(OpenSession(MachineId("box"), "s-buried", "Buried")))),
+            closeChat = { m, s -> closedTwo += "${m.value}:$s" },
+        )
+
+        reconcileArchivedSessions(sessions.archivedSessions.value, routerOne)
+        reconcileArchivedSessions(sessions.archivedSessions.value, routerOne)
+        reconcileArchivedSessions(sessions.archivedSessions.value, routerTwo)
+        assertEquals(NavStack(listOf(Screen.Settings)), routerOne.stack)
+        assertEquals(listOf("box:s-buried"), closedOne)
+        assertEquals(NavStack(), routerTwo.stack)
+        assertEquals(listOf("box:s-buried"), closedTwo)
+
+        daemon.notifyEvent("daemon.session.archive_state_changed", """{"sessionId":"s-buried","archivedAt":null}""")
+        withTimeout(5_000) { sessions.archivedSessions.first { archivedKey !in it } }
+
+        sessions.close(purge = false)
+        assertTrue(sessions.archivedSessions.value.isEmpty())
+        assertNull(sessions.actionError.value)
+    }
+
+    @Test
+    fun controllerArchiveSurvivesClosingTheControllerAfterNavigation() = runBlocking {
+        val archiveStarted = CountDownLatch(1)
+        val releaseArchive = CountDownLatch(1)
+        val reported = ConcurrentLinkedQueue<Pair<SessionKey, String>>()
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.archive_session") {
+                archiveStarted.countDown()
+                releaseArchive.await(5, TimeUnit.SECONDS)
+                """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""
+            } else {
+                null
+            }
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val account = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            onArchived = { key, archivedAt -> reported += key to archivedAt },
+        )
+        val chat = account.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.archive()
+        assertTrue("archive RPC must reach daemon", archiveStarted.await(5, TimeUnit.SECONDS))
+        account.close("box", SESSION)
+        releaseArchive.countDown()
+        account.awaitWorkIdle()
+
+        val key = SessionKey(MachineId("box"), SESSION)
+        assertTrue(key in account.archivedSessions.value)
+        assertEquals(listOf(key to "2026-10-21T06:00:00Z"), reported.toList())
+        assertEquals(1, daemon.calls.count { it.first == "daemon.archive_session" })
+    }
+
+    @Test
+    fun controllerArchiveFailureAfterNavigationSurfacesThroughActionError() = runBlocking {
+        val archiveStarted = CountDownLatch(1)
+        val releaseArchive = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.archive_session") {
+                archiveStarted.countDown()
+                releaseArchive.await(5, TimeUnit.SECONDS)
+                """{"success":false,"archivedAt":""}"""
+            } else {
+                null
+            }
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val chat = sessions.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.archive()
+        assertTrue(archiveStarted.await(5, TimeUnit.SECONDS))
+        sessions.close("box", SESSION)
+        releaseArchive.countDown()
+        sessions.awaitWorkIdle()
+
+        val error = sessions.actionError.value as SessionActionError.Failed
+        assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
+        assertTrue(sessions.archivedSessions.value.isEmpty())
     }
 
     @Test
@@ -561,11 +646,86 @@ class ChatSessionsTest {
             releaseFail.countDown()
             synced.awaitWorkIdle()
             assertEquals("Fourth", chat.state.value.title)
-            val nextEvent = kotlinx.coroutines.withTimeoutOrNull(150) { synced.actionEvents.first() }
-            assertNull("superseded failed rename must not emit stale failure", nextEvent)
+            assertNull("superseded failed rename must not emit stale failure", synced.actionError.value)
         } finally {
             listScope.cancel()
         }
+    }
+
+    @Test
+    fun cancellingAQueuedNewerRenameDoesNotSuppressEarlierFailureAndCleansUpSequencerMap() = runBlocking {
+        val sequencer = RenameSequencer()
+        val key = SessionKey(MachineId("box"), "s-seq")
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        var firstSawCurrent = false
+
+        val t1 = sequencer.nextTicket(key)
+        val j1 = launch(Dispatchers.Default) {
+            sequencer.run(t1, Unit) { isCurrent ->
+                firstEntered.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+                firstSawCurrent = isCurrent()
+            }
+        }
+        assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+
+        val t2 = sequencer.nextTicket(key)
+        val j2 = launch(Dispatchers.Default) {
+            sequencer.run(t2, Unit) { _ -> error("cancelled ticket must not run") }
+        }
+        delay(50)
+        j2.cancel()
+        j2.join()
+
+        releaseFirst.countDown()
+        j1.join()
+
+        assertTrue("cancelling queued newer rename must restore earlier ticket as current", firstSawCurrent)
+        assertEquals("sequencer map must clean up after completion", 0, sequencer.trackedKeyCount())
+
+        val stale = sequencer.nextTicket(key)
+        val newer = sequencer.nextTicket(key)
+        var staleRan = false
+        val newerResult = sequencer.run(newer, "superseded") { "ran-newer" }
+        val staleResult = sequencer.run(stale, "superseded") {
+            staleRan = true
+            "ran-stale"
+        }
+        assertEquals("ran-newer", newerResult)
+        assertEquals("superseded", staleResult)
+        assertFalse("older ticket must stay superseded after newer ticket runs first", staleRan)
+        assertEquals("sequencer map must clean up after out-of-order completion", 0, sequencer.trackedKeyCount())
+
+        val failStarted = CountDownLatch(1)
+        val releaseFail = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.rename_session" && params["title"]?.jsonPrimitive?.content == "RowFail") {
+                failStarted.countDown()
+                releaseFail.await(5, TimeUnit.SECONDS)
+                """{"success":false}"""
+            } else {
+                null
+            }
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val chat = sessions.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+        val sessionKey = SessionKey(MachineId("box"), SESSION)
+
+        sessions.renameSession(sessionKey, "RowFail")
+        assertTrue(failStarted.await(5, TimeUnit.SECONDS))
+
+        chat.rename("CancelledControllerRename")
+        delay(50)
+        sessions.close("box", SESSION)
+
+        releaseFail.countDown()
+        sessions.awaitWorkIdle()
+
+        val error = sessions.actionError.value as SessionActionError.Failed
+        assertEquals(ChatController.FAILED_TO_RENAME, error.message)
     }
 
     private companion object {

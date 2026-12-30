@@ -661,17 +661,15 @@ class DraftRestoreTest {
             }
 
             chats.archiveSession(openKey)
-            assertEquals(SessionActionEvent.Archived(openKey), withTimeout(5_000) { chats.actionEvents.first() })
+            withTimeout(5_000) { chats.archivedSessions.first { openKey in it } }
 
-            // Dispose ChatScreen immediately as NavRouter.requestRemoveSession does on archive.
             screenMounted = false
             compose.waitForIdle()
             assertTrue("composer disposal must not resurrect archived session draft", store.get(openKey).isEmpty)
             assertTrue("controller attachment draft must be cleared", chat.draft.value.items.isEmpty())
 
-            // Archiving an unopened row also clears any stored draft without loading the session.
             chats.archiveSession(unopenedKey)
-            assertEquals(SessionActionEvent.Archived(unopenedKey), withTimeout(5_000) { chats.actionEvents.first() })
+            withTimeout(5_000) { chats.archivedSessions.first { unopenedKey in it } }
             assertTrue("unopened archived session draft must be cleared", store.get(unopenedKey).isEmpty)
         } finally {
             chats.close(purge = false)

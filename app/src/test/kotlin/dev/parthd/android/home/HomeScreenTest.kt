@@ -52,7 +52,7 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.ScriptedDaemon
-import dev.parthd.android.chat.SessionActionEvent
+import dev.parthd.android.chat.SessionActionError
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.ConnectionMode
@@ -598,7 +598,7 @@ class HomeScreenTest {
             assertEquals("New title", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
 
             chats.archiveSession(key)
-            assertEquals(SessionActionEvent.Archived(key), withTimeout(5_000) { chats.actionEvents.first() })
+            withTimeout(5_000) { chats.archivedSessions.first { key in it } }
             withTimeout(5_000) {
                 repo.state.first { (it as? SessionsState.Loaded)?.groups?.isEmpty() == true }
             }
@@ -609,9 +609,15 @@ class HomeScreenTest {
 
             connections.value = emptyMap()
             chats.renameSession(key, "Nope")
-            assertEquals(SessionActionEvent.Offline, withTimeout(5_000) { chats.actionEvents.first() })
+            val renameErr = withTimeout(5_000) { chats.actionError.first { it != null } }
+            assertTrue(renameErr is SessionActionError.Offline)
+            assertTrue(chats.acknowledgeActionError(renameErr!!.id))
+
             chats.archiveSession(key)
-            assertEquals(SessionActionEvent.Offline, withTimeout(5_000) { chats.actionEvents.first() })
+            val archiveErr = withTimeout(5_000) { chats.actionError.first { it != null } }
+            assertTrue(archiveErr is SessionActionError.Offline)
+            assertTrue(archiveErr!!.id > renameErr.id)
+            assertTrue(chats.acknowledgeActionError(archiveErr.id))
         } finally {
             chatScope.cancel()
             repoScope.cancel()

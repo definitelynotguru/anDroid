@@ -217,6 +217,7 @@
     <string name="session_row_actions">Session actions</string>
     <string name="session_action_not_ready">Available once the session loads</string>
     <string name="session_action_offline">Available when the computer is online</string>
+    <string name="session_archive_unsaved_edits">Save or discard unsaved file edits in this session before archiving</string>
     <string name="session_no_directory">The working directory is not known yet</string>
     <string name="session_rename_title">Rename session</string>
     <string name="session_fork_title">Fork session</string>

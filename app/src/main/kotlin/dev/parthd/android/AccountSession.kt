@@ -193,6 +193,7 @@ class AccountSession(
             drafts.clear(key)
             sessions.markArchived(key, archivedAt)
             search.archived(key, archivedAt)
+            sessions.refresh()
         },
         onForked = { key, title, cwd ->
             sessions.markForked(key, title, cwd)

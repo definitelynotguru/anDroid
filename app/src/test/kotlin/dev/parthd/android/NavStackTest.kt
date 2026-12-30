@@ -581,4 +581,26 @@ class NavStackTest {
         )
         assertNull(NavRouter.Saver.restore(blankSession)!!.pending)
     }
+
+    @Test
+    fun archivingAnOrchestratorPrunesMatchingWorkstreamRoutesTopBuriedAndAfterLearningMachine() {
+        val ended = mutableListOf<String>()
+        val ws = Screen.Workstream("o1", "Lighthouse", MachineId("box"))
+        val otherWs = Screen.Workstream("o2", "Beacon", MachineId("box"))
+        val agent = Screen.Session(OpenSession(MachineId("box"), "a1", "Lantern agent"))
+        val router = routerWith(listOf(otherWs, ws, agent), ended)
+
+        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), router)
+        assertEquals(NavStack(listOf(otherWs, agent)), router.stack)
+        assertEquals(listOf("chat box o1"), ended)
+
+        val deferredEnded = mutableListOf<String>()
+        val deferred = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), deferredEnded)
+        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), deferred)
+        assertEquals(1, deferred.screens.size)
+        deferred.learned(Screen.Workstream("o1", "Lighthouse", MachineId("box")))
+        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), deferred)
+        assertEquals(NavStack(), deferred.stack)
+        assertEquals(listOf("chat box o1"), deferredEnded)
+    }
 }

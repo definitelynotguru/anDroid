@@ -93,10 +93,13 @@ private fun Screen.routeKey(): String = when (this) {
 
 private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
 
-private fun Screen.matchesSession(key: SessionKey): Boolean = when (this) {
-    is Screen.Session -> open.machineId == key.machineId && open.sessionId == key.sessionId
-    is Screen.Mission -> open.machineId == key.machineId && open.sessionId == key.sessionId
-    else -> false
+private fun Screen.matchesSession(key: SessionKey): Boolean =
+    chat?.let { it.machineId == key.machineId && it.sessionId == key.sessionId } == true
+
+internal fun reconcileArchivedSessions(archived: Set<SessionKey>, router: NavRouter) {
+    for (key in archived) {
+        router.requestRemoveSession(key)
+    }
 }
 
 /**

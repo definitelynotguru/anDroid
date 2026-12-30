@@ -87,6 +87,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.RewindGate
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionActionError
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.machines.ConnectionMode
@@ -1190,6 +1191,102 @@ class FilesTabTest {
         awaitText(HOME)
         assertEquals(1, calls(daemon, "daemon.archive_session").size)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun rowArchiveRefusesWithoutSendingRpcWhenAnotherTaskOrBuriedRouteHasUnsavedFileEdits() {
+        val daemon = editInSessionRoute()
+        compose.closePanel()
+        val key = SessionKey(MachineId("box"), SESSION)
+
+        var startedFromBuried = true
+        compose.runOnUiThread {
+            startedFromBuried = requestSessionRowArchive(
+                key = key,
+                activeSession = null,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        assertFalse("archive must be blocked when session has unsaved edits off-top", startedFromBuried)
+        val buriedErr = chats.actionError.value
+        assertTrue(buriedErr is SessionActionError.UnsavedEdits)
+        chats.acknowledgeActionError(buriedErr!!.id)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.archive_session").size)
+
+        val otherTaskFiles = chat.filesFor(2)
+        otherTaskFiles.show(true)
+        otherTaskFiles.open("README.md")
+        runBlocking { otherTaskFiles.state.await { it.open?.view is FileView.Text } }
+        otherTaskFiles.edit()
+        otherTaskFiles.editor.edit { replace(0, length, "edited in second window\n") }
+
+        chat.files.discardAndLeave()
+        assertFalse(chat.files.hasUnsavedEdit())
+        assertTrue(otherTaskFiles.hasUnsavedEdit())
+
+        var startedWithOtherTaskDirty = true
+        compose.runOnUiThread {
+            startedWithOtherTaskDirty = requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        assertFalse("archive must be blocked when another task holds unsaved file edits", startedWithOtherTaskDirty)
+        val multiTaskErr = chats.actionError.value
+        assertTrue(multiTaskErr is SessionActionError.UnsavedEdits)
+        chats.acknowledgeActionError(multiTaskErr!!.id)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.archive_session").size)
+
+        otherTaskFiles.discardAndLeave()
+        var startedOnceClean = false
+        compose.runOnUiThread {
+            startedOnceClean = requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        assertTrue(startedOnceClean)
+        awaitText(HOME)
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
+    }
+
+    @Test
+    fun guardedRowArchiveSurvivesNavigatingAwayAfterResolvingLeavePrompt() {
+        val daemon = editInSessionRoute()
+        val held = holdArchives(daemon)
+        compose.closePanel()
+        val key = SessionKey(MachineId("box"), SESSION)
+
+        compose.runOnUiThread {
+            requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitCalls(daemon, "daemon.archive_session", 1)
+
+        compose.runOnUiThread { router.requestFromHome(null) }
+        awaitText(HOME)
+        held.countDown()
+
+        runBlocking { chats.awaitWorkIdle() }
+        assertTrue("account-scoped archive must complete even after controller closes", key in chats.archivedSessions.value)
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
     }
 
     @Test

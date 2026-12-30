@@ -568,6 +568,9 @@ class FilesController(
         return current.editing && editor.text.toString() != view.content
     }
 
+    /** True when an unsaved edit exists or is restoring from a spill and must be guarded before leaving or archiving. */
+    fun hasPendingUnsavedEdit(): Boolean = hasUnsavedEdit() || open.value?.restoring == true
+
     /**
      * True when [exit] may go now. Otherwise the prompt holds it, and a newer request replaces it, until
      * [stay], [discardAndLeave], or the edit is saved or left with nothing to save.
@@ -580,7 +583,7 @@ class FilesController(
     }
 
     private fun hold(exit: SessionExit?): Boolean {
-        if (!hasUnsavedEdit() && open.value?.restoring != true) return true
+        if (!hasPendingUnsavedEdit()) return true
         updateUi { it.copy(leave = PendingLeave(exit)) }
         // A save or spill restore may have landed between the check and the update.
         settleLeave()
@@ -624,7 +627,7 @@ class FilesController(
     }
 
     private fun settleLeave(saveFailed: Boolean = false) {
-        val clean = !hasUnsavedEdit() && open.value?.restoring != true
+        val clean = !hasPendingUnsavedEdit()
         var exitEditor = false
         while (true) {
             val current = ui.get()

@@ -164,6 +164,7 @@ class ChatController internal constructor(
     private val beforeAttachPublish: (() -> Unit)? = null,
     private val beforeAttachReady: (() -> Unit)? = null,
     private val renameSequencer: RenameSequencer = RenameSequencer(),
+    private val onArchiveRequest: (() -> Unit)? = null,
 ) {
     internal val machineKey = MachineId(machineId)
     internal val key = SessionKey(machineKey, sessionId)
@@ -294,6 +295,13 @@ class ChatController internal constructor(
     internal fun requestArchiveLeave(taskId: Int): Boolean {
         val existing = filesByTask[taskId.coerceAtLeast(0)]?.controller ?: return true
         return existing.requestLeave(SessionExit.Archive)
+    }
+
+    internal fun hasUnsavedFileEdits(excludingTaskId: Int? = null): Boolean {
+        val excluded = excludingTaskId?.coerceAtLeast(0)
+        return filesByTask.any { (task, entry) ->
+            (excluded == null || task != excluded) && entry.controller.hasPendingUnsavedEdit()
+        }
     }
 
     internal fun releaseFiles(taskId: Int) {
@@ -653,12 +661,16 @@ class ChatController internal constructor(
         if (notify) _archived.trySend(Unit)
     }
 
+    internal fun notifyArchived() {
+        _archived.trySend(Unit)
+    }
+
     /** `daemon.rename_session`. A refusal shows as an error row in the transcript. */
     fun rename(title: String) = rename(title, readyStretch())
 
     private fun rename(title: String, stretch: ReadyStretch?) {
         val ticket = renameSequencer.nextTicket(key)
-        scope.launch {
+        val job = scope.launch {
             renameSequencer.run(ticket, Unit) { isCurrent ->
                 try {
                     val active = stretch ?: stretch()
@@ -673,6 +685,7 @@ class ChatController internal constructor(
                 }
             }
         }
+        job.invokeOnCompletion { renameSequencer.retire(ticket) }
     }
 
     /**
@@ -747,6 +760,11 @@ class ChatController internal constructor(
      * running, and the refusal shows in the transcript.
      */
     fun archive() {
+        val delegate = onArchiveRequest
+        if (delegate != null) {
+            delegate()
+            return
+        }
         scope.launch {
             failInto("archive/${UUID.randomUUID()}", keep = true) {
                 val result = stretch().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
@@ -755,6 +773,10 @@ class ChatController internal constructor(
                 onArchived(result.archivedAt)
             }
         }
+    }
+
+    internal fun recordArchiveFailure(message: String) {
+        recordFailure("archive/${UUID.randomUUID()}", keep = true, IllegalStateException(message))
     }
 
     /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
@@ -1908,16 +1930,22 @@ data class SessionDefaults(val settings: SessionSettings, val models: List<Model
  * Every open [ChatController], by machine and session, plus New session's first messages. Owned by the app so an Activity
  * recreated by rotation finds its controller again, and so a first message outlives the screen that sent it.
  */
-sealed interface SessionActionEvent {
-    data class Archived(val key: SessionKey) : SessionActionEvent
-    data object Offline : SessionActionEvent
-    data class Failed(val message: String) : SessionActionEvent
+sealed interface SessionActionError {
+    val id: Long
+
+    data class Offline(override val id: Long) : SessionActionError
+
+    data class UnsavedEdits(override val id: Long) : SessionActionError
+
+    data class Failed(override val id: Long, val message: String) : SessionActionError
 }
 
 internal class RenameSequencer {
     internal class Entry {
         val mutex = Mutex()
-        var generation = 0L
+        var nextId = 0L
+        var highestStartedId = 0L
+        val activeTickets = mutableListOf<Long>()
     }
 
     private val lock = Any()
@@ -1925,34 +1953,54 @@ internal class RenameSequencer {
 
     fun nextTicket(key: SessionKey): Ticket = synchronized(lock) {
         val entry = entries.getOrPut(key) { Entry() }
-        Ticket(key, entry, ++entry.generation)
+        val id = ++entry.nextId
+        entry.activeTickets += id
+        Ticket(key, entry, id)
     }
 
     fun isCurrent(ticket: Ticket): Boolean = synchronized(lock) {
-        entries[ticket.key] === ticket.entry && ticket.entry.generation == ticket.generation
+        entries[ticket.key] === ticket.entry &&
+            ticket.id >= ticket.entry.highestStartedId &&
+            ticket.entry.activeTickets.lastOrNull() == ticket.id
+    }
+
+    private fun claimStart(ticket: Ticket): Boolean = synchronized(lock) {
+        if (entries[ticket.key] !== ticket.entry ||
+            ticket.id < ticket.entry.highestStartedId ||
+            ticket.entry.activeTickets.lastOrNull() != ticket.id
+        ) {
+            return false
+        }
+        ticket.entry.highestStartedId = ticket.id
+        true
+    }
+
+    fun retire(ticket: Ticket) = synchronized(lock) {
+        ticket.entry.activeTickets.remove(ticket.id)
+        if (ticket.entry.activeTickets.isEmpty() && entries[ticket.key] === ticket.entry) {
+            entries.remove(ticket.key)
+        }
     }
 
     suspend fun <T> run(ticket: Ticket, onSuperseded: T, block: suspend (isCurrent: () -> Boolean) -> T): T {
         return try {
             ticket.entry.mutex.withLock {
-                if (!isCurrent(ticket)) return@withLock onSuperseded
+                if (!claimStart(ticket)) return@withLock onSuperseded
                 block { isCurrent(ticket) }
             }
         } finally {
-            synchronized(lock) {
-                if (!ticket.entry.mutex.isLocked && entries[ticket.key] === ticket.entry && ticket.entry.generation == ticket.generation) {
-                    entries.remove(ticket.key)
-                }
-            }
+            retire(ticket)
         }
     }
 
     fun clear() = synchronized(lock) { entries.clear() }
 
+    internal fun trackedKeyCount(): Int = synchronized(lock) { entries.size }
+
     class Ticket internal constructor(
         internal val key: SessionKey,
         internal val entry: Entry,
-        internal val generation: Long,
+        internal val id: Long,
     )
 }
 
@@ -2008,10 +2056,16 @@ class ChatSessions(
 
     private val renameSequencer = RenameSequencer()
     private val archiving = mutableSetOf<SessionKey>()
-    private val _actionEvents = Channel<SessionActionEvent>(Channel.UNLIMITED)
+    private val _archivedSessions = MutableStateFlow<Set<SessionKey>>(emptySet())
 
-    /** Outcomes of row-level session actions, buffered across Activity rotation until consumed. */
-    val actionEvents: Flow<SessionActionEvent> = _actionEvents.receiveAsFlow()
+    /** Sessions archived in this account session, retained so every task and recreated Activity reconciles idempotently. */
+    val archivedSessions: StateFlow<Set<SessionKey>> = _archivedSessions.asStateFlow()
+
+    private var nextActionErrorId = 0L
+    private val _actionError = MutableStateFlow<SessionActionError?>(null)
+
+    /** Latest unacknowledged row-level action error, cleared only after the UI displays it. */
+    val actionError: StateFlow<SessionActionError?> = _actionError.asStateFlow()
 
     val legacy = LegacyOverrides(scope, debug)
 
@@ -2068,6 +2122,9 @@ class ChatSessions(
                         connection.events.collect {
                             if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
                             if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(SessionKey(machineId, it.sessionId))
+                            if (it is SessionEvent.ArchiveStateChanged && it.archivedAt == null) {
+                                markUnarchived(SessionKey(machineId, it.sessionId))
+                            }
                         }
                     }
                 }
@@ -2113,7 +2170,8 @@ class ChatSessions(
             holds.clear()
             renameSequencer.clear()
             archiving.clear()
-            while (_actionEvents.tryReceive().isSuccess) {}
+            _archivedSessions.value = emptySet()
+            _actionError.value = null
             _created.value = null
             Triple(open.values.toList().also { open.clear() }, detachedListeners, toSave)
         }
@@ -2366,6 +2424,7 @@ class ChatSessions(
                 onSendReplacement = { text, attachments, skipped, retry -> sendReplacement(key, text, attachments, skipped, retry) },
                 loadTimeout = loadTimeout,
                 renameSequencer = renameSequencer,
+                onArchiveRequest = { archiveSession(key, reportFailureInChat = true) },
             )
         }
 
@@ -2411,6 +2470,33 @@ class ChatSessions(
         _created.compareAndSet(session, null)
     }
 
+    fun acknowledgeActionError(id: Long): Boolean {
+        var cleared = false
+        _actionError.update { current ->
+            if (current?.id == id) {
+                cleared = true
+                null
+            } else {
+                current
+            }
+        }
+        return cleared
+    }
+
+    fun markUnarchived(key: SessionKey) {
+        synchronized(open) {
+            if (closed) return
+            _archivedSessions.update { it - key }
+        }
+    }
+
+    private fun emitActionError(build: (Long) -> SessionActionError) {
+        synchronized(open) {
+            if (closed) return
+            _actionError.value = build(++nextActionErrorId)
+        }
+    }
+
     /**
      * Consults an already-loaded session's unsaved-file leave guard for [taskId] without loading the session.
      * Returns true when archiving may proceed now, or false once the Files leave prompt holds [SessionExit.Archive].
@@ -2420,20 +2506,26 @@ class ChatSessions(
         return chat.requestArchiveLeave(taskId)
     }
 
+    /** True when any open Files tab for [key] (optionally excluding [excludingTaskId]) has an unsaved edit. */
+    fun hasUnsavedFileEdits(key: SessionKey, excludingTaskId: Int? = null): Boolean {
+        val chat = synchronized(open) { if (closed) null else open[key] } ?: return false
+        return chat.hasUnsavedFileEdits(excludingTaskId)
+    }
+
     /**
      * Renames [key] via `daemon.rename_session` without loading the session, serialized per session key,
-     * syncing any open [ChatController] and reporting unsuperseded failures through [actionEvents].
+     * syncing any open [ChatController] and reporting unsuperseded failures through [actionError].
      */
     fun renameSession(key: SessionKey, title: String) {
         val ticket = synchronized(open) {
             if (closed) return
             renameSequencer.nextTicket(key)
         }
-        launchWork {
+        val job = launchWork {
             renameSequencer.run(ticket, Unit) { isCurrent ->
                 val stretch = connections.value[key.machineId]
                 if (stretch == null) {
-                    if (isCurrent() && !synchronized(open) { closed }) _actionEvents.trySend(SessionActionEvent.Offline)
+                    if (isCurrent()) emitActionError { SessionActionError.Offline(it) }
                     return@run
                 }
                 when (val outcome = stretch.callOutcome(DaemonMethods.RenameSession, RenameSessionParams(key.sessionId, title))) {
@@ -2441,32 +2533,49 @@ class ChatSessions(
                         val chat = synchronized(open) { if (closed) return@run else open[key] }
                         chat?.markRenamed(title)
                         onRenamed(key, title)
-                    } else if (isCurrent() && !synchronized(open) { closed }) {
-                        _actionEvents.trySend(SessionActionEvent.Failed(ChatController.FAILED_TO_RENAME))
+                    } else if (isCurrent()) {
+                        emitActionError { SessionActionError.Failed(it, ChatController.FAILED_TO_RENAME) }
                     }
                     is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
-                        if (isCurrent() && !synchronized(open) { closed }) {
-                            _actionEvents.trySend(SessionActionEvent.Failed(outcome.describeFailure()))
+                        if (isCurrent()) {
+                            emitActionError { SessionActionError.Failed(it, outcome.describeFailure()) }
                         }
                 }
             }
         }
+        if (job == null) {
+            renameSequencer.retire(ticket)
+        } else {
+            job.invokeOnCompletion { renameSequencer.retire(ticket) }
+        }
     }
 
     /**
-     * Archives [key] via `daemon.archive_session` without loading the session, clearing any open
-     * [ChatController]'s drafts and emitting [SessionActionEvent.Archived] or failure through [actionEvents].
+     * Archives [key] via `daemon.archive_session` on the account scope without loading the session,
+     * blocking when any open Files tab holds unsaved edits, clearing drafts, updating [archivedSessions],
+     * and reporting failures through [actionError].
      */
-    fun archiveSession(key: SessionKey) {
-        val started = synchronized(open) {
-            if (closed) false else archiving.add(key)
+    fun archiveSession(key: SessionKey): Boolean = archiveSession(key, reportFailureInChat = false)
+
+    private fun archiveSession(key: SessionKey, reportFailureInChat: Boolean): Boolean {
+        val blocked = synchronized(open) {
+            if (closed) return false
+            if (open[key]?.hasUnsavedFileEdits() == true) {
+                true
+            } else {
+                if (!archiving.add(key)) return false
+                false
+            }
         }
-        if (!started) return
-        launchWork {
+        if (blocked) {
+            emitActionError { SessionActionError.UnsavedEdits(it) }
+            return false
+        }
+        val job = launchWork {
             try {
                 val stretch = connections.value[key.machineId]
                 if (stretch == null) {
-                    if (!synchronized(open) { closed }) _actionEvents.trySend(SessionActionEvent.Offline)
+                    emitActionError { SessionActionError.Offline(it) }
                     return@launchWork
                 }
                 when (val outcome = stretch.callOutcome(DaemonMethods.ArchiveSession, ArchiveSessionParams(key.sessionId))) {
@@ -2478,18 +2587,34 @@ class ChatSessions(
                         }
                         chat?.markArchived(notify = false)
                         onArchived(key, outcome.value.archivedAt)
-                        _actionEvents.trySend(SessionActionEvent.Archived(key))
-                    } else if (!synchronized(open) { closed }) {
-                        _actionEvents.trySend(SessionActionEvent.Failed(ChatController.FAILED_TO_ARCHIVE))
+                        synchronized(open) {
+                            if (closed) return@launchWork
+                            _archivedSessions.update { it + key }
+                        }
+                        chat?.notifyArchived()
+                    } else {
+                        reportArchiveFailure(key, ChatController.FAILED_TO_ARCHIVE, reportFailureInChat)
                     }
                     is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
-                        if (!synchronized(open) { closed }) {
-                            _actionEvents.trySend(SessionActionEvent.Failed(outcome.describeFailure()))
-                        }
+                        reportArchiveFailure(key, outcome.describeFailure(), reportFailureInChat)
                 }
             } finally {
                 synchronized(open) { archiving -= key }
             }
+        }
+        if (job == null) {
+            synchronized(open) { archiving -= key }
+            return false
+        }
+        return true
+    }
+
+    private fun reportArchiveFailure(key: SessionKey, message: String, reportFailureInChat: Boolean) {
+        val chat = synchronized(open) { if (closed) return else open[key] }
+        if (reportFailureInChat && chat != null) {
+            chat.recordArchiveFailure(message)
+        } else {
+            emitActionError { SessionActionError.Failed(it, message) }
         }
     }
 

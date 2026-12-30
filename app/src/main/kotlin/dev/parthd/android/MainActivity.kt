@@ -49,7 +49,7 @@ import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelDraftSpills
-import dev.parthd.android.chat.SessionActionEvent
+import dev.parthd.android.chat.SessionActionError
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -241,17 +241,20 @@ class MainActivity : ComponentActivity() {
                             router.requestLandNewSession(made, onListed = session.sessions::refresh)
                         }
                     }
-                    LaunchedEffect(session, router) {
-                        session.chats.actionEvents.collect { event ->
-                            when (event) {
-                                is SessionActionEvent.Archived ->
-                                    router.requestRemoveSession(event.key, refreshSessions = true)
-                                SessionActionEvent.Offline ->
-                                    Toast.makeText(this@MainActivity, R.string.session_action_offline, Toast.LENGTH_LONG).show()
-                                is SessionActionEvent.Failed ->
-                                    Toast.makeText(this@MainActivity, event.message, Toast.LENGTH_LONG).show()
-                            }
+                    val archivedSessions by session.chats.archivedSessions.collectAsStateWithLifecycle()
+                    LaunchedEffect(archivedSessions, router, router.screens) {
+                        reconcileArchivedSessions(archivedSessions, router)
+                    }
+                    val actionError by session.chats.actionError.collectAsStateWithLifecycle()
+                    LaunchedEffect(actionError) {
+                        val error = actionError ?: return@LaunchedEffect
+                        if (!session.chats.acknowledgeActionError(error.id)) return@LaunchedEffect
+                        val message = when (error) {
+                            is SessionActionError.Offline -> getString(R.string.session_action_offline)
+                            is SessionActionError.UnsavedEdits -> getString(R.string.session_archive_unsaved_edits)
+                            is SessionActionError.Failed -> error.message
                         }
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                     }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)
@@ -337,7 +340,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onOpenSession = { forked -> router.requestShowSession(current.onSameMachine(forked)) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
-                                            onArchived = { router.requestRemoveSession(SessionKey(current.machineId, current.sessionId), refreshSessions = true) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(current.machineId, current.sessionId)) },
                                             onSpecHandoff = { handoff -> router.requestShowSession(current.onSameMachine(handoff.sessionId)) },
                                             onRewound = { rewound ->
                                                 session.chats.rewound(current.machineId.value, current.sessionId, rewound, myTaskId)
@@ -373,7 +376,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
                                             onReconnect = { session.machines.reconnect(mission.machineId) },
                                             onOpenSettings = { openConnectionSettings(mission.machineId) },
-                                            onArchived = { router.requestRemoveSession(SessionKey(mission.machineId, mission.sessionId), refreshSessions = true) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(mission.machineId, mission.sessionId)) },
                                         )
                                     }
                                 }
@@ -749,12 +752,13 @@ internal fun requestSessionRowArchive(
     val isOnScreen = activeSession != null &&
         activeSession.machineId == key.machineId &&
         activeSession.sessionId == key.sessionId
-    if (isOnScreen && !chats.requestArchiveLeave(key, taskId)) {
-        sidebar?.closeDrawer()
-        return false
+    if (isOnScreen && !chats.hasUnsavedFileEdits(key, excludingTaskId = taskId)) {
+        if (!chats.requestArchiveLeave(key, taskId)) {
+            sidebar?.closeDrawer()
+            return false
+        }
     }
-    chats.archiveSession(key)
-    return true
+    return chats.archiveSession(key)
 }
 
 internal fun openConnectionSettings(
