@@ -594,13 +594,16 @@ class NavStackTest {
         assertEquals(NavStack(listOf(otherWs, agent)), router.stack)
         assertEquals(listOf("chat box o1"), ended)
 
-        val deferredEnded = mutableListOf<String>()
-        val deferred = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), deferredEnded)
-        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), deferred)
-        assertEquals(1, deferred.screens.size)
-        deferred.learned(Screen.Workstream("o1", "Lighthouse", MachineId("box")))
-        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), deferred)
-        assertEquals(NavStack(), deferred.stack)
-        assertEquals(listOf("chat box o1"), deferredEnded)
+        val unresolvedEnded = mutableListOf<String>()
+        val unresolved = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), unresolvedEnded)
+        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), unresolved)
+        assertEquals(NavStack(), unresolved.stack)
+        assertEquals(emptyList<String>(), unresolvedEnded)
+
+        val otherMachineEnded = mutableListOf<String>()
+        val otherMachine = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", MachineId("other"))), otherMachineEnded)
+        reconcileArchivedSessions(setOf(SessionKey(MachineId("box"), "o1")), otherMachine)
+        assertEquals(1, otherMachine.screens.size)
+        assertEquals(emptyList<String>(), otherMachineEnded)
     }
 }

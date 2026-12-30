@@ -62,6 +62,8 @@ class SessionsRepository(
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onArchiveChanged: (key: SessionKey, archivedAt: String?) -> Unit = { _, _ -> },
+    private val beforeSnapshot: () -> Long = { 0L },
+    private val onActiveSessions: (machineId: MachineId, activeIds: Set<String>, since: Long) -> Unit = { _, _, _ -> },
 ) {
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>, val kept: Boolean = false)
 
@@ -287,9 +289,12 @@ class SessionsRepository(
                 opened.none { it.sessionId == gone.sessionId } && known.none { it.sessionId == gone.sessionId }
             }
             if (known == null) {
+                val since = beforeSnapshot()
                 val listed = listAvailable(stretch) { soFar ->
                     opened = opened.with(edits)
-                    show(soFar.with(edits, opened), paged = true)
+                    val patched = soFar.with(edits, opened)
+                    show(patched, paged = true)
+                    reportActive(id, patched, since)
                 }
                 when (listed) {
                     is RpcOutcome.Ok -> {
@@ -300,11 +305,13 @@ class SessionsRepository(
                         recordFailure(id, "available", listed)
                 }
             } else if (forced || vanished || tick % ticksPerRefresh == 0) {
+                val since = beforeSnapshot()
                 when (val outcome = stretch.callOutcome(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE))) {
                     is RpcOutcome.Ok -> {
                         val page = outcome.value.sessions.with(edits, opened)
                         val fresh = page.map { it.sessionId }.toSet()
                         stored[id] = page + stored[id].orEmpty().filter { it.sessionId !in fresh }
+                        reportActive(id, page, since)
                     }
                     is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
                         recordFailure(id, "available refresh", outcome)
@@ -339,6 +346,11 @@ class SessionsRepository(
             cursor = page.nextCursor
             if (!page.hasMore || cursor == null || page.sessions.isEmpty() || all.size >= MAX_SESSIONS) return RpcOutcome.Ok(all)
         }
+    }
+
+    private fun reportActive(id: MachineId, sessions: List<AvailableSession>, since: Long) {
+        val active = sessions.mapNotNullTo(mutableSetOf()) { if (it.archivedAt == null) it.sessionId else null }
+        if (active.isNotEmpty()) onActiveSessions(id, active, since)
     }
 
     private fun recordFailure(id: MachineId, what: String, outcome: RpcOutcome<Nothing>) {

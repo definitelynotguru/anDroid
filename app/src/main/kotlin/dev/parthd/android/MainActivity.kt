@@ -245,16 +245,17 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(archivedSessions, router, router.screens) {
                         reconcileArchivedSessions(archivedSessions, router)
                     }
-                    val actionError by session.chats.actionError.collectAsStateWithLifecycle()
-                    LaunchedEffect(actionError) {
-                        val error = actionError ?: return@LaunchedEffect
-                        if (!session.chats.acknowledgeActionError(error.id)) return@LaunchedEffect
-                        val message = when (error) {
-                            is SessionActionError.Offline -> getString(R.string.session_action_offline)
-                            is SessionActionError.UnsavedEdits -> getString(R.string.session_archive_unsaved_edits)
-                            is SessionActionError.Failed -> error.message
+                    val actionErrors by session.chats.actionErrors.collectAsStateWithLifecycle()
+                    LaunchedEffect(actionErrors) {
+                        for (error in actionErrors) {
+                            if (!session.chats.acknowledgeActionError(error.id)) continue
+                            val message = when (error) {
+                                is SessionActionError.Offline -> getString(R.string.session_action_offline)
+                                is SessionActionError.UnsavedEdits -> getString(R.string.session_archive_unsaved_edits)
+                                is SessionActionError.Failed -> error.message
+                            }
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                         }
-                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                     }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)

@@ -609,14 +609,14 @@ class HomeScreenTest {
 
             connections.value = emptyMap()
             chats.renameSession(key, "Nope")
-            val renameErr = withTimeout(5_000) { chats.actionError.first { it != null } }
+            val renameErr = withTimeout(5_000) { chats.actionErrors.first { it.isNotEmpty() }.first() }
             assertTrue(renameErr is SessionActionError.Offline)
-            assertTrue(chats.acknowledgeActionError(renameErr!!.id))
+            assertTrue(chats.acknowledgeActionError(renameErr.id))
 
             chats.archiveSession(key)
-            val archiveErr = withTimeout(5_000) { chats.actionError.first { it != null } }
+            val archiveErr = withTimeout(5_000) { chats.actionErrors.first { it.isNotEmpty() }.first() }
             assertTrue(archiveErr is SessionActionError.Offline)
-            assertTrue(archiveErr!!.id > renameErr.id)
+            assertTrue(archiveErr.id > renameErr.id)
             assertTrue(chats.acknowledgeActionError(archiveErr.id))
         } finally {
             chatScope.cancel()

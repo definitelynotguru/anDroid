@@ -387,17 +387,26 @@ private fun ChatScreenBody(
         val dispose = controller.onAttachmentEdit { restoredRetry = null }
         onDispose(dispose)
     }
-    val isArchived by controller.isArchived.collectAsStateWithLifecycle()
+    val archiveGeneration by controller.archiveGeneration.collectAsStateWithLifecycle()
+    var clearedArchiveGeneration by remember(controller) { mutableStateOf(controller.archiveGeneration.value) }
+    val clearArchivedDraft: (Long) -> Unit = { generation ->
+        draft.clearText()
+        restoredRetry = null
+        firstTurnInComposer = null
+        draftStore?.clear(controller.key)
+        clearedArchiveGeneration = generation
+    }
     val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
-        // Read `attached` and `isArchived` so snapshotFlow reacts while checking live StateFlow
-        // values so synchronous clears on send or archive cannot write stale drafts on dispose.
+        // Read `attached` and `archiveGeneration` so snapshotFlow reacts while checking live
+        // StateFlow values so synchronous clears on send or archive cannot write stale drafts on dispose.
         attached
-        isArchived
+        archiveGeneration
+        val pendingArchiveClear = controller.archiveGeneration.value > clearedArchiveGeneration
         val current = draft.text.toString()
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
-        if (controller.isArchived.value || ownedByFirstTurn) {
+        if (pendingArchiveClear || ownedByFirstTurn) {
             SessionDraft.Empty
         } else {
             SessionDraft(current, controller.draft.value.items, restoredRetry)
@@ -411,7 +420,7 @@ private fun ChatScreenBody(
     }
     DisposableEffect(draftStore, controller.key, draft) {
         onDispose {
-            if (controller.isArchived.value) {
+            if (controller.archiveGeneration.value > clearedArchiveGeneration) {
                 draftStore?.clear(controller.key)
             } else {
                 draftStore?.put(controller.key, currentDraftToStore())
@@ -497,21 +506,18 @@ private fun ChatScreenBody(
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
-    LaunchedEffect(isArchived) {
-        if (isArchived) {
-            draft.clearText()
-            restoredRetry = null
-            firstTurnInComposer = null
-            draftStore?.clear(controller.key)
+    LaunchedEffect(archiveGeneration) {
+        if (archiveGeneration > clearedArchiveGeneration) {
+            clearArchivedDraft(archiveGeneration)
         }
     }
     if (!embedded) {
         LaunchedEffect(controller) {
             controller.archived.collect {
-                draft.clearText()
-                restoredRetry = null
-                firstTurnInComposer = null
-                draftStore?.clear(controller.key)
+                val currentGeneration = controller.archiveGeneration.value
+                if (currentGeneration > clearedArchiveGeneration) {
+                    clearArchivedDraft(currentGeneration)
+                }
                 onArchived()
             }
         }
@@ -539,6 +545,11 @@ private fun ChatScreenBody(
 
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
+    val transcriptVisible = !panelCovered
+    LifecycleStartEffect(controller, transcriptVisible) {
+        val hide = if (transcriptVisible) controller.markVisible() else null
+        onStopOrDispose { hide?.invoke() }
+    }
     val changesVisible = panel.shown == PanelTab.Changes
     val filesVisible = panel.shown == PanelTab.Files
     if (!embedded) {

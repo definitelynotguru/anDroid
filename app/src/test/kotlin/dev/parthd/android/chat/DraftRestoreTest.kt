@@ -675,4 +675,64 @@ class DraftRestoreTest {
             chats.close(purge = false)
         }
     }
+
+    @Test
+    fun stayingInChatAfterArchiveClearsPreArchiveDraftOnceAndPreservesNewInput(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        var screenMounted by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (screenMounted) {
+                            ChatScreen(chat, "Stay after archive", onBack = {}, onArchived = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive draft")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive draft" }
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archivedSessions.first { key in it } }
+            compose.waitForIdle()
+
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+            assertTrue("pre-archive draft must be cleared once on archive", store.get(key).isEmpty)
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Post-archive continuation")
+            compose.waitUntil(5_000) { store.get(key).text == "Post-archive continuation" }
+
+            screenMounted = false
+            compose.waitForIdle()
+            assertEquals("new input typed after staying in chat must survive disposal", "Post-archive continuation", store.get(key).text)
+
+            screenMounted = true
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Post-archive continuation")).fetchSemanticsNodes().size)
+            assertEquals("recreation must not wipe post-archive input", "Post-archive continuation", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
 }

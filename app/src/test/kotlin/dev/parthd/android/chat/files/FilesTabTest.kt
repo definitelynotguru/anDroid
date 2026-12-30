@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.showPanel
 import org.robolectric.Shadows.shadowOf
@@ -1210,9 +1211,9 @@ class FilesTabTest {
             )
         }
         assertFalse("archive must be blocked when session has unsaved edits off-top", startedFromBuried)
-        val buriedErr = chats.actionError.value
+        val buriedErr = chats.actionErrors.value.single()
         assertTrue(buriedErr is SessionActionError.UnsavedEdits)
-        chats.acknowledgeActionError(buriedErr!!.id)
+        chats.acknowledgeActionError(buriedErr.id)
         idleFor(QUIET_MS)
         assertEquals(0, calls(daemon, "daemon.archive_session").size)
 
@@ -1238,9 +1239,9 @@ class FilesTabTest {
             )
         }
         assertFalse("archive must be blocked when another task holds unsaved file edits", startedWithOtherTaskDirty)
-        val multiTaskErr = chats.actionError.value
+        val multiTaskErr = chats.actionErrors.value.single()
         assertTrue(multiTaskErr is SessionActionError.UnsavedEdits)
-        chats.acknowledgeActionError(multiTaskErr!!.id)
+        chats.acknowledgeActionError(multiTaskErr.id)
         idleFor(QUIET_MS)
         assertEquals(0, calls(daemon, "daemon.archive_session").size)
 
@@ -1287,6 +1288,50 @@ class FilesTabTest {
         runBlocking { chats.awaitWorkIdle() }
         assertTrue("account-scoped archive must complete even after controller closes", key in chats.archivedSessions.value)
         assertEquals(1, calls(daemon, "daemon.archive_session").size)
+    }
+
+    @Test
+    fun guardedRowArchiveFailureSurfacesThroughActionErrorsWhenChatIsBuriedAndInTranscriptWhenVisible() {
+        val daemon = editInSessionRoute()
+        val held = holdArchives(daemon)
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.archive_session") """{"success":false,"archivedAt":""}""" else null
+        }
+        compose.closePanel()
+        val key = SessionKey(MachineId("box"), SESSION)
+
+        compose.runOnUiThread {
+            requestSessionRowArchive(
+                key = key,
+                activeSession = router.session,
+                chats = chats,
+                taskId = 0,
+                sidebar = sidebar,
+            )
+        }
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitCalls(daemon, "daemon.archive_session", 1)
+
+        compose.runOnUiThread { router.requestPush(Screen.Settings) }
+        awaitText("Opened Settings")
+        assertEquals(2, router.screens.size)
+
+        held.countDown()
+        runBlocking { chats.awaitWorkIdle() }
+
+        val buriedError = chats.actionErrors.value.single() as SessionActionError.Failed
+        assertEquals(ChatController.FAILED_TO_ARCHIVE, buriedError.message)
+        assertTrue(chats.acknowledgeActionError(buriedError.id))
+
+        compose.runOnUiThread { router.requestBack() }
+        awaitUntil("chat to become visible") { chat.isVisible }
+        daemon.deferUntil = { _, _ -> null }
+        val beforeErrors = chat.state.value.items.count { it is TranscriptItem.Error }
+        chat.archive()
+        runBlocking { chats.awaitWorkIdle() }
+        assertEquals(beforeErrors + 1, chat.state.value.items.count { it is TranscriptItem.Error })
+        assertTrue("visible chat must not duplicate transcript error into actionErrors", chats.actionErrors.value.isEmpty())
     }
 
     @Test

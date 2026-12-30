@@ -140,12 +140,19 @@ class AccountSession(
         hosted = RestHostedSearch(credentials, client, baseUrl),
     )
 
+    @Volatile
+    private var chatsReady: ChatSessions? = null
+
     val sessions = SessionsRepository(
         scope = childScope(Dispatchers.Default.limitedParallelism(1)),
         connections = machines.readyConnections,
         machineNames = machineNames,
         debug = debug,
         onArchiveChanged = search::archived,
+        beforeSnapshot = { chatsReady?.archiveRevision() ?: 0L },
+        onActiveSessions = { machineId, activeIds, since ->
+            chatsReady?.reconcileActive(machineId, activeIds, since)
+        },
     )
 
     val unread = UnreadSessions(
@@ -201,7 +208,7 @@ class AccountSession(
         },
         firstTurns = storage.firstTurns,
         accountId = accountId,
-    )
+    ).also { chatsReady = it }
 
     val sessionDefaults = SessionDefaultsEditor(
         scope = childScope(Dispatchers.Default),

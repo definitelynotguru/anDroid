@@ -116,6 +116,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -238,10 +239,24 @@ class ChatController internal constructor(
     /** One item when the daemon archived this session, for the screen to close. */
     val archived: Flow<Unit> = _archived.receiveAsFlow()
 
-    private val _isArchived = MutableStateFlow(false)
+    private val _archiveGeneration = MutableStateFlow(0L)
 
-    /** True once this session has been archived by any surface, so disposal never re-saves its draft. */
-    val isArchived: StateFlow<Boolean> = _isArchived.asStateFlow()
+    /** Incremented whenever this session is archived, so an open composer clears its pre-archive draft once. */
+    val archiveGeneration: StateFlow<Long> = _archiveGeneration.asStateFlow()
+
+    private val visibleScreens = AtomicInteger(0)
+
+    internal val isVisible: Boolean get() = visibleScreens.get() > 0
+
+    internal fun markVisible(): () -> Unit {
+        visibleScreens.incrementAndGet()
+        val released = AtomicBoolean(false)
+        return {
+            if (released.compareAndSet(false, true)) {
+                visibleScreens.decrementAndGet()
+            }
+        }
+    }
 
     private val _rewind = MutableStateFlow<Rewind>(Rewind.Idle)
 
@@ -655,7 +670,7 @@ class ChatController internal constructor(
     }
 
     internal fun markArchived(notify: Boolean = true) {
-        _isArchived.value = true
+        _archiveGeneration.update { it + 1 }
         _draft.update { it.copy(items = emptyList(), skipped = null) }
         synchronized(restoredLock) { _restoredDrafts.value = emptyList() }
         if (notify) _archived.trySend(Unit)
@@ -2056,16 +2071,18 @@ class ChatSessions(
 
     private val renameSequencer = RenameSequencer()
     private val archiving = mutableSetOf<SessionKey>()
+    private val archiveRevision = AtomicLong(0L)
+    private val archivedAtRevision = mutableMapOf<SessionKey, Long>()
     private val _archivedSessions = MutableStateFlow<Set<SessionKey>>(emptySet())
 
     /** Sessions archived in this account session, retained so every task and recreated Activity reconciles idempotently. */
     val archivedSessions: StateFlow<Set<SessionKey>> = _archivedSessions.asStateFlow()
 
     private var nextActionErrorId = 0L
-    private val _actionError = MutableStateFlow<SessionActionError?>(null)
+    private val _actionErrors = MutableStateFlow<List<SessionActionError>>(emptyList())
 
-    /** Latest unacknowledged row-level action error, cleared only after the UI displays it. */
-    val actionError: StateFlow<SessionActionError?> = _actionError.asStateFlow()
+    /** Pending row-level action errors in FIFO order, removed only after the UI acknowledges each id. */
+    val actionErrors: StateFlow<List<SessionActionError>> = _actionErrors.asStateFlow()
 
     val legacy = LegacyOverrides(scope, debug)
 
@@ -2170,8 +2187,9 @@ class ChatSessions(
             holds.clear()
             renameSequencer.clear()
             archiving.clear()
+            archivedAtRevision.clear()
             _archivedSessions.value = emptySet()
-            _actionError.value = null
+            _actionErrors.value = emptyList()
             _created.value = null
             Triple(open.values.toList().also { open.clear() }, detachedListeners, toSave)
         }
@@ -2470,30 +2488,55 @@ class ChatSessions(
         _created.compareAndSet(session, null)
     }
 
-    fun acknowledgeActionError(id: Long): Boolean {
-        var cleared = false
-        _actionError.update { current ->
-            if (current?.id == id) {
-                cleared = true
-                null
-            } else {
-                current
-            }
+    fun acknowledgeActionError(id: Long): Boolean = synchronized(open) {
+        val current = _actionErrors.value
+        val next = current.filterNot { it.id == id }
+        if (next.size == current.size) {
+            false
+        } else {
+            _actionErrors.value = next
+            true
         }
-        return cleared
     }
+
+    fun archiveRevision(): Long = archiveRevision.get()
 
     fun markUnarchived(key: SessionKey) {
         synchronized(open) {
             if (closed) return
-            _archivedSessions.update { it - key }
+            if (archivedAtRevision.remove(key) != null) {
+                _archivedSessions.value = archivedAtRevision.keys.toSet()
+            }
+        }
+    }
+
+    /** Clears tombstones listed as active by an authoritative daemon snapshot fetched at [fetchedAtRevision]. */
+    fun reconcileActive(
+        machineId: MachineId,
+        activeIds: Set<String>,
+        fetchedAtRevision: Long = archiveRevision.get(),
+    ) {
+        if (activeIds.isEmpty()) return
+        synchronized(open) {
+            if (closed) return
+            val cleared = archivedAtRevision.entries
+                .filter { (key, rev) ->
+                    key.machineId == machineId &&
+                        key.sessionId in activeIds &&
+                        rev <= fetchedAtRevision &&
+                        key !in archiving
+                }
+                .map { it.key }
+            if (cleared.isEmpty()) return
+            cleared.forEach { archivedAtRevision.remove(it) }
+            _archivedSessions.value = archivedAtRevision.keys.toSet()
         }
     }
 
     private fun emitActionError(build: (Long) -> SessionActionError) {
         synchronized(open) {
             if (closed) return
-            _actionError.value = build(++nextActionErrorId)
+            _actionErrors.value = _actionErrors.value + build(++nextActionErrorId)
         }
     }
 
@@ -2514,7 +2557,7 @@ class ChatSessions(
 
     /**
      * Renames [key] via `daemon.rename_session` without loading the session, serialized per session key,
-     * syncing any open [ChatController] and reporting unsuperseded failures through [actionError].
+     * syncing any open [ChatController] and reporting unsuperseded failures through [actionErrors].
      */
     fun renameSession(key: SessionKey, title: String) {
         val ticket = synchronized(open) {
@@ -2553,7 +2596,7 @@ class ChatSessions(
     /**
      * Archives [key] via `daemon.archive_session` on the account scope without loading the session,
      * blocking when any open Files tab holds unsaved edits, clearing drafts, updating [archivedSessions],
-     * and reporting failures through [actionError].
+     * and reporting failures through [actionErrors].
      */
     fun archiveSession(key: SessionKey): Boolean = archiveSession(key, reportFailureInChat = false)
 
@@ -2589,7 +2632,8 @@ class ChatSessions(
                         onArchived(key, outcome.value.archivedAt)
                         synchronized(open) {
                             if (closed) return@launchWork
-                            _archivedSessions.update { it + key }
+                            archivedAtRevision[key] = archiveRevision.incrementAndGet()
+                            _archivedSessions.value = archivedAtRevision.keys.toSet()
                         }
                         chat?.notifyArchived()
                     } else {
@@ -2613,6 +2657,9 @@ class ChatSessions(
         val chat = synchronized(open) { if (closed) return else open[key] }
         if (reportFailureInChat && chat != null) {
             chat.recordArchiveFailure(message)
+            if (!chat.isVisible) {
+                emitActionError { SessionActionError.Failed(it, message) }
+            }
         } else {
             emitActionError { SessionActionError.Failed(it, message) }
         }
