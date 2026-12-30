@@ -6,7 +6,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
@@ -661,7 +663,7 @@ class DraftRestoreTest {
             }
 
             chats.archiveSession(openKey)
-            withTimeout(5_000) { chats.archivedSessions.first { openKey in it } }
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == openKey } } }
 
             screenMounted = false
             compose.waitForIdle()
@@ -669,7 +671,7 @@ class DraftRestoreTest {
             assertTrue("controller attachment draft must be cleared", chat.draft.value.items.isEmpty())
 
             chats.archiveSession(unopenedKey)
-            withTimeout(5_000) { chats.archivedSessions.first { unopenedKey in it } }
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == unopenedKey } } }
             assertTrue("unopened archived session draft must be cleared", store.get(unopenedKey).isEmpty)
         } finally {
             chats.close(purge = false)
@@ -714,7 +716,7 @@ class DraftRestoreTest {
             compose.waitUntil(5_000) { store.get(key).text == "Pre-archive draft" }
 
             chats.archiveSession(key)
-            withTimeout(5_000) { chats.archivedSessions.first { key in it } }
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
             compose.waitForIdle()
 
             assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
@@ -731,6 +733,83 @@ class DraftRestoreTest {
             compose.waitForIdle()
             assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Post-archive continuation")).fetchSemanticsNodes().size)
             assertEquals("recreation must not wipe post-archive input", "Post-archive continuation", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
+
+    @Test
+    fun staleWindowResumingAfterArchiveClearsOwnComposerWithoutWipingNewerDraft(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        val windowBLifecycle = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            override val lifecycle: Lifecycle get() = registry
+        }
+        var showWindowA by mutableStateOf(true)
+        var showWindowB by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (showWindowA) {
+                            ChatScreen(chat, "Window A", onBack = {}, onArchived = {})
+                        }
+                        if (showWindowB) {
+                            CompositionLocalProvider(LocalLifecycleOwner provides windowBLifecycle) {
+                                ChatScreen(chat, "Window B", onBack = {}, onArchived = {})
+                            }
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive A")
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput("Pre-archive B")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive B" }
+
+            compose.runOnUiThread { windowBLifecycle.registry.currentState = Lifecycle.State.CREATED }
+            compose.waitForIdle()
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+
+            assertTrue("central archive callback must clear pre-archive draft", store.get(key).isEmpty)
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Newer draft from A")
+            compose.waitUntil(5_000) { store.get(key).text == "Newer draft from A" }
+
+            compose.runOnUiThread { windowBLifecycle.registry.currentState = Lifecycle.State.RESUMED }
+            compose.waitForIdle()
+
+            assertEquals("Window B must clear its own stale composer text", 1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+            assertEquals("Window B resuming must not wipe Window A's newer draft", "Newer draft from A", store.get(key).text)
+
+            showWindowB = false
+            compose.waitForIdle()
+            assertEquals("Window B disposing must not wipe Window A's newer draft", "Newer draft from A", store.get(key).text)
+
+            showWindowA = false
+            compose.waitForIdle()
+            assertEquals("Window A's newer draft must survive disposal", "Newer draft from A", store.get(key).text)
         } finally {
             chats.close(purge = false)
         }

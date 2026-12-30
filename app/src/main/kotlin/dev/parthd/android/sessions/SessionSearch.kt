@@ -190,14 +190,23 @@ class SessionSearch(
          * the new title, since the cloud index lags a rename.
          */
         val titles: Map<SessionKey, String> = emptyMap(),
-        /** Sessions archived this sign-in. */
+        /** Sessions archived while the current connection stretch was active. */
         val hidden: Set<SessionKey> = emptySet(),
+        /** Latest ReadyStretch observed per machine, so reconnects clear stale hidden entries. */
+        val seenStretches: Map<MachineId, ReadyStretch> = emptyMap(),
     )
 
-    private val holder: Fenced<SearchCore> = Fenced(SearchCore())
+    private val holder: Fenced<SearchCore> = Fenced(SearchCore(seenStretches = connections.value))
     val state: StateFlow<SearchState> = holder.live { it.state }
 
     private val running = FencedJob()
+    private val connectionsJob: Job
+
+    init {
+        connectionsJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connections.collect(::reconcileConnections)
+        }
+    }
 
     /** [machineIds] limits the search to those machines; null searches every one. Main thread. */
     fun search(query: String, machineIds: Set<MachineId>? = null) {
@@ -221,6 +230,7 @@ class SessionSearch(
     }
 
     fun close() {
+        connectionsJob.cancel()
         holder.invalidate {
             SearchCore(state = SearchState.Idle, closed = true)
         }
@@ -274,6 +284,7 @@ class SessionSearch(
         val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val calls = HashMap<MachineId, Job>()
             fun step(ready: Map<MachineId, ReadyStretch>, listed: List<Machine>) {
+                reconcileConnections(ready)
                 val lost = holder.value.askedOn.keys - ready.keys
                 if (lost.isNotEmpty()) {
                     var dropped = emptySet<MachineId>()
@@ -397,6 +408,33 @@ class SessionSearch(
                     capped = it.capped - machineId,
                     cloudCapped = if (answer.capped) it.cloudCapped + machineId else it.cloudCapped - machineId,
                 )
+            }
+        }
+    }
+
+    private fun reconcileConnections(ready: Map<MachineId, ReadyStretch>) {
+        holder.updateIf({ !it.closed }) { core ->
+            var nextSeen = core.seenStretches
+            var reconnected: MutableSet<MachineId>? = null
+            for ((machineId, stretch) in ready) {
+                val prev = nextSeen[machineId]
+                if (prev !== stretch) {
+                    nextSeen = nextSeen + (machineId to stretch)
+                    if (prev != null) {
+                        if (reconnected == null) reconnected = mutableSetOf()
+                        reconnected += machineId
+                    }
+                }
+            }
+            if (nextSeen === core.seenStretches) {
+                core
+            } else {
+                val nextHidden = if (reconnected == null) {
+                    core.hidden
+                } else {
+                    core.hidden.filterNotTo(mutableSetOf()) { it.machineId in reconnected }
+                }
+                core.copy(seenStretches = nextSeen, hidden = nextHidden)
             }
         }
     }

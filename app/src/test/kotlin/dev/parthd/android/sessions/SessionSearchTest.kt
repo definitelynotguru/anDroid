@@ -544,6 +544,40 @@ class SessionSearchTest {
     }
 
     @Test
+    fun reconnectingAMachineClearsStaleArchivedHiddenEntriesForThatMachineOnly() = runBlocking {
+        val firstBox1 = connect(box1Daemon)
+        val firstBox2 = connect(box2Daemon)
+        val ready = MutableStateFlow(mapOf(box1 to firstBox1, box2 to firstBox2))
+        val search = SessionSearch(scope, ready)
+        try {
+            search.search("flaky")
+            search.done { it.matches.size == 3 }
+
+            search.archived(SessionKey(box1, "s2"), "2026-10-27T13:53:20.664Z")
+            search.archived(SessionKey(box2, "s9"), "2026-10-27T13:53:20.664Z")
+            assertEquals(listOf("s1"), (search.state.value as SearchState.Results).matches.map { it.sessionId })
+
+            // Active search: box1 reconnects on a new ReadyStretch and unarchived s2 reappears while box2's s9 stays hidden.
+            ready.value = mapOf(box2 to firstBox2)
+            search.state.await { it is SearchState.Results && box1 !in it.searching }
+            ready.value = mapOf(box1 to connect(box1Daemon), box2 to firstBox2)
+            val afterActiveReconnect = search.done { box1Daemon.searches() == 2 && it.matches.size == 2 }
+            assertEquals(listOf("s1", "s2"), afterActiveReconnect.matches.map { it.sessionId })
+
+            // Idle search: archiving s2, clearing Search, disconnecting & reconnecting box1 must still clear hidden.
+            search.archived(SessionKey(box1, "s2"), "2026-10-27T14:00:00.000Z")
+            search.clear()
+            ready.value = mapOf(box2 to firstBox2)
+            ready.value = mapOf(box1 to connect(box1Daemon), box2 to firstBox2)
+            search.search("flaky")
+            val afterIdleReconnect = search.done { box1Daemon.searches() == 3 && it.matches.size == 2 }
+            assertEquals(listOf("s1", "s2"), afterIdleReconnect.matches.map { it.sessionId })
+        } finally {
+            search.close()
+        }
+    }
+
+    @Test
     fun aClosedSearchIgnoresSearchRetryAndDelayedDaemonAnswers() = runBlocking {
         val held = CountDownLatch(1)
         box1Daemon.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }

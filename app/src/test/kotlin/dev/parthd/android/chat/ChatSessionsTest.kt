@@ -6,7 +6,6 @@ import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
 import dev.parthd.android.SessionKey
-import dev.parthd.android.reconcileArchivedSessions
 import dev.parthd.android.sessions.SearchState
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
@@ -436,7 +435,7 @@ class ChatSessionsTest {
     }
 
     @Test
-    fun archivedSessionsAndActionErrorsSurviveRotationAndReconcileMultipleTasks() = runBlocking {
+    fun archiveEventsAndActionErrorsSurviveRotationAndReconcileMultipleTasks() = runBlocking {
         val archivedKey = SessionKey(MachineId("box"), "s-buried")
         val failedKey = SessionKey(MachineId("box"), "s-fail")
         val daemon = ScriptedDaemon("[]")
@@ -455,7 +454,7 @@ class ChatSessionsTest {
         sessions.archiveSession(failedKey)
         sessions.awaitWorkIdle()
 
-        assertTrue(archivedKey in sessions.archivedSessions.value)
+        assertEquals(listOf(archivedKey), sessions.archiveEvents.value.map { it.key })
         val error = sessions.actionErrors.value.single() as SessionActionError.Failed
         assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
         assertFalse(sessions.acknowledgeActionError(error.id + 99))
@@ -474,19 +473,21 @@ class ChatSessionsTest {
             closeChat = { m, s -> closedTwo += "${m.value}:$s" },
         )
 
-        reconcileArchivedSessions(sessions.archivedSessions.value, routerOne)
-        reconcileArchivedSessions(sessions.archivedSessions.value, routerOne)
-        reconcileArchivedSessions(sessions.archivedSessions.value, routerTwo)
+        routerOne.reconcileArchiveEvents(sessions.archiveEvents.value)
+        routerOne.reconcileArchiveEvents(sessions.archiveEvents.value)
+        routerTwo.reconcileArchiveEvents(sessions.archiveEvents.value)
         assertEquals(NavStack(listOf(Screen.Settings)), routerOne.stack)
         assertEquals(listOf("box:s-buried"), closedOne)
         assertEquals(NavStack(), routerTwo.stack)
         assertEquals(listOf("box:s-buried"), closedTwo)
 
-        daemon.notifyEvent("daemon.session.archive_state_changed", """{"sessionId":"s-buried","archivedAt":null}""")
-        withTimeout(5_000) { sessions.archivedSessions.first { archivedKey !in it } }
+        // Reopening after remote unarchive (even without any daemon snapshot) does not re-prune.
+        routerTwo.requestShowSession(OpenSession(MachineId("box"), "s-buried", "Buried"))
+        routerTwo.reconcileArchiveEvents(sessions.archiveEvents.value)
+        assertEquals(1, routerTwo.screens.size)
 
         sessions.close(purge = false)
-        assertTrue(sessions.archivedSessions.value.isEmpty())
+        assertTrue(sessions.archiveEvents.value.isEmpty())
         assertTrue(sessions.actionErrors.value.isEmpty())
     }
 
@@ -523,7 +524,7 @@ class ChatSessionsTest {
         account.awaitWorkIdle()
 
         val key = SessionKey(MachineId("box"), SESSION)
-        assertTrue(key in account.archivedSessions.value)
+        assertEquals(listOf(key), account.archiveEvents.value.map { it.key })
         assertEquals(listOf(key to "2026-10-21T06:00:00Z"), reported.toList())
         assertEquals(1, daemon.calls.count { it.first == "daemon.archive_session" })
     }
@@ -554,7 +555,7 @@ class ChatSessionsTest {
 
         val error = sessions.actionErrors.value.single() as SessionActionError.Failed
         assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
-        assertTrue(sessions.archivedSessions.value.isEmpty())
+        assertTrue(sessions.archiveEvents.value.isEmpty())
     }
 
     @Test
@@ -729,75 +730,83 @@ class ChatSessionsTest {
     }
 
     @Test
-    fun reconnectingWithFreshSnapshotClearsStaleArchiveTombstoneWithoutDroppingConcurrentLocalArchive() = runBlocking {
-        val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
-        val machineId = MachineId("box")
-        val remoteUnarchived = SessionKey(machineId, "s-remote-unarchived")
-        val concurrentLocal = SessionKey(machineId, "s-concurrent-local")
-        val firstDaemon = ScriptedDaemon(
-            "[]",
-            answers = mapOf(
-                "daemon.list_opened_sessions" to """{"sessions":[]}""",
-                "daemon.list_available_sessions" to """{"sessions":[{"sessionId":"s-remote-unarchived","updatedAt":1700000100,"title":"Remote","cwd":"/repo"},{"sessionId":"s-concurrent-local","updatedAt":1700000050,"title":"Local","cwd":"/repo"}],"hasMore":false}""",
-                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
-            ),
-        )
-        try {
-            val firstConn = daemons.connect(firstDaemon)
-            connections.value = mapOf(machineId to firstConn)
-            val repo = SessionsRepository(
-                scope = listScope,
-                connections = connections,
-                machineNames = MutableStateFlow(mapOf(machineId to "Box")),
-                openedInterval = 1.hours,
-                availableInterval = 1.hours,
-                beforeSnapshot = sessions::archiveRevision,
-                onActiveSessions = sessions::reconcileActive,
-            )
-            repo.state.await { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.size == 2 }
-
-            sessions.archiveSession(remoteUnarchived)
-            sessions.awaitWorkIdle()
-            assertTrue(remoteUnarchived in sessions.archivedSessions.value)
-
-            connections.value = emptyMap()
-            firstConn.connection.close()
-
-            val snapshotStarted = CountDownLatch(1)
-            val releaseSnapshot = CountDownLatch(1)
-            val reconnectedDaemon = ScriptedDaemon("[]")
-            reconnectedDaemon.answerFor = { method, _ ->
-                when (method) {
-                    "daemon.list_opened_sessions" -> """{"sessions":[]}"""
-                    "daemon.list_available_sessions" -> {
-                        snapshotStarted.countDown()
-                        releaseSnapshot.await(5, TimeUnit.SECONDS)
-                        """{"sessions":[{"sessionId":"s-remote-unarchived","updatedAt":1700000200,"title":"Remote","cwd":"/repo"},{"sessionId":"s-concurrent-local","updatedAt":1700000050,"title":"Local","cwd":"/repo"}],"hasMore":false}"""
-                    }
-                    "daemon.archive_session" -> """{"success":true,"archivedAt":"2026-10-21T07:00:00Z"}"""
-                    else -> null
-                }
+    fun duplicateInFlightArchiveForSameKeyFiresSingleRpcWithoutError() = runBlocking {
+        val archiveStarted = CountDownLatch(1)
+        val releaseArchive = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.archive_session") {
+                archiveStarted.countDown()
+                releaseArchive.await(5, TimeUnit.SECONDS)
+                """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""
+            } else {
+                null
             }
-            connections.value = mapOf(machineId to daemons.connect(reconnectedDaemon))
-            assertTrue("reconnect snapshot must begin", snapshotStarted.await(5, TimeUnit.SECONDS))
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val key = SessionKey(MachineId("box"), "s-dup")
 
-            sessions.archiveSession(concurrentLocal)
+        assertTrue(sessions.archiveSession(key))
+        assertTrue(archiveStarted.await(5, TimeUnit.SECONDS))
+        assertFalse("duplicate in-flight archive must be rejected", sessions.archiveSession(key))
+
+        releaseArchive.countDown()
+        sessions.awaitWorkIdle()
+
+        assertEquals(1, daemon.calls.count { it.first == "daemon.archive_session" })
+        assertTrue(sessions.actionErrors.value.isEmpty())
+        assertEquals(listOf(key), sessions.archiveEvents.value.map { it.key })
+    }
+
+    @Test
+    fun controllerArchiveFailureRoutesToActionErrorsWhenInitiatingTaskLeavesWhileOtherTaskShowsChat() = runBlocking {
+        val archiveStarted = CountDownLatch(1)
+        val releaseArchive = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.archive_session") {
+                archiveStarted.countDown()
+                releaseArchive.await(5, TimeUnit.SECONDS)
+                """{"success":false,"archivedAt":""}"""
+            } else {
+                null
+            }
+        }
+        connections.value = mapOf(MachineId("box") to daemons.connect(daemon))
+        val chat = sessions.open("box", SESSION, taskId = 1)
+        sessions.open("box", SESSION, taskId = 2)
+        chat.status.await { it == ChatStatus.Ready }
+
+        val hideTask1 = chat.markVisible(taskId = 1)
+        val hideTask2 = chat.markVisible(taskId = 2)
+        try {
+            chat.archive(taskId = 1)
+            assertTrue(archiveStarted.await(5, TimeUnit.SECONDS))
+            hideTask1()
+            assertFalse(chat.isVisibleIn(1))
+            assertTrue(chat.isVisibleIn(2))
+            assertTrue(chat.isVisible)
+
+            releaseArchive.countDown()
             sessions.awaitWorkIdle()
-            assertTrue(concurrentLocal in sessions.archivedSessions.value)
 
-            releaseSnapshot.countDown()
-            withTimeout(5_000) { sessions.archivedSessions.first { remoteUnarchived !in it } }
+            val error = sessions.actionErrors.value.single() as SessionActionError.Failed
+            assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
+            assertTrue(sessions.acknowledgeActionError(error.id))
 
-            assertFalse("fresh snapshot must clear stale tombstone", remoteUnarchived in sessions.archivedSessions.value)
-            assertTrue("stale in-flight snapshot must not clear newer local archive", concurrentLocal in sessions.archivedSessions.value)
+            // When the initiating task stays visible, the failure stays in the transcript without duplicating to actionErrors.
+            daemon.answerFor = { method, _ ->
+                if (method == "daemon.archive_session") """{"success":false,"archivedAt":""}""" else null
+            }
+            val beforeErrors = chat.state.value.items.count { it is TranscriptItem.Error }
+            chat.archive(taskId = 2)
+            sessions.awaitWorkIdle()
 
-            val router = NavRouter(
-                initial = NavStack(listOf(Screen.Session(OpenSession(machineId, "s-remote-unarchived", "Remote")))),
-            )
-            reconcileArchivedSessions(sessions.archivedSessions.value, router)
-            assertEquals("reopened unarchived session must stay open", 1, router.screens.size)
+            assertEquals(beforeErrors + 1, chat.state.value.items.count { it is TranscriptItem.Error })
+            assertTrue("visible initiating task must not duplicate into actionErrors", sessions.actionErrors.value.isEmpty())
         } finally {
-            listScope.cancel()
+            hideTask1()
+            hideTask2()
         }
     }
 

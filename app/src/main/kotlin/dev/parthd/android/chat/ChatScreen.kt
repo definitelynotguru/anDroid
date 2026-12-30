@@ -383,31 +383,39 @@ private fun ChatScreenBody(
     var restoredRetry by remember(controller) {
         mutableStateOf(if (initialDraft.text.isNotEmpty() || initialDraft.attachments.isNotEmpty()) initialDraft.retry else null)
     }
-    DisposableEffect(controller) {
-        val dispose = controller.onAttachmentEdit { restoredRetry = null }
-        onDispose(dispose)
-    }
     val archiveGeneration by controller.archiveGeneration.collectAsStateWithLifecycle()
     var clearedArchiveGeneration by remember(controller) { mutableStateOf(controller.archiveGeneration.value) }
+    var awaitingPostArchiveEdit by remember(controller) { mutableStateOf(false) }
+    DisposableEffect(controller) {
+        val dispose = controller.onAttachmentEdit {
+            restoredRetry = null
+            if (controller.archiveGeneration.value == clearedArchiveGeneration) {
+                awaitingPostArchiveEdit = false
+            }
+        }
+        onDispose(dispose)
+    }
     val clearArchivedDraft: (Long) -> Unit = { generation ->
         draft.clearText()
         restoredRetry = null
         firstTurnInComposer = null
-        draftStore?.clear(controller.key)
+        awaitingPostArchiveEdit = true
         clearedArchiveGeneration = generation
     }
-    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
+    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft?> {
         // Read `attached` and `archiveGeneration` so snapshotFlow reacts while checking live
-        // StateFlow values so synchronous clears on send or archive cannot write stale drafts on dispose.
+        // StateFlow values so a stale window resuming or disposing after an archive never writes over newer drafts.
         attached
         archiveGeneration
-        val pendingArchiveClear = controller.archiveGeneration.value > clearedArchiveGeneration
+        if (controller.archiveGeneration.value > clearedArchiveGeneration) return@rememberUpdatedState null
         val current = draft.text.toString()
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
-        if (pendingArchiveClear || ownedByFirstTurn) {
+        if (ownedByFirstTurn) {
             SessionDraft.Empty
+        } else if (awaitingPostArchiveEdit && current.isEmpty()) {
+            null
         } else {
             SessionDraft(current, controller.draft.value.items, restoredRetry)
         }
@@ -415,20 +423,20 @@ private fun ChatScreenBody(
     LaunchedEffect(draftStore, controller.key, draft) {
         if (draftStore == null) return@LaunchedEffect
         snapshotFlow { currentDraftToStore() }.collect { snapshot ->
-            draftStore.put(controller.key, snapshot)
+            if (snapshot != null) {
+                if (!snapshot.isEmpty) awaitingPostArchiveEdit = false
+                draftStore.put(controller.key, snapshot)
+            }
         }
     }
     DisposableEffect(draftStore, controller.key, draft) {
         onDispose {
-            if (controller.archiveGeneration.value > clearedArchiveGeneration) {
-                draftStore?.clear(controller.key)
-            } else {
-                draftStore?.put(controller.key, currentDraftToStore())
-            }
+            currentDraftToStore()?.let { draftStore?.put(controller.key, it) }
         }
     }
     val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
         { current ->
+            awaitingPostArchiveEdit = false
             restoredRetry = null
             if (current.isBlank()) firstTurnInComposer = null
         }
@@ -492,7 +500,7 @@ private fun ChatScreenBody(
         when (exit) {
             SessionExit.Leave -> leaveHost?.proceed()
             is SessionExit.Fork -> controller.fork(exit.title)
-            SessionExit.Archive -> controller.archive()
+            SessionExit.Archive -> controller.archive(taskId)
             is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
@@ -546,8 +554,8 @@ private fun ChatScreenBody(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
     val transcriptVisible = !panelCovered
-    LifecycleStartEffect(controller, transcriptVisible) {
-        val hide = if (transcriptVisible) controller.markVisible() else null
+    LifecycleStartEffect(controller, taskId, transcriptVisible) {
+        val hide = if (transcriptVisible) controller.markVisible(taskId) else null
         onStopOrDispose { hide?.invoke() }
     }
     val changesVisible = panel.shown == PanelTab.Changes

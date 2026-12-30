@@ -32,7 +32,6 @@ import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
 import dev.parthd.android.SessionKey
-import dev.parthd.android.reconcileArchivedSessions
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
@@ -357,9 +356,9 @@ class WorkstreamScreenTest {
         )
         try {
             compose.setContent {
-                val archived by chats.archivedSessions.collectAsState()
-                LaunchedEffect(archived, router.screens) {
-                    reconcileArchivedSessions(archived, router)
+                val archiveEvents by chats.archiveEvents.collectAsState()
+                LaunchedEffect(archiveEvents, router) {
+                    router.reconcileArchiveEvents(archiveEvents)
                 }
                 FactoryTheme {
                     CompositionLocalProvider(LocalSessionDraftStore provides drafts) {
@@ -393,7 +392,7 @@ class WorkstreamScreenTest {
 
             val key = SessionKey(MachineId("box"), "o1")
             chats.archiveSession(key)
-            withTimeout(5_000) { chats.archivedSessions.first { key in it } }
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
             compose.waitUntil(5_000) { router.top == null }
             compose.onNodeWithText("Home").assertExists()
             assertEquals(listOf("box:o1"), closedChats)

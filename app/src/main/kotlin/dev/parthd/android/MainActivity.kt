@@ -168,7 +168,9 @@ class MainActivity : ComponentActivity() {
                     val sessions by session.unread.state.collectAsStateWithLifecycle()
                     val myTaskId = taskId.coerceAtLeast(0)
                     val saved = rememberSaveableStateHolder()
-                    val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
+                    val router = rememberSaveable(saver = NavRouter.Saver) {
+                        NavRouter(initialArchiveEventId = session.chats.archiveEvents.value.lastOrNull()?.id ?: 0L)
+                    }
                     SideEffect {
                         router.bind(
                             closeChat = { m, s -> session.chats.close(m.value, s, myTaskId) },
@@ -241,9 +243,9 @@ class MainActivity : ComponentActivity() {
                             router.requestLandNewSession(made, onListed = session.sessions::refresh)
                         }
                     }
-                    val archivedSessions by session.chats.archivedSessions.collectAsStateWithLifecycle()
-                    LaunchedEffect(archivedSessions, router, router.screens) {
-                        reconcileArchivedSessions(archivedSessions, router)
+                    val archiveEvents by session.chats.archiveEvents.collectAsStateWithLifecycle()
+                    LaunchedEffect(archiveEvents, router) {
+                        router.reconcileArchiveEvents(archiveEvents)
                     }
                     val actionErrors by session.chats.actionErrors.collectAsStateWithLifecycle()
                     LaunchedEffect(actionErrors) {
@@ -759,7 +761,7 @@ internal fun requestSessionRowArchive(
             return false
         }
     }
-    return chats.archiveSession(key)
+    return chats.archiveSession(key, initiatingTaskId = taskId)
 }
 
 internal fun openConnectionSettings(

@@ -598,7 +598,7 @@ class HomeScreenTest {
             assertEquals("New title", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
 
             chats.archiveSession(key)
-            withTimeout(5_000) { chats.archivedSessions.first { key in it } }
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
             withTimeout(5_000) {
                 repo.state.first { (it as? SessionsState.Loaded)?.groups?.isEmpty() == true }
             }
@@ -664,5 +664,34 @@ class HomeScreenTest {
             chatScope.cancel()
             daemons.close()
         }
+    }
+
+    @Test
+    fun switchingSessionRowActionSheetTargetFromArchiveConfirmResetsToMenuStep() {
+        var target by mutableStateOf<OpenSession?>(OpenSession(MachineId("box"), "s-a", "Session A"))
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(360.dp, 800.dp)) {
+                    SessionRowActionSheet(
+                        session = target,
+                        online = true,
+                        onRename = { _, _, _ -> },
+                        onArchive = { _, _ -> },
+                        onDismiss = { target = null },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Archive").performClick()
+        compose.onNodeWithText("Archive this session?").assertIsDisplayed()
+
+        target = OpenSession(MachineId("box"), "s-b", "Session B")
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Archive this session?").assertDoesNotExist()
+        compose.onNodeWithText("Session B").assertIsDisplayed()
+        compose.onNodeWithText("Rename").assertIsDisplayed()
+        compose.onNodeWithText("Archive").assertIsDisplayed()
     }
 }

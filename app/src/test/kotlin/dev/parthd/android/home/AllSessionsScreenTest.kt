@@ -1151,6 +1151,7 @@ class AllSessionsScreenTest {
     @Test
     fun searchFieldSkipsAutofocusWhenFiltersSheetCoversScreen() {
         compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             FactoryTheme {
                 AllSessionsScreen(
                     sessions = loaded,
@@ -1166,6 +1167,9 @@ class AllSessionsScreenTest {
         }
         assertEquals(0, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
         compose.onNode(hasSetTextAction(), useUnmergedTree = true).assertIsNotFocused()
+
+        closeFilters()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
     }
 
     @Test

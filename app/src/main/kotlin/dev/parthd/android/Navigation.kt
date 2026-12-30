@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.ArchiveEvent
 import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -96,12 +97,6 @@ private fun OpenSession.sameSession(other: OpenSession) = machineId == other.mac
 private fun Screen.matchesSession(key: SessionKey): Boolean = when (this) {
     is Screen.Workstream -> id == key.sessionId && (machineId == null || machineId == key.machineId)
     else -> chat?.let { it.machineId == key.machineId && it.sessionId == key.sessionId } == true
-}
-
-internal fun reconcileArchivedSessions(archived: Set<SessionKey>, router: NavRouter) {
-    for (key in archived) {
-        router.requestRemoveSession(key)
-    }
 }
 
 /**
@@ -199,6 +194,7 @@ internal sealed interface PendingMove {
 internal class NavRouter(
     initial: NavStack = NavStack(),
     pending: PendingMove? = null,
+    initialArchiveEventId: Long = 0L,
     private var closeChat: (machineId: MachineId, sessionId: String) -> Unit = { _, _ -> },
     private var clearSearch: () -> Unit = {},
     private var onLogOut: () -> Unit = {},
@@ -209,6 +205,9 @@ internal class NavRouter(
         private set
 
     var pending by mutableStateOf(pending)
+        private set
+
+    var lastReconciledArchiveId: Long = initialArchiveEventId.coerceAtLeast(0L)
         private set
 
     val top: Screen? get() = stack.top
@@ -251,6 +250,18 @@ internal class NavRouter(
 
     fun requestRemoveSession(key: SessionKey, refreshSessions: Boolean = false): Boolean =
         request(PendingMove.RemoveSession(key, refreshSessions))
+
+    fun reconcileArchiveEvents(events: List<ArchiveEvent>) {
+        val latest = events.lastOrNull()?.id ?: 0L
+        if (lastReconciledArchiveId > latest) {
+            lastReconciledArchiveId = 0L
+        }
+        for (event in events) {
+            if (event.id <= lastReconciledArchiveId) continue
+            requestRemoveSession(event.key, refreshSessions = false)
+            lastReconciledArchiveId = event.id
+        }
+    }
 
     fun requestShowSession(open: OpenSession): Boolean =
         request(PendingMove.ShowSession(open))
@@ -346,16 +357,18 @@ internal class NavRouter(
             save = { router ->
                 val out = ArrayList<String>()
                 val screenTokens = router.stack.screens.flatMap(::savedScreen)
+                out += router.lastReconciledArchiveId.toString()
                 out += screenTokens.size.toString()
                 out += screenTokens
                 out += savedMove(router.pending)
                 out
             },
             restore = { saved ->
-                val count = saved.firstOrNull()?.toIntOrNull()?.coerceIn(0, (saved.size - 1).coerceAtLeast(0)) ?: 0
-                val screens = if (count > 0) restoredScreens(saved.subList(1, 1 + count)) else emptyList()
-                val move = if (1 + count < saved.size) restoredMove(saved.subList(1 + count, saved.size)) else null
-                NavRouter(NavStack(screens), move)
+                val lastArchiveId = saved.getOrNull(0)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val count = saved.getOrNull(1)?.toIntOrNull()?.coerceIn(0, (saved.size - 2).coerceAtLeast(0)) ?: 0
+                val screens = if (count > 0) restoredScreens(saved.subList(2, 2 + count)) else emptyList()
+                val move = if (2 + count < saved.size) restoredMove(saved.subList(2 + count, saved.size)) else null
+                NavRouter(NavStack(screens), move, initialArchiveEventId = lastArchiveId)
             },
         )
 

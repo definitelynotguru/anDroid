@@ -391,9 +391,16 @@ fun AllSessionsScreen(
     val focusManager = LocalFocusManager.current
     val searchFocus = remember { FocusRequester() }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var didInitialFocus by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(colors.page)) {
-        LaunchedEffect(Unit) { if (!covered) searchFocus.requestFocus() }
-        LaunchedEffect(covered) { if (covered && contentFocused) focusManager.clearFocus() }
+        LaunchedEffect(covered) {
+            if (covered) {
+                if (contentFocused) focusManager.clearFocus()
+            } else if (!didInitialFocus) {
+                didInitialFocus = true
+                searchFocus.requestFocus()
+            }
+        }
         CompositionLocalProvider(
             LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
         ) {

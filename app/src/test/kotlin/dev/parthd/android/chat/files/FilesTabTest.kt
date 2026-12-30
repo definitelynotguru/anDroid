@@ -1286,7 +1286,7 @@ class FilesTabTest {
         held.countDown()
 
         runBlocking { chats.awaitWorkIdle() }
-        assertTrue("account-scoped archive must complete even after controller closes", key in chats.archivedSessions.value)
+        assertTrue("account-scoped archive must complete even after controller closes", chats.archiveEvents.value.any { it.key == key })
         assertEquals(1, calls(daemon, "daemon.archive_session").size)
     }
 

@@ -230,7 +230,7 @@ private fun MissionScreenBody(
             when (val exit = files.takeLeave()) {
                 SessionExit.Leave -> if (leaveHost?.hasPending == true) leaveHost.proceed() else currentOnBack()
                 is SessionExit.Fork -> controller.fork(exit.title)
-                SessionExit.Archive -> controller.archive()
+                SessionExit.Archive -> controller.archive(taskId)
                 is SessionExit.Rewind -> controller.rewind(exit.message)
                 is SessionExit.RewoundTo, null -> Unit
             }
