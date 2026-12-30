@@ -289,12 +289,13 @@ private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean):
             }
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
-            fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
+            val blockStreaming = streaming && index == blocks.lastIndex
+            fun text(name: String) = block.string(name)?.let { if (blockStreaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
             when (block.string("type")) {
-                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, streaming) }
+                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, blockStreaming) }
                 "thinking" -> text("thinking")?.let {
                     val duration = (block["durationMs"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                    TranscriptItem.Thinking("$id/$index", id, it, streaming, durationMs = duration)
+                    TranscriptItem.Thinking("$id/$index", id, it, blockStreaming, durationMs = duration)
                 }
                 "tool_use" -> {
                     val toolId = block.string("id") ?: "$id/$index"
@@ -564,10 +565,10 @@ private class TranscriptAccumulator(
                     is TranscriptItem.Thinking -> {
                         val existing = keyToIndex[item.key]?.let { items[it] as? TranscriptItem.Thinking }
                         when {
-                            existing == null -> if (item.streaming) item.copy(startedAtMs = item.startedAtMs ?: nowMs) else item
+                            existing == null -> item
                             item.streaming -> item.copy(
                                 durationMs = item.durationMs ?: existing.durationMs,
-                                startedAtMs = existing.startedAtMs ?: item.startedAtMs ?: nowMs,
+                                startedAtMs = existing.startedAtMs ?: item.startedAtMs,
                             )
                             else -> item.copy(
                                 durationMs = item.durationMs ?: existing.durationMs ?: freezeThinkingDuration(existing.startedAtMs, nowMs),
@@ -677,7 +678,7 @@ private class TranscriptAccumulator(
     }
 }
 
-internal fun projectTranscript(messages: List<JsonObject>, inProgress: Boolean = false, nowMs: Long? = null): TranscriptProjection {
+internal fun projectTranscript(messages: List<JsonObject>, inProgress: Boolean = false): TranscriptProjection {
     val acc = TranscriptAccumulator()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     val defaultToolStatus = if (inProgress) ToolStatus.Running else ToolStatus.Cancelled
@@ -687,7 +688,6 @@ internal fun projectTranscript(messages: List<JsonObject>, inProgress: Boolean =
             fallbackId = "#$position",
             streaming = position == lastAssistant,
             defaultToolStatus = defaultToolStatus,
-            nowMs = nowMs,
         )
     }
     return acc.snapshot(dropUnmatched = true)

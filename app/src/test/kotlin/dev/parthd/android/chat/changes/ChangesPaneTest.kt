@@ -356,6 +356,44 @@ class ChangesPaneTest {
         assertCommitAndPushDoesNotEllipsize(width = 320.dp, fontScale = 2.0f)
     }
 
+    @Config(qualifiers = "w640dp-h900dp")
+    @Test
+    fun wideViewportKeepsBranchAndCommitAndPushOnOneRow() {
+        val openPrDirty = onMaster.copy(
+            branch = "feature/wide-single-row",
+            baseBranch = "main",
+            defaultBranch = NonBlankString("main"),
+            remoteUrl = NonBlankString("git@github.com:owner/repo.git"),
+            pullRequestStatus = PullRequestStatus("open", url = NonBlankString("https://github.com/owner/repo/pull/7")),
+        )
+        val state = ChangesState(body = Loadable.Content(DiffContent.Available(openPrDirty, scopesOf(openPrDirty))))
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.0f)) {
+                FactoryTheme {
+                    Box(Modifier.width(600.dp).height(800.dp)) {
+                        ChangesPane(state, working = false, onRefresh = {}, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val branchBounds = compose.onNodeWithText("feature/wide-single-row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val actionBounds = compose.onNodeWithText("Commit and push").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val branchCenterY = (branchBounds.top + branchBounds.bottom) / 2f
+        val actionCenterY = (actionBounds.top + actionBounds.bottom) / 2f
+        val tolerancePx = with(compose.density) { 4.dp.toPx() }
+        assertTrue(
+            "expected branch and action on one row: branch=$branchBounds action=$actionBounds",
+            kotlin.math.abs(branchCenterY - actionCenterY) < tolerancePx,
+        )
+        assertTrue(
+            "expected branch to the left of action on wide row: branch=$branchBounds action=$actionBounds",
+            branchBounds.right <= actionBounds.left,
+        )
+    }
+
     @Test
     fun compactImeHeightStackedBranchActionsRemainVisibleAndReadable() {
         val openPrDirty = onMaster.copy(

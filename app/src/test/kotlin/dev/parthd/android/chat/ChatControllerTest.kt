@@ -2929,6 +2929,66 @@ class ChatControllerTest {
             assertFalse(afterOutageReload.streaming)
             assertNull(afterOutageReload.durationMs)
             assertNull(afterOutageReload.startedAtMs)
+
+            now = 400_000L
+            reloadedIdle.notify("""{"type":"thinking_text_delta","messageId":"a3","blockIndex":0,"textDelta":"Planning"}""")
+            chat.state.await { s -> s.items.any { it.key == "a3/0" } }
+
+            connections.value = emptyMap()
+            chat.status.await { it == ChatStatus.Connecting }
+            now = 750_000L
+            val reloadedWithTool = ScriptedDaemon(
+                """[{"id":"a3","role":"assistant","content":[{"type":"thinking","thinking":"Planning"},{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"ls"}}]}]""",
+                loadExtra = ""","isAgentLoopInProgress":true,"workingState":"executing_tool"""",
+            )
+            connections.value = mapOf(MachineId("box") to connect(reloadedWithTool))
+            chat.status.await { it == ChatStatus.Ready }
+            val afterToolReloadState = chat.state.await { s -> s.items.any { it.key == "t1" } }
+            val settledByTool = afterToolReloadState.items.find { it.key == "a3/0" } as TranscriptItem.Thinking
+            assertFalse(settledByTool.streaming)
+            assertNull(settledByTool.durationMs)
+            assertNull(settledByTool.startedAtMs)
+            assertEquals(ToolStatus.Running, (afterToolReloadState.items.find { it.key == "t1" } as TranscriptItem.ToolRun).status)
+
+            now = 755_000L
+            reloadedWithTool.notify("""{"type":"agent_turn_completed","reason":"completed"}""")
+            val afterToolTurn = chat.state.await { s ->
+                (s.items.find { it.key == "t1" } as? TranscriptItem.ToolRun)?.status == ToolStatus.Cancelled
+            }.items.find { it.key == "a3/0" } as TranscriptItem.Thinking
+            assertFalse(afterToolTurn.streaming)
+            assertNull(afterToolTurn.durationMs)
+            assertNull(afterToolTurn.startedAtMs)
+
+            now = 800_000L
+            reloadedWithTool.notify("""{"type":"thinking_text_delta","messageId":"a4","blockIndex":0,"textDelta":"Long"}""")
+            chat.state.await { s -> s.items.any { it.key == "a4/0" } }
+
+            connections.value = emptyMap()
+            chat.status.await { it == ChatStatus.Connecting }
+            now = 1_150_000L
+            val reloadedStillThinking = ScriptedDaemon(
+                """[{"id":"a4","role":"assistant","content":[{"type":"thinking","thinking":"Long"}]}]""",
+                loadExtra = ""","isAgentLoopInProgress":true,"workingState":"thinking"""",
+            )
+            connections.value = mapOf(MachineId("box") to connect(reloadedStillThinking))
+            chat.status.await { it == ChatStatus.Ready }
+            val stillThinking = chat.state.await { it.workingState == "thinking" }
+                .items.find { it.key == "a4/0" } as TranscriptItem.Thinking
+            assertTrue(stillThinking.streaming)
+            assertNull(stillThinking.startedAtMs)
+            assertNull(stillThinking.durationMs)
+
+            now = 1_152_000L
+            reloadedStillThinking.notify("""{"type":"thinking_text_delta","messageId":"a4","blockIndex":0,"textDelta":" more"}""")
+            chat.state.await { s -> (s.items.find { it.key == "a4/0" } as? TranscriptItem.Thinking)?.text == "Long more" }
+            now = 1_155_000L
+            reloadedStillThinking.notify("""{"type":"agent_turn_completed","reason":"completed"}""")
+            val finishedAfterOutage = chat.state.await { s ->
+                (s.items.find { it.key == "a4/0" } as? TranscriptItem.Thinking)?.streaming == false
+            }.items.find { it.key == "a4/0" } as TranscriptItem.Thinking
+            assertFalse(finishedAfterOutage.streaming)
+            assertNull(finishedAfterOutage.durationMs)
+            assertNull(finishedAfterOutage.startedAtMs)
         } finally {
             chat.close()
         }

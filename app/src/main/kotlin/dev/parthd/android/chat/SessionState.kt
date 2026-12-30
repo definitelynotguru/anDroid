@@ -78,14 +78,11 @@ data class SessionState(
     }
 }
 
-fun initialState(load: LoadSessionResult): SessionState = initialState(load, nowMs = null)
-
-fun initialState(load: LoadSessionResult, nowMs: Long?): SessionState {
+fun initialState(load: LoadSessionResult): SessionState {
     val workingState = load.workingState ?: if (load.isAgentLoopInProgress) "thinking" else SessionState.IDLE
     val projection = projectTranscript(
         load.session.messages,
         inProgress = load.isAgentLoopInProgress || workingState != SessionState.IDLE,
-        nowMs = nowMs,
     )
     return SessionState(
         items = projection.items,
@@ -303,18 +300,11 @@ internal fun mergeThinkingTiming(previous: List<TranscriptItem>, fresh: List<Tra
     return fresh.map { item ->
         if (item !is TranscriptItem.Thinking) return@map item
         val prior = priorThinking[item.key] ?: return@map item
-        if (prior.streaming && item.streaming) {
-            item.copy(
-                durationMs = item.durationMs ?: prior.durationMs,
-                startedAtMs = prior.startedAtMs ?: item.startedAtMs,
-            )
-        } else {
-            item.copy(
-                streaming = false,
-                durationMs = item.durationMs ?: prior.durationMs,
-                startedAtMs = null,
-            )
-        }
+        item.copy(
+            streaming = prior.streaming && item.streaming,
+            durationMs = item.durationMs ?: prior.durationMs,
+            startedAtMs = null,
+        )
     }
 }
 
@@ -333,7 +323,7 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
     return state.mapItem(key) {
         when {
             it is TranscriptItem.AssistantText && it.streaming -> it.copy(text = it.text + delta)
-            it is TranscriptItem.Thinking && it.streaming -> it.copy(text = it.text + delta, startedAtMs = it.startedAtMs ?: nowMs)
+            it is TranscriptItem.Thinking && it.streaming -> it.copy(text = it.text + delta)
             else -> it
         }
     }

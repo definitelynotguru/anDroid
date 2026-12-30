@@ -87,20 +87,20 @@ class TranscriptTest {
     }
 
     @Test
-    fun onlyTheLastAssistantMessageOfATurnInProgressKeepsStreaming() {
+    fun onlyTheFinalBlockOfTheLastAssistantMessageInProgressKeepsStreaming() {
         val messages = """[
             {"id":"a0","role":"assistant","content":[{"type":"text","text":"Old "}]},
             {"id":"u1","role":"user","content":[{"type":"text","text":"Next"}]},
             {"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "},{"type":"text","text":"Hel "}]}]"""
-        fun state(working: String) = initialState(
-            load("""{"session":{"messages":$messages},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"$working"}"""),
+        fun state(working: String, body: String = messages) = initialState(
+            load("""{"session":{"messages":$body},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"$working"}"""),
         )
 
         assertEquals(
             listOf(
                 AssistantText("a0/0", "a0", "Old", streaming = false),
                 UserMessage("u1", "Next"),
-                Thinking("a1/0", "a1", "Hmm ", streaming = true),
+                Thinking("a1/0", "a1", "Hmm", streaming = false),
                 AssistantText("a1/1", "a1", "Hel ", streaming = true),
             ),
             state("streaming_assistant_message").items,
@@ -113,6 +113,25 @@ class TranscriptTest {
                 AssistantText("a1/1", "a1", "Hel", streaming = false),
             ),
             state("idle").items,
+        )
+
+        val thinkingThenTool = """[
+            {"id":"a1","role":"assistant","content":[
+              {"type":"thinking","thinking":"Planning "},
+              {"type":"tool_use","id":"t1","name":"Execute","input":{"command":"ls"}}
+            ]}]"""
+        assertEquals(
+            listOf(
+                Thinking("a1/0", "a1", "Planning", streaming = false),
+                ToolRun("t1", "Execute", "Execute", "ls", ToolStatus.Running, null, "a1"),
+            ),
+            state("executing_tool", thinkingThenTool).items,
+        )
+
+        val thinkingOnly = """[{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Still "}]}]"""
+        assertEquals(
+            listOf(Thinking("a1/0", "a1", "Still ", streaming = true)),
+            state("thinking", thinkingOnly).items,
         )
     }
 
@@ -448,12 +467,12 @@ class TranscriptTest {
     }
 
     @Test
-    fun mergeThinkingTimingPreservesStreamingStartDoesNotRestartCompletedAndDoesNotCountDisconnectTime() {
+    fun mergeThinkingTimingDropsOutageStartDoesNotRestartCompletedAndKeepsKnownDuration() {
         val priorStreaming = listOf(Thinking("a1/0", "a1", "Working", streaming = true, startedAtMs = 10_000L))
         val reloadedStillStreaming = listOf(Thinking("a1/0", "a1", "Working more", streaming = true, startedAtMs = 13_000L))
         val kept = mergeThinkingTiming(priorStreaming, reloadedStillStreaming).single() as Thinking
         assertEquals(true, kept.streaming)
-        assertEquals(10_000L, kept.startedAtMs)
+        assertEquals(null, kept.startedAtMs)
         assertEquals(null, kept.durationMs)
 
         val reloadedSettledUnknown = listOf(Thinking("a1/0", "a1", "Working more", streaming = false, durationMs = null))

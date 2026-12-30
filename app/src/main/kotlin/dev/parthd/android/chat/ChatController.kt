@@ -1313,7 +1313,7 @@ class ChatController internal constructor(
             }
         }
         val loaded = marked.result
-        val fresh = initialState(loaded, nowMs = thinkingClock())
+        val fresh = initialState(loaded)
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         val deliveredErrorKeys = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }

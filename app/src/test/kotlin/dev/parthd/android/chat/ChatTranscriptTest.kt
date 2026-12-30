@@ -578,35 +578,101 @@ class ChatTranscriptTest {
     }
 
     @Test
-    fun expandingNewestDisclosureAtBottomKeepsHeaderAndExpandedBodyVisible() {
+    fun expandingDisclosureNearBottomWithNewerMessagesBelowKeepsHeaderAndExpandedBodyVisible() {
         val longOutput = (1..40).joinToString("\n") { "bottom output line $it" }
         val longThought = (1..40).joinToString("\n\n") { "Bottom reasoning step $it with detail." }
         val tool = TranscriptItem.ToolRun("t-bottom", "Execute", "Execute", "cat tail.log", ToolStatus.Done, result = longOutput)
         val thinking = TranscriptItem.Thinking("th-bottom", "m-tail", longThought, streaming = false, durationMs = 3_000L)
-        val items = messages(30) + thinking + tool
+        val tail = (0 until 8).map { TranscriptItem.UserMessage("tail-$it", "Newest $it") }
+        val items = messages(25) + thinking + tool + tail
         showTranscript { items }
         compose.waitForIdle()
 
+        val viewport = compose.onNodeWithTag(TRANSCRIPT_TAG).getBoundsInRoot()
+        compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown(startY = 120f, endY = 460f, durationMillis = 400L) }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Newest 7").assertCountEquals(0)
+
         val toolNode = compose.onNodeWithText("Execute cat tail.log")
+        val toolBefore = toolNode.assertIsDisplayed().getBoundsInRoot()
+        assertTrue(
+            "expected tool header near viewport bottom with newer messages below: tool=$toolBefore viewport=$viewport",
+            toolBefore.top > viewport.bottom - 120.dp && toolBefore.bottom <= viewport.bottom,
+        )
         toolNode.performClick()
         compose.waitForIdle()
 
         val toolBounds = toolNode.getBoundsInRoot()
         val bodyBounds = compose.onNodeWithText("bottom output line 1", substring = true).assertIsDisplayed().getBoundsInRoot()
-        assertTrue("bottom tool header must stay inside viewport top: $toolBounds", toolBounds.top >= 0.dp)
-        assertTrue("expanded tool body must be visible inside 640dp viewport: $bodyBounds", bodyBounds.top >= toolBounds.bottom && bodyBounds.top < 640.dp && bodyBounds.bottom <= 640.dp)
+        assertTrue(
+            "bottom tool header must stay inside viewport top and shift up: before=$toolBefore after=$toolBounds viewport=$viewport",
+            toolBounds.top >= viewport.top && toolBounds.top < toolBefore.top - 100.dp,
+        )
+        assertTrue(
+            "expanded tool body must stay visible inside viewport: header=$toolBounds body=$bodyBounds viewport=$viewport",
+            bodyBounds.top >= toolBounds.bottom && bodyBounds.bottom <= viewport.bottom && (bodyBounds.bottom - bodyBounds.top) >= 200.dp,
+        )
 
         toolNode.performClick()
         compose.waitForIdle()
 
+        compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown(startY = 100f, endY = 410f, durationMillis = 1_200L) }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Newest 7").assertCountEquals(0)
+
         val thoughtNode = compose.onNodeWithText("Thought for 3s")
+        val thoughtBefore = thoughtNode.assertIsDisplayed().getBoundsInRoot()
+        assertTrue(
+            "expected thought header near viewport bottom with newer messages below: thought=$thoughtBefore viewport=$viewport",
+            thoughtBefore.top > viewport.bottom - 160.dp && thoughtBefore.bottom <= viewport.bottom,
+        )
         thoughtNode.performClick()
         compose.waitForIdle()
 
         val thoughtBounds = thoughtNode.getBoundsInRoot()
         val thoughtBodyBounds = compose.onNodeWithText("Bottom reasoning step 1 with detail.").assertIsDisplayed().getBoundsInRoot()
-        assertTrue("bottom thought header must stay inside viewport top: $thoughtBounds", thoughtBounds.top >= 0.dp)
-        assertTrue("expanded thought body must be visible inside 640dp viewport: $thoughtBodyBounds", thoughtBodyBounds.top >= thoughtBounds.bottom && thoughtBodyBounds.top < 640.dp && thoughtBodyBounds.bottom <= 640.dp)
+        assertTrue(
+            "bottom thought header must stay inside viewport top and shift up: before=$thoughtBefore after=$thoughtBounds viewport=$viewport",
+            thoughtBounds.top >= viewport.top && thoughtBounds.top < thoughtBefore.top - 80.dp,
+        )
+        assertTrue(
+            "expanded thought body must stay visible inside viewport: header=$thoughtBounds body=$thoughtBodyBounds viewport=$viewport",
+            thoughtBodyBounds.top >= thoughtBounds.bottom && thoughtBodyBounds.bottom <= viewport.bottom,
+        )
+    }
+
+    @Test
+    fun dragDuringActiveDisclosureExpansionCancelsAnchor() {
+        val longOutput = (1..50).joinToString("\n") { "drag output line $it" }
+        val tool = TranscriptItem.ToolRun("t-drag", "Execute", "Execute", "cat drag.log", ToolStatus.Done, result = longOutput)
+        val tail = (0 until 6).map { TranscriptItem.UserMessage("tail-$it", "Tail $it") }
+        val items = messages(25) + tool + tail
+        showTranscript { items }
+        compose.waitForIdle()
+
+        val toolNode = compose.onNodeWithText("Execute cat drag.log")
+        val preSwipeY = toolNode.assertIsDisplayed().getBoundsInRoot().top
+        assertTrue("expected tool header in upper half before swipe, was $preSwipeY", preSwipeY >= 0.dp && preSwipeY < 320.dp)
+
+        var postSwipeY = preSwipeY
+        compose.mainClock.autoAdvance = false
+        try {
+            toolNode.performClick()
+            compose.mainClock.advanceTimeBy(48L)
+            compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown(startY = 360f, endY = 560f, durationMillis = 1_200L) }
+            postSwipeY = toolNode.getBoundsInRoot().top
+            compose.mainClock.advanceTimeBy(600L)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+
+        val settledY = toolNode.getBoundsInRoot().top
+        assertTrue("swipe should move header downward: pre=$preSwipeY post=$postSwipeY", postSwipeY > preSwipeY + 60.dp)
+        assertTrue(
+            "anchor should not pull header back toward pre-swipe Y: pre=$preSwipeY post=$postSwipeY settled=$settledY",
+            settledY > preSwipeY + 60.dp && kotlin.math.abs((settledY - postSwipeY).value) < 24f,
+        )
     }
 
     @Test

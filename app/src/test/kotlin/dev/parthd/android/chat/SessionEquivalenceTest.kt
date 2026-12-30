@@ -426,36 +426,45 @@ class SessionEquivalenceTest {
     fun midStreamThinkingAndAssistantTextDeltasMatchInProgressReload() {
         val a0 = json("""{"id":"a0","role":"assistant","content":[{"type":"text","text":"Old "}]}""")
         val u1 = json("""{"id":"u1","role":"user","content":[{"type":"text","text":"Next"}]}""")
-        val a1Mid = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "},{"type":"text","text":"Hel "}]}""")
+        val a1ThinkingMid = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "}]}""")
+        val a1TextMid = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm ok","durationMs":42},{"type":"text","text":"Hel "}]}""")
         val a1Final = json("""{"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm ok","durationMs":42},{"type":"text","text":"Hel lo"}]}""")
 
-        val reloadedMid = loadState(
-            listOf(a0, u1, a1Mid),
+        val reloadedThinking = loadState(
+            listOf(a0, u1, a1ThinkingMid),
             inProgress = true,
-            workingState = "streaming_assistant_message",
+            workingState = "thinking",
         )
-        val liveMid = listOf(
+        val liveThinking = listOf(
             SessionEvent.CreateMessage("s", a0),
             SessionEvent.CreateMessage("s", u1),
             SessionEvent.ThinkingTextDelta("s", "a1", 0, "Hm"),
             SessionEvent.ThinkingTextDelta("s", "a1", 0, "m "),
-            SessionEvent.AssistantTextDelta("s", "a1", 1, "He"),
-            SessionEvent.AssistantTextDelta("s", "a1", 1, "l "),
-        ).fold(SessionState(workingState = "streaming_assistant_message", settings = settings), ::reduce)
+        ).fold(SessionState(workingState = "thinking", settings = settings), ::reduce)
+        assertEquivalent("mid-stream thinking", reloadedThinking, liveThinking)
 
-        assertEquivalent("mid-stream thinking + assistant text", reloadedMid, liveMid)
-
-        val tail = listOf(
+        val reloadedText = loadState(
+            listOf(a0, u1, a1TextMid),
+            inProgress = true,
+            workingState = "streaming_assistant_message",
+        )
+        val liveText = listOf(
             SessionEvent.ThinkingTextDelta("s", "a1", 0, "ok"),
             SessionEvent.ThinkingTextComplete("s", "a1", 0, durationMs = 42),
+            SessionEvent.AssistantTextDelta("s", "a1", 1, "He"),
+            SessionEvent.AssistantTextDelta("s", "a1", 1, "l "),
+        ).fold(liveThinking, ::reduce)
+        assertEquivalent("mid-stream assistant text after thinking", reloadedText, liveText)
+
+        val tail = listOf(
             SessionEvent.AssistantTextDelta("s", "a1", 1, "lo"),
             SessionEvent.AssistantTextComplete("s", "a1", 1),
             SessionEvent.CreateMessage("s", a1Final),
             SessionEvent.AgentTurnCompleted("s", "completed"),
         )
         val expectedFinal = loadState(listOf(a0, u1, a1Final), inProgress = false)
-        assertEquivalent("live mid-stream finished", expectedFinal, tail.fold(liveMid, ::reduce))
-        assertEquivalent("reload mid-stream resumed and finished", expectedFinal, tail.fold(reloadedMid, ::reduce))
+        assertEquivalent("live mid-stream finished", expectedFinal, tail.fold(liveText, ::reduce))
+        assertEquivalent("reload mid-stream resumed and finished", expectedFinal, tail.fold(reloadedText, ::reduce))
     }
 
     @Test
