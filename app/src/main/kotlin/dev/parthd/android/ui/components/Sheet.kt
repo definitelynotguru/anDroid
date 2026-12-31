@@ -13,6 +13,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,8 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlin.math.abs
 
 /** Foreground-input ownership for the current subtree; [autoFocusApprovals] defaults to false so multi-input surfaces never steal Enter. */
 @Immutable
@@ -76,7 +82,8 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
     shown.targetState = visible
     // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
     if (visible) BackHandler(enabled = !focus.covered, onBack = onDismiss)
-    Box(Modifier.fillMaxSize()) {
+    val blocksBackgroundSwipe = (visible || shown.currentState) && !focus.covered
+    Box(Modifier.fillMaxSize().then(if (blocksBackgroundSwipe) Modifier.blockHorizontalSwipe() else Modifier)) {
         AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(162)), exit = fadeOut(tween(126))) {
             Box(
                 Modifier
@@ -132,6 +139,41 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
                         content = content,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Consumes unconsumed horizontal drags past touch slop on the Main pass so modal surfaces inside a
+ * screen do not leak horizontal swipes up to AdaptiveNav's drawer gesture, while keeping taps and
+ * inner scrollables intact.
+ */
+internal fun Modifier.blockHorizontalSwipe(): Modifier = pointerInput(Unit) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val pointerId = down.id
+        var totalDx = 0f
+        var totalDy = 0f
+        var claiming = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+            if (!change.pressed || change.isConsumed) break
+            if (claiming) {
+                change.consume()
+                continue
+            }
+            val delta = change.positionChange()
+            totalDx += delta.x
+            totalDy += delta.y
+            val absDx = abs(totalDx)
+            val absDy = abs(totalDy)
+            if (absDy > touchSlop && absDy >= absDx) break
+            if (absDx > touchSlop && absDx > absDy) {
+                claiming = true
+                change.consume()
             }
         }
     }

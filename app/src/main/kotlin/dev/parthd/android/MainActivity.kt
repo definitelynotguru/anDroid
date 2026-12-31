@@ -126,11 +126,7 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             val foldPosture = rememberFoldPosture(this@MainActivity)
             AppTheme(appSettings, dark) {
-                val isDark = FactoryTheme.colors.isDark
-                DisposableEffect(this@MainActivity, isDark) {
-                    applySystemBars(isDark)
-                    onDispose {}
-                }
+                SyncSystemBars(this@MainActivity)
                 CompositionLocalProvider(LocalFoldPosture provides foldPosture) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
                 val activeSession by app.session.collectAsStateWithLifecycle()
@@ -706,6 +702,15 @@ internal fun ComponentActivity.applySystemBars(dark: Boolean) {
     // so clearing it must run after every enableEdgeToEdge call.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         window.isNavigationBarContrastEnforced = false
+    }
+}
+
+@Composable
+internal fun SyncSystemBars(activity: ComponentActivity) {
+    val isDark = FactoryTheme.colors.isDark
+    DisposableEffect(activity, isDark) {
+        activity.applySystemBars(isDark)
+        onDispose {}
     }
 }
 

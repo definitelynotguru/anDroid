@@ -713,6 +713,7 @@ internal fun AdaptiveNav(
     var pendingSettleFrom by remember { mutableStateOf<Float?>(null) }
     var pendingSettleVelocity by remember { mutableStateOf<Float?>(null) }
     var settleNonce by remember { mutableIntStateOf(0) }
+    var gestureCancelNonce by remember { mutableIntStateOf(0) }
     LaunchedEffect(drawer, window.docksSidebar, settleNonce) {
         val from = pendingSettleFrom
         val velocity = pendingSettleVelocity
@@ -742,8 +743,17 @@ internal fun AdaptiveNav(
     val latestFlingVelocityPx by rememberUpdatedState(flingVelocityPx)
     val latestEffectiveProgress by rememberUpdatedState(effectiveProgress)
     val latestSidebarState by rememberUpdatedState(sidebarState)
+    val dismissDrawer = {
+        val from = dragProgress ?: pendingSettleFrom ?: drawerAnimatable.value
+        dragProgress = null
+        pendingSettleFrom = from
+        pendingSettleVelocity = null
+        settleNonce++
+        gestureCancelNonce++
+        sidebarState.closeDrawer()
+    }
 
-    BackHandler(enabled = top != null && !overlayShown && !drawer, onBack = { router.requestBack() })
+    BackHandler(enabled = top != null && !overlayShown && !drawerVisible, onBack = { router.requestBack() })
     // One instance for both places, so its scroll and collapsed groups survive crossing 840dp, and saved state for the
     // drawer, which leaves the composition each time it closes.
     val currentSidebar by rememberUpdatedState(sidebar)
@@ -758,6 +768,7 @@ internal fun AdaptiveNav(
             .drawerSwipeGesture(
                 enabled = !window.docksSidebar && !overlayShown,
                 isRtl = isRtl,
+                cancelKey = gestureCancelNonce,
                 drawerWidthPx = { latestDrawerWidthPx },
                 currentProgress = { latestEffectiveProgress },
                 onDragStart = {
@@ -823,12 +834,12 @@ internal fun AdaptiveNav(
         }
         if (drawerVisible) {
             Scrim(
-                onClick = sidebarState::closeDrawer,
+                onClick = dismissDrawer,
                 modifier = Modifier.graphicsLayer { alpha = effectiveProgress },
             )
             // Registered as the drawer shows, so Back reaches it before any handler the content under it composed earlier. A sheet
             // opened from the drawer stays first even when a resize hid the drawer and showed it again after the sheet.
-            BackHandler(enabled = drawer && !overlayShown, onBack = sidebarState::closeDrawer)
+            BackHandler(enabled = drawerVisible && !overlayShown, onBack = dismissDrawer)
             val slideSign = if (isRtl) 1f else -1f
             Box(
                 Modifier
@@ -854,6 +865,7 @@ internal fun AdaptiveNav(
 private fun Modifier.drawerSwipeGesture(
     enabled: Boolean,
     isRtl: Boolean,
+    cancelKey: Int,
     drawerWidthPx: () -> Float,
     currentProgress: () -> Float,
     onDragStart: () -> Unit,
@@ -863,11 +875,11 @@ private fun Modifier.drawerSwipeGesture(
 ): Modifier = if (!enabled) {
     this
 } else {
-    pointerInput(isRtl) {
+    pointerInput(isRtl, cancelKey) {
         val touchSlop = viewConfiguration.touchSlop
         val directionSign = if (isRtl) -1f else 1f
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = true)
+            val down = awaitFirstDown(requireUnconsumed = false)
             val pointerId = down.id
             val velocityTracker = VelocityTracker()
             velocityTracker.addPointerInputChange(down)
