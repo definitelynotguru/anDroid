@@ -136,7 +136,7 @@ class TwoPaneScreenshotTest {
     private fun newSession(dark: Boolean) = shot("new-session", dark, null)
 
     private fun inbox(dark: Boolean) = shot("inbox", dark, Screen.Inbox) {
-        InboxScreen(emptyList(), { null }, { null }, { true }, onBack = {}, onOpen = {}, onAnswerPermission = { _, _ -> }, onAnswerQuestion = { _, _ -> })
+        InboxScreen(emptyList(), { null }, { null }, { true }, onOpen = {}, onAnswerPermission = { _, _ -> }, onAnswerQuestion = { _, _ -> })
     }
 
     private fun allSessions(dark: Boolean) = shot("all-sessions", dark, Screen.AllSessions) {

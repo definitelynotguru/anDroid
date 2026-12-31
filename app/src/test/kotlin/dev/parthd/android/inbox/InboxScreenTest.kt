@@ -16,8 +16,11 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import dev.parthd.android.LocalSidebarToggle
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
@@ -97,7 +100,6 @@ class InboxScreenTest {
                     titleOf = { titles[it.sessionId] },
                     machineNameOf = { names[it] },
                     online = { it in reachable },
-                    onBack = {},
                     onOpen = { opened += it.sessionId },
                     onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
                     onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
@@ -239,8 +241,7 @@ class InboxScreenTest {
                         titleOf = { titles[it.sessionId] },
                         machineNameOf = { names[it] },
                         online = { true },
-                        onBack = {},
-                        onOpen = {},
+                            onOpen = {},
                         onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
                         onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
                     )
@@ -305,8 +306,7 @@ class InboxScreenTest {
                         titleOf = { titles[it.sessionId] },
                         machineNameOf = { names[it] },
                         online = { true },
-                        onBack = {},
-                        onOpen = {},
+                            onOpen = {},
                         onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
                         onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
                     )
@@ -387,7 +387,6 @@ class InboxScreenTest {
                     titleOf = { titles[it.sessionId] },
                     machineNameOf = { names[it] },
                     online = { true },
-                    onBack = {},
                     onOpen = {},
                     onAnswerPermission = { request, answer -> broker.answer(request.key, answer) },
                     onAnswerQuestion = { request, answer -> broker.answer(request.key, answer) },
@@ -415,5 +414,36 @@ class InboxScreenTest {
     fun anEmptyInboxSaysNothingNeedsYou() {
         show(emptyList())
         compose.onNodeWithText("Nothing needs you").assertIsDisplayed()
+    }
+
+    @Test
+    fun inboxScreenUsesSidebarToggleWhenProvidedAndOmitsItWhenDocked() {
+        var toggled = 0
+        var toggle: (() -> Unit)? by mutableStateOf({ toggled++ })
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(LocalSidebarToggle provides toggle) {
+                    InboxScreen(
+                        pending = emptyList(),
+                        titleOf = { null },
+                        machineNameOf = { null },
+                        online = { true },
+                        onOpen = {},
+                        onAnswerPermission = { _, _ -> },
+                        onAnswerQuestion = { _, _ -> },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Inbox").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Toggle sidebar").assertIsDisplayed().performClick()
+        assertEquals(1, toggled)
+        assertEquals(0, compose.onAllNodes(hasContentDescription("Back")).fetchSemanticsNodes().size)
+
+        toggle = null
+        compose.waitForIdle()
+        compose.onNodeWithText("Inbox").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodes(hasContentDescription("Toggle sidebar")).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodes(hasContentDescription("Back")).fetchSemanticsNodes().size)
     }
 }

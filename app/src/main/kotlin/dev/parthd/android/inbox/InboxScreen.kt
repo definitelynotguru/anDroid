@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -28,15 +29,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.MachineId
 import dev.parthd.android.R
 import dev.parthd.android.RequestKey
 import dev.parthd.android.RequestKeySaver
+import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.AskUserExitSheet
 import dev.parthd.android.chat.AskUserPrompt
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.PermissionPrompt
-import dev.parthd.android.missions.MissionTopBar
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.LocalSurfaceFocus
@@ -56,13 +58,13 @@ fun InboxScreen(
     titleOf: (PendingRequest) -> String?,
     machineNameOf: (MachineId) -> String?,
     online: (MachineId) -> Boolean,
-    onBack: () -> Unit,
     onOpen: (PendingRequest) -> Unit,
     onAnswerPermission: (PendingRequest, PermissionAnswer) -> Unit,
     onAnswerQuestion: (PendingRequest, AskUserAnswer) -> Unit,
 ) {
     val colors = FactoryTheme.colors
     val parentFocus = LocalSurfaceFocus.current
+    val sidebarToggle = LocalSidebarToggle.current
     var exiting by rememberSaveable(stateSaver = RequestKeySaver) { mutableStateOf<RequestKey?>(null) }
     val question = exiting
         ?.let { key -> pending.firstOrNull { it.key == key } }
@@ -70,7 +72,22 @@ fun InboxScreen(
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || question != null, autoFocusApprovals = false)) {
         Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-            MissionTopBar(stringResource(R.string.inbox_title), onBack)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(start = if (sidebarToggle == null) 16.dp else 0.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (sidebarToggle != null) SidebarToggle(sidebarToggle)
+                BasicText(
+                    text = stringResource(R.string.inbox_title),
+                    modifier = Modifier.weight(1f),
+                    style = FactoryTheme.type.title.copy(color = colors.textPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (pending.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
