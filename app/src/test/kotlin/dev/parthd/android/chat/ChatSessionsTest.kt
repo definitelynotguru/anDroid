@@ -620,7 +620,7 @@ class ChatSessionsTest {
                 listOf("First", "Third"),
                 daemon.calls.filter { it.first == "daemon.rename_session" }.map { it.second.getValue("title").jsonPrimitive.content },
             )
-            assertEquals("Third", chat.state.value.title)
+            assertEquals("Third", chat.state.await { it.title == "Third" }.title)
             val listed = repo.state.await { (it as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions }?.single()?.title == "Third" }
             assertEquals("Third", (listed as SessionsState.Loaded).groups.flatMap { it.sessions }.single().title)
             val matched = search.state.await { (it as? SearchState.Results)?.matches?.single()?.title == "Third" }
@@ -648,7 +648,7 @@ class ChatSessionsTest {
             synced.renameSession(key, "Fourth")
             releaseFail.countDown()
             synced.awaitWorkIdle()
-            assertEquals("Fourth", chat.state.value.title)
+            assertEquals("Fourth", chat.state.await { it.title == "Fourth" }.title)
             assertTrue("superseded failed rename must not emit stale failure", synced.actionErrors.value.isEmpty())
         } finally {
             listScope.cancel()
@@ -802,7 +802,8 @@ class ChatSessionsTest {
             chat.archive(taskId = 2)
             sessions.awaitWorkIdle()
 
-            assertEquals(beforeErrors + 1, chat.state.value.items.count { it is TranscriptItem.Error })
+            val afterErrors = chat.state.await { it.items.count { item -> item is TranscriptItem.Error } == beforeErrors + 1 }
+            assertEquals(beforeErrors + 1, afterErrors.items.count { it is TranscriptItem.Error })
             assertTrue("visible initiating task must not duplicate into actionErrors", sessions.actionErrors.value.isEmpty())
         } finally {
             hideTask1()
