@@ -7,10 +7,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +87,7 @@ import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.settings.openNotificationSettings
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.ui.components.LocalSurfaceFocus
+import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.workstreams.WorkstreamScreen
 import dev.parthd.android.workstreams.collectShown
 import dev.parthd.android.workstreams.machineOf
@@ -104,7 +108,7 @@ class MainActivity : ComponentActivity() {
     private var spillTracker: ActivitySpillTracker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        applySystemBars((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
         super.onCreate(savedInstanceState)
         val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
         spillTracker = ActivitySpillTracker.forActivity(this, spillDir)
@@ -122,6 +126,7 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             val foldPosture = rememberFoldPosture(this@MainActivity)
             AppTheme(appSettings, dark) {
+                SyncSystemBars(this@MainActivity)
                 CompositionLocalProvider(LocalFoldPosture provides foldPosture) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
                 val activeSession by app.session.collectAsStateWithLifecycle()
@@ -450,7 +455,6 @@ class MainActivity : ComponentActivity() {
                                         titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
                                         machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
                                         online = { id -> id in ready },
-                                        onBack = { router.requestClose(screen) },
                                         onOpen = { request ->
                                             val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
                                             router.requestPush(Screen.Session(OpenSession(request.machineId, request.sessionId, title.orEmpty())))
@@ -684,6 +688,29 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val NOTIFICATION_PREFS = "notifications"
         const val ASKED = "asked"
+    }
+}
+
+internal fun ComponentActivity.applySystemBars(dark: Boolean) {
+    val barStyle = if (dark) {
+        SystemBarStyle.dark(Color.TRANSPARENT)
+    } else {
+        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+    }
+    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+    // Android adds a contrast scrim behind 3-button navigation and enableEdgeToEdge resets this flag on Q+,
+    // so clearing it must run after every enableEdgeToEdge call.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isNavigationBarContrastEnforced = false
+    }
+}
+
+@Composable
+internal fun SyncSystemBars(activity: ComponentActivity) {
+    val isDark = FactoryTheme.colors.isDark
+    DisposableEffect(activity, isDark) {
+        activity.applySystemBars(isDark)
+        onDispose {}
     }
 }
 

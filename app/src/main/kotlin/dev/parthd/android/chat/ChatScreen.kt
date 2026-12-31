@@ -131,6 +131,7 @@ import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.SurfaceFocus
+import dev.parthd.android.ui.components.blockHorizontalSwipe
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1110,7 +1111,7 @@ private fun ChatScreenBody(
                 },
             )
         }
-        if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
+        if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close, modifier = Modifier.blockHorizontalSwipe())
         if (openTab != null) {
             DisposableEffect(Unit) { onDispose { panelFocused = false } }
             CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || chatSheetOpen, autoFocusApprovals = false)) {

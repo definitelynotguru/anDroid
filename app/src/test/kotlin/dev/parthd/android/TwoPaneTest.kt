@@ -7,7 +7,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -33,6 +41,9 @@ import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -89,6 +100,7 @@ import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
@@ -244,6 +256,324 @@ class TwoPaneTest {
         compose.waitForIdle()
         assertDrawerClosed("a tap")
         compose.onNodeWithText("Session s2").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingRightAcrossContentOpensTheDrawerFromInsideTheScreen() {
+        show()
+        assertDrawerClosed("initial")
+
+        // Start well inside the content (outside the system Back gesture left edge).
+        compose.onRoot().performTouchInput {
+            swipeRight(startX = width * 0.35f, endX = width * 0.9f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertTrue("swiping right must open the drawer", sidebar.drawerOpen)
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun aShortSlowSwipeRightSnapsBackClosed() {
+        show()
+        compose.onRoot().performTouchInput {
+            val start = Offset(width * 0.3f, centerY)
+            // Drag ~48dp slowly (< 50% of 332dp drawer width and well below fling velocity).
+            val end = Offset(start.x + 48.dp.toPx(), centerY)
+            swipe(start = start, end = end, durationMillis = 600)
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("a short slow swipe")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingLeftOnAClickableSidebarRowTracksMidDragClosesDrawerAndDoesNotClick() {
+        show(realSidebar = true)
+        openDrawer()
+        assertEquals(null, router.top)
+
+        compose.onNodeWithText("Fix the login race").performTouchInput {
+            down(center)
+            moveBy(Offset(-120.dp.toPx(), 0f))
+        }
+        compose.waitForIdle()
+        val midLeft = compose.onNodeWithTag(SIDEBAR_TAG).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("swiping left on a sidebar row must track mid-drag (left=$midLeft)", midLeft < -20f)
+
+        compose.onNodeWithText("Fix the login race").performTouchInput {
+            moveBy(Offset(-180.dp.toPx(), 0f))
+            up()
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("swiping left on a clickable sidebar row")
+        assertEquals("swiping left on a sidebar row must not invoke its click", null, router.top)
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingLeftOnTheScrimTracksMidDragAndClosesSmoothlyWithoutScrimClick() {
+        show()
+        openDrawer()
+
+        // Short slow drag left starting on the scrim tracks mid-drag and snaps back open (proving scrim onClick did not fire).
+        compose.onRoot().performTouchInput {
+            down(Offset(right - 10f, centerY))
+            moveBy(Offset(-50.dp.toPx(), 0f), delayMillis = 250L)
+        }
+        compose.waitForIdle()
+        val shortMidLeft = compose.onNodeWithTag(SIDEBAR_TAG).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("dragging left on the scrim must track mid-drag (left=$shortMidLeft)", shortMidLeft < -10f)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertTrue("short slow drag left on the scrim must snap back open, not click-dismiss", sidebar.drawerOpen)
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp)
+
+        // Full swipe left starting on the scrim tracks mid-drag and closes the drawer.
+        compose.onRoot().performTouchInput {
+            down(Offset(right - 10f, centerY))
+            moveBy(Offset(-120.dp.toPx(), 0f))
+        }
+        compose.waitForIdle()
+        val fullMidLeft = compose.onNodeWithTag(SIDEBAR_TAG).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("full swipe left on the scrim must track mid-drag (left=$fullMidLeft)", fullMidLeft < -20f)
+        compose.onRoot().performTouchInput {
+            moveBy(Offset(-180.dp.toPx(), 0f))
+            up()
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("swiping left on the scrim")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingRightStartingOnClickableContentOpensDrawerWithoutInvokingClick() {
+        var clicks = 0
+        show(
+            home = {
+                Box(Modifier.fillMaxSize().clickable { clicks++ }.testTag("clickable content")) {
+                    ContentToggle()
+                    BasicText(HOME)
+                }
+            },
+        )
+        compose.onNodeWithTag("clickable content").performTouchInput {
+            swipeRight(startX = width * 0.25f, endX = width * 0.9f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertTrue("swiping right from clickable content must open the drawer", sidebar.drawerOpen)
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp)
+        assertEquals("drawer swipe must cancel the underlying clickable press", 0, clicks)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingRightOverAnOpenInScreenSheetDoesNotOpenTheDrawer() {
+        var sheetVisible by mutableStateOf(true)
+        var dismisses = 0
+        show(
+            home = {
+                Box(Modifier.fillMaxSize()) {
+                    FakeHome()
+                    BottomSheet(visible = sheetVisible, onDismiss = { dismisses++; sheetVisible = false }) {
+                        Box(Modifier.fillMaxWidth().height(160.dp).testTag("sheet body")) {
+                            BasicText("In-screen sheet")
+                        }
+                    }
+                }
+            },
+        )
+        compose.onNodeWithText("In-screen sheet").assertIsDisplayed()
+
+        // Swipe right over the sheet scrim.
+        compose.onRoot().performTouchInput {
+            swipe(start = Offset(width * 0.2f, height * 0.2f), end = Offset(width * 0.9f, height * 0.2f), durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("swiping right over an open in-screen sheet scrim")
+        assertEquals("swiping the sheet scrim must not dismiss the sheet", 0, dismisses)
+
+        // Swipe right over the sheet body itself.
+        compose.onNodeWithTag("sheet body", useUnmergedTree = true).performTouchInput {
+            swipeRight(startX = width * 0.2f, endX = width * 0.9f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("swiping right over an open in-screen sheet body")
+        assertEquals("swiping the sheet body must not dismiss the sheet", 0, dismisses)
+
+        // Tapping the scrim still dismisses the sheet, and drawer swipe works again afterward.
+        compose.onRoot().performTouchInput { click(Offset(width * 0.5f, height * 0.2f)) }
+        compose.waitForIdle()
+        assertEquals(1, dismisses)
+        assertFalse(sheetVisible)
+
+        compose.onRoot().performTouchInput {
+            swipeRight(startX = width * 0.25f, endX = width * 0.9f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertTrue("drawer swipe must work once the in-screen sheet closes", sidebar.drawerOpen)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun backDuringAMidFlightOpeningDragCancelsDrawerAndDoesNotPopTheUnderlyingScreen() {
+        seed(Screen.Inbox)
+        show()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        compose.onRoot().performTouchInput {
+            down(Offset(width * 0.15f, centerY))
+            moveBy(Offset(200.dp.toPx(), 0f))
+        }
+        compose.waitForIdle()
+        val midLeft = compose.onNodeWithTag(SIDEBAR_TAG).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("drawer must be partially open mid-drag (left=$midLeft)", midLeft < 0f)
+        assertFalse("drawer state is still closed mid-opening drag", sidebar.drawerOpen)
+
+        back()
+        assertDrawerClosed("Back during a mid-flight opening drag")
+        assertEquals("Back must not pop the screen under a partially dragged drawer", Screen.Inbox, router.top)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        // Continuing and releasing the cancelled pointer must not reopen the drawer.
+        compose.onRoot().performTouchInput {
+            moveBy(Offset(80.dp.toPx(), 0f))
+            up()
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("releasing the cancelled pointer after Back")
+        assertEquals(Screen.Inbox, router.top)
+
+        // Once closed, a subsequent Back pops the underlying screen normally.
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun swipingRightDoesNotOpenTheDrawerWhileAnOverlayIsShown() {
+        show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) }, overlayShown = true)
+        compose.onRoot().performTouchInput {
+            swipeRight(startX = width * 0.25f, endX = width * 0.9f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("overlay shown")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun swipingRightDoesNotOpenADrawerWhenDockedSidebarIsCollapsed() {
+        show()
+        compose.onNode(hasContentDescription("Toggle sidebar") and hasAnyAncestor(hasTestTag(SIDEBAR_TAG))).performClick()
+        compose.waitForIdle()
+        assertTrue(sidebar.collapsed)
+        assertTrue(compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+
+        compose.onRoot().performTouchInput {
+            swipeRight(startX = width * 0.2f, endX = width * 0.7f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertFalse("docked widths must not open the narrow drawer", sidebar.drawerOpen)
+        assertTrue("collapsed docked sidebar stays collapsed on swipe", sidebar.collapsed)
+        assertTrue(compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun aHorizontallyScrollableChildConsumesHorizontalDragWithoutOpeningTheDrawer() {
+        val scrollState = ScrollState(initial = 300)
+        show(
+            home = {
+                Column(Modifier.fillMaxSize()) {
+                    ContentToggle()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .horizontalScroll(scrollState)
+                            .testTag("hscroll"),
+                    ) {
+                        Box(Modifier.width(1200.dp).height(120.dp)) {
+                            BasicText("Wide horizontal content")
+                        }
+                    }
+                }
+            },
+        )
+        assertEquals(300, scrollState.value)
+
+        // Swiping right inside the horizontal scroll scrolls the child back toward 0 without opening the drawer.
+        compose.onNodeWithTag("hscroll").performTouchInput {
+            swipeRight(startX = width * 0.2f, endX = width * 0.85f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertTrue("horizontal child should have scrolled toward 0 (was ${scrollState.value})", scrollState.value < 300)
+        assertDrawerClosed("horizontal child drag while scrolled")
+
+        // Even once at the left edge (scroll == 0), dragging on the horizontal scroll yields to the child.
+        compose.onNodeWithTag("hscroll").performTouchInput {
+            swipeRight(startX = width * 0.2f, endX = width * 0.85f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("horizontal child drag at edge")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun aShortSlowSwipeLeftOnAnOpenDrawerSnapsBackOpenAndVerticalSwipeDoesNotOpenClosedDrawer() {
+        show()
+        compose.onRoot().performTouchInput {
+            swipe(
+                start = Offset(width * 0.3f, height * 0.2f),
+                end = Offset(width * 0.4f, height * 0.8f),
+                durationMillis = 200,
+            )
+        }
+        compose.waitForIdle()
+        assertDrawerClosed("vertical swipe")
+
+        openDrawer()
+        compose.onNodeWithTag(SIDEBAR_TAG).performTouchInput {
+            val start = Offset(right * 0.8f, centerY)
+            val end = Offset(start.x - 48.dp.toPx(), centerY)
+            swipe(start = start, end = end, durationMillis = 600)
+        }
+        compose.waitForIdle()
+        assertTrue("a short slow swipe left must snap back open", sidebar.drawerOpen)
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp)
+    }
+
+    @Test
+    fun aLiveResizeToDockedWhileDraggingResetsTheDrawerWithoutComposingTwoSidebars() {
+        var widthDp by mutableStateOf(700)
+        val density = compose.density.density
+        val window = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
+        }
+        seed(Screen.Inbox)
+        compose.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides window) {
+                FactoryTheme { Nav(null, { FakeHome() }, {}, realSidebar = true) }
+            }
+        }
+        compose.waitForIdle()
+
+        // Start a right drag halfway open and leave the pointer down while widening past 840dp.
+        compose.onRoot().performTouchInput {
+            down(Offset(width * 0.2f, centerY))
+            moveBy(Offset(140.dp.toPx(), 0f))
+        }
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().size)
+
+        widthDp = 1000
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().size)
+        compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(260.dp)
+        assertFalse(sidebar.drawerOpen)
     }
 
     @Test
@@ -776,10 +1106,11 @@ class TwoPaneTest {
         overlay: @Composable () -> Unit = {},
         realSidebar: Boolean = false,
         onAccount: () -> Unit = {},
+        overlayShown: Boolean = false,
     ): @Composable () -> Unit {
         val content: @Composable () -> Unit = {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                FactoryTheme { Nav(chat, home, overlay, realSidebar, onAccount) }
+                FactoryTheme { Nav(chat, home, overlay, realSidebar, onAccount, overlayShown) }
             }
         }
         compose.setContent(content)

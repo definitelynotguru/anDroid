@@ -138,7 +138,6 @@ class InboxLiveTest {
             titleOf = { titles[it.sessionId] },
             machineNameOf = { "Live daemon" },
             online = { it == MachineId(LIVE_MACHINE) },
-            onBack = {},
             onOpen = {},
             onAnswerPermission = { request, answer -> live.broker.answer(request.key, answer) },
             onAnswerQuestion = { request, answer -> live.broker.answer(request.key, answer) },

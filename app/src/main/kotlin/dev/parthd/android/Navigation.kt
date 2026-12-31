@@ -1,15 +1,16 @@
 package dev.parthd.android
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -27,10 +28,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,7 +45,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -51,11 +61,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ArchiveEvent
 import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlin.math.abs
+import kotlin.math.sign
 
 internal sealed interface Screen {
     data object Settings : Screen
@@ -633,6 +646,10 @@ internal class SidebarState(drawerOpen: Boolean = false, collapsed: Boolean = fa
         if (window.docksSidebar) collapsed = !collapsed else drawerOpen = !drawerOpen
     }
 
+    fun openDrawer() {
+        drawerOpen = true
+    }
+
     fun closeDrawer() {
         drawerOpen = false
     }
@@ -673,8 +690,10 @@ internal fun AdaptiveNav(
     overlayShown: Boolean = false,
 ) {
     val top = router.top
-    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val density = LocalDensity.current
+    val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val window = WindowClass.of(width)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var panelOpen by remember { mutableStateOf(false) }
     val reportPanel = remember { { open: Boolean -> panelOpen = open } }
     val tabletopSession = LocalFoldPosture.current is FoldPosture.Tabletop && top is Screen.Session
@@ -683,7 +702,58 @@ internal fun AdaptiveNav(
     val docked = shown && window.docksSidebar && !sidebarAside
     val drawer = shown && !window.docksSidebar
     val toggle = { sidebarState.toggle(window) }
-    BackHandler(enabled = top != null && !overlayShown && !drawer, onBack = { router.requestBack() })
+    val drawerWidth = minOf(window.sidebarWidth, width - DRAWER_GAP).coerceAtLeast(1.dp)
+    val drawerWidthPx = with(density) { drawerWidth.toPx() }.coerceAtLeast(1f)
+    val flingVelocityPx = with(density) { DRAWER_FLING_VELOCITY.toPx() }
+    val drawerAnimatable = remember {
+        Animatable(if (drawer) 1f else 0f).apply { updateBounds(0f, 1f) }
+    }
+    var dragProgress by remember { mutableStateOf<Float?>(null) }
+    // Holds the release offset across the single frame before LaunchedEffect snaps Animatable, avoiding a one-frame jump.
+    var pendingSettleFrom by remember { mutableStateOf<Float?>(null) }
+    var pendingSettleVelocity by remember { mutableStateOf<Float?>(null) }
+    var settleNonce by remember { mutableIntStateOf(0) }
+    var gestureCancelNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(drawer, window.docksSidebar, settleNonce) {
+        val from = pendingSettleFrom
+        val velocity = pendingSettleVelocity
+        pendingSettleVelocity = null
+        if (window.docksSidebar) {
+            dragProgress = null
+            pendingSettleFrom = null
+            drawerAnimatable.snapTo(0f)
+        } else {
+            if (from != null) {
+                drawerAnimatable.snapTo(from)
+                pendingSettleFrom = null
+            }
+            val target = if (drawer) 1f else 0f
+            if (drawerAnimatable.value != target) {
+                if (velocity != null) {
+                    drawerAnimatable.animateTo(target, DrawerFlingSpec, initialVelocity = velocity)
+                } else {
+                    drawerAnimatable.animateTo(target, DrawerTweenSpec)
+                }
+            }
+        }
+    }
+    val effectiveProgress = (dragProgress ?: pendingSettleFrom ?: drawerAnimatable.value).coerceIn(0f, 1f)
+    val drawerVisible = !window.docksSidebar && (drawer || effectiveProgress > 0f)
+    val latestDrawerWidthPx by rememberUpdatedState(drawerWidthPx)
+    val latestFlingVelocityPx by rememberUpdatedState(flingVelocityPx)
+    val latestEffectiveProgress by rememberUpdatedState(effectiveProgress)
+    val latestSidebarState by rememberUpdatedState(sidebarState)
+    val dismissDrawer = {
+        val from = dragProgress ?: pendingSettleFrom ?: drawerAnimatable.value
+        dragProgress = null
+        pendingSettleFrom = from
+        pendingSettleVelocity = null
+        settleNonce++
+        gestureCancelNonce++
+        sidebarState.closeDrawer()
+    }
+
+    BackHandler(enabled = top != null && !overlayShown && !drawerVisible, onBack = { router.requestBack() })
     // One instance for both places, so its scroll and collapsed groups survive crossing 840dp, and saved state for the
     // drawer, which leaves the composition each time it closes.
     val currentSidebar by rememberUpdatedState(sidebar)
@@ -692,7 +762,47 @@ internal fun AdaptiveNav(
     val leaveHost = top?.let { active -> remember(router, active.routeKey()) { ScreenLeaveHost(router, active) } }
     var sidebarFocused by remember { mutableStateOf(false) }
     val sidebarHasFocus = docked && sidebarFocused
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawerSwipeGesture(
+                enabled = !window.docksSidebar && !overlayShown,
+                isRtl = isRtl,
+                cancelKey = gestureCancelNonce,
+                drawerWidthPx = { latestDrawerWidthPx },
+                currentProgress = { latestEffectiveProgress },
+                onDragStart = {
+                    pendingSettleFrom = null
+                    pendingSettleVelocity = null
+                    dragProgress = latestEffectiveProgress
+                },
+                onDragDelta = { fractionDelta ->
+                    val base = dragProgress ?: latestEffectiveProgress
+                    dragProgress = (base + fractionDelta).coerceIn(0f, 1f)
+                },
+                onDragEnd = { signedVelocityPx ->
+                    val releasedAt = dragProgress ?: latestEffectiveProgress
+                    val targetOpen = when {
+                        signedVelocityPx > latestFlingVelocityPx -> true
+                        signedVelocityPx < -latestFlingVelocityPx -> false
+                        else -> releasedAt >= 0.5f
+                    }
+                    pendingSettleFrom = releasedAt
+                    pendingSettleVelocity = (signedVelocityPx / latestDrawerWidthPx)
+                        .coerceIn(-MAX_FLING_VELOCITY_FRACTION, MAX_FLING_VELOCITY_FRACTION)
+                    dragProgress = null
+                    settleNonce++
+                    if (targetOpen) latestSidebarState.openDrawer() else latestSidebarState.closeDrawer()
+                },
+                onDragCancel = {
+                    val releasedAt = dragProgress ?: return@drawerSwipeGesture
+                    pendingSettleFrom = releasedAt
+                    pendingSettleVelocity = 0f
+                    dragProgress = null
+                    settleNonce++
+                },
+            ),
+    ) {
         Row(Modifier.fillMaxSize()) {
             if (docked) {
                 DisposableEffect(Unit) { onDispose { sidebarFocused = false } }
@@ -710,7 +820,7 @@ internal fun AdaptiveNav(
             Box(Modifier.weight(1f).fillMaxHeight().then(if (docked) Modifier.consumeWindowInsets(startInsets) else Modifier).testTag(CONTENT_TAG)) {
                 CompositionLocalProvider(
                     LocalSurfaceFocus provides SurfaceFocus(
-                        covered = overlayShown || drawer,
+                        covered = overlayShown || drawerVisible,
                         autoFocusApprovals = false,
                         siblingFocused = sidebarHasFocus,
                     ),
@@ -722,22 +832,22 @@ internal fun AdaptiveNav(
                 }
             }
         }
-        AnimatedVisibility(drawer, enter = fadeIn(tween(DRAWER_MILLIS)), exit = fadeOut(tween(DRAWER_MILLIS))) {
-            Scrim(onClick = sidebarState::closeDrawer)
-        }
-        AnimatedVisibility(
-            drawer,
-            enter = slideInHorizontally(tween(DRAWER_MILLIS)) { -it },
-            exit = slideOutHorizontally(tween(DRAWER_MILLIS)) { -it },
-        ) {
+        if (drawerVisible) {
+            Scrim(
+                onClick = dismissDrawer,
+                modifier = Modifier.graphicsLayer { alpha = effectiveProgress },
+            )
             // Registered as the drawer shows, so Back reaches it before any handler the content under it composed earlier. A sheet
             // opened from the drawer stays first even when a resize hid the drawer and showed it again after the sheet.
-            BackHandler(enabled = drawer && !overlayShown, onBack = sidebarState::closeDrawer)
+            BackHandler(enabled = drawerVisible && !overlayShown, onBack = dismissDrawer)
+            val slideSign = if (isRtl) 1f else -1f
             Box(
                 Modifier
-                    .width(minOf(window.sidebarWidth, width - DRAWER_GAP))
+                    .width(drawerWidth)
                     .fillMaxHeight()
+                    .graphicsLayer { translationX = slideSign * (1f - effectiveProgress) * drawerWidthPx }
                     .background(FactoryTheme.colors.page)
+                    .pointerInput(Unit) {}
                     .testTag(SIDEBAR_TAG),
             ) {
                 // A live resize past 840dp docks the sidebar while this drawer still slides out, and one sidebar may compose at a time.
@@ -747,6 +857,84 @@ internal fun AdaptiveNav(
         Box(Modifier.fillMaxSize().padding(start = if (docked) window.sidebarWidth + PaneBorder else 0.dp)) {
             CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = false, autoFocusApprovals = false)) {
                 overlay()
+            }
+        }
+    }
+}
+
+private fun Modifier.drawerSwipeGesture(
+    enabled: Boolean,
+    isRtl: Boolean,
+    cancelKey: Int,
+    drawerWidthPx: () -> Float,
+    currentProgress: () -> Float,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: (signedVelocityPx: Float) -> Unit,
+    onDragCancel: () -> Unit,
+): Modifier = if (!enabled) {
+    this
+} else {
+    pointerInput(isRtl, cancelKey) {
+        val touchSlop = viewConfiguration.touchSlop
+        val directionSign = if (isRtl) -1f else 1f
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val pointerId = down.id
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPointerInputChange(down)
+
+            var totalDx = 0f
+            var totalDy = 0f
+            var dragClaimed = false
+            val startProgress = currentProgress()
+
+            try {
+                // Main pass runs child-first so horizontal and vertical scrollables claim their gestures before the drawer.
+                while (!dragClaimed) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!change.pressed || change.isConsumed) break
+                    val delta = change.positionChange()
+                    totalDx += delta.x
+                    totalDy += delta.y
+                    val absDx = abs(totalDx)
+                    val absDy = abs(totalDy)
+                    if (absDy > touchSlop && absDy >= absDx) break
+                    if (absDx > touchSlop && absDx > absDy) {
+                        val signedDx = totalDx * directionSign
+                        val canMove = (signedDx > 0f && startProgress < 1f) || (signedDx < 0f && startProgress > 0f)
+                        if (!canMove) break
+                        change.consume()
+                        dragClaimed = true
+                        onDragStart()
+                        val initialSigned = signedDx - touchSlop * sign(signedDx)
+                        if (initialSigned != 0f) onDragDelta(initialSigned / drawerWidthPx())
+                        velocityTracker.addPointerInputChange(change)
+                    }
+                }
+
+                if (!dragClaimed) return@awaitEachGesture
+
+                // Initial pass runs parent-first once claimed, keeping child scrollables and click targets from stealing the drag.
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        velocityTracker.addPointerInputChange(change)
+                        val signedVelocityPx = velocityTracker.calculateVelocity().x * directionSign
+                        onDragEnd(signedVelocityPx)
+                        dragClaimed = false
+                        break
+                    }
+                    val signedDelta = change.positionChange().x * directionSign
+                    change.consume()
+                    velocityTracker.addPointerInputChange(change)
+                    if (signedDelta != 0f) onDragDelta(signedDelta / drawerWidthPx())
+                }
+            } finally {
+                if (dragClaimed) onDragCancel()
             }
         }
     }
@@ -766,6 +954,11 @@ internal val PaneBorder = 1.dp
 
 private val DRAWER_GAP = 56.dp
 private const val DRAWER_MILLIS = 220
+private val DRAWER_FLING_VELOCITY = 400.dp
+private const val MAX_FLING_VELOCITY_FRACTION = 10f
+private val DrawerEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val DrawerTweenSpec = tween<Float>(DRAWER_MILLIS, easing = DrawerEasing)
+private val DrawerFlingSpec = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
 
 private val endInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
 private val startInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
