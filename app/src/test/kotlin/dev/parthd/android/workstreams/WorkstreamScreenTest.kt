@@ -4,6 +4,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -24,8 +27,31 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.MachineId
+import dev.parthd.android.NavRouter
+import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
+import dev.parthd.android.Screen
+import dev.parthd.android.SessionKey
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.LocalSessionDraftStore
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionDraftStore
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.cloud.CloudState
+import dev.parthd.protocol.ReadyStretch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -303,5 +329,78 @@ class WorkstreamScreenTest {
         assertEquals(1, retried)
         compose.onNodeWithText("Back").performClick()
         assertEquals(1, backed)
+    }
+
+    @Test
+    fun archivingTheOrchestratorClosesTheWorkstreamAndEmbeddedComposer() = runBlocking {
+        val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val broker = ApprovalsBroker()
+        val daemons = DaemonHarness(broker)
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""))
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val drafts = SessionDraftStore("acct-ws")
+        val chats = ChatSessions(
+            scope = chatScope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> drafts.clear(key) },
+        )
+        val closedChats = mutableListOf<String>()
+        val router = NavRouter(
+            initial = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", MachineId("box")))),
+            closeChat = { machine, session ->
+                closedChats += "${machine.value}:$session"
+                chats.close(machine.value, session)
+            },
+        )
+        try {
+            compose.setContent {
+                val archiveEvents by chats.archiveEvents.collectAsState()
+                LaunchedEffect(archiveEvents, router, chats.archiveStreamEpoch) {
+                    router.reconcileArchiveEvents(chats.archiveStreamEpoch, archiveEvents)
+                }
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides drafts) {
+                        when (val screen = router.top) {
+                            is Screen.Workstream -> WorkstreamScreen(
+                                state = CloudState.Loaded(listOf(lighthouse)),
+                                id = screen.id,
+                                fallbackTitle = screen.title,
+                                reachOf = { Reach.Ready(MachineId("box"), "Harbor") },
+                                chatMachine = screen.machineId,
+                                onBack = { router.requestClose(screen) },
+                                onOpen = {},
+                                orchestratorChat = { machineId ->
+                                    ChatScreen(
+                                        controller = chats.open(machineId.value, screen.id),
+                                        fallbackTitle = screen.title,
+                                        onBack = { router.requestClose(screen) },
+                                        embedded = true,
+                                    )
+                                },
+                                clock = { NOW },
+                            )
+                            else -> BasicText("Home")
+                        }
+                    }
+                }
+            }
+            val controller = chats.open("box", "o1")
+            controller.status.await { it == ChatStatus.Ready }
+            compose.onNodeWithText("Lighthouse").assertExists()
+
+            val key = SessionKey(MachineId("box"), "o1")
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitUntil(5_000) { router.top == null }
+            compose.onNodeWithText("Home").assertExists()
+            assertEquals(listOf("box:o1"), closedChats)
+            assertEquals(true, drafts.get(key).isEmpty)
+        } finally {
+            chats.close(purge = false)
+            chatScope.cancel()
+            daemons.close()
+        }
     }
 }

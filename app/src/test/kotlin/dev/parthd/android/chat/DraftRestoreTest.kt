@@ -1,12 +1,20 @@
 package dev.parthd.android.chat
 
+import android.net.Uri
 import android.os.Bundle
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
@@ -32,6 +40,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
@@ -612,6 +621,366 @@ class DraftRestoreTest {
             assertNotEquals("recreating ChatScreen with differing live attachments must clear retry messageId", lostId2, freshId)
         } finally {
             chat.close()
+        }
+    }
+
+    @Test
+    fun rowArchiveClearsUnsentDraftAndComposerDisposalDoesNotResaveIt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val openKey = SessionKey(MachineId("box"), SESSION)
+        val unopenedKey = SessionKey(MachineId("box"), "s-unopened")
+        store.put(unopenedKey, "Saved draft on unopened row")
+
+        val chat = chats.open("box", SESSION)
+        var screenMounted by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (screenMounted) {
+                            ChatScreen(chat, "Draft archive", onBack = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Unsent composer text")
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.pending == 0 && it.items.size == 1 }
+            compose.waitUntil(5_000) {
+                store.get(openKey).text == "Unsent composer text" && store.get(openKey).attachments.size == 1
+            }
+
+            chats.archiveSession(openKey)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == openKey } } }
+
+            screenMounted = false
+            compose.waitForIdle()
+            assertTrue("composer disposal must not resurrect archived session draft", store.get(openKey).isEmpty)
+            assertTrue("controller attachment draft must be cleared", chat.draft.value.items.isEmpty())
+
+            chats.archiveSession(unopenedKey)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == unopenedKey } } }
+            assertTrue("unopened archived session draft must be cleared", store.get(unopenedKey).isEmpty)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
+
+    @Test
+    fun stayingInChatAfterArchiveClearsPreArchiveDraftOnceAndPreservesNewInput(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        var screenMounted by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (screenMounted) {
+                            ChatScreen(chat, "Stay after archive", onBack = {}, onArchived = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive draft")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive draft" }
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+            assertTrue("pre-archive draft must be cleared once on archive", store.get(key).isEmpty)
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Post-archive continuation")
+            compose.waitUntil(5_000) { store.get(key).text == "Post-archive continuation" }
+
+            screenMounted = false
+            compose.waitForIdle()
+            assertEquals("new input typed after staying in chat must survive disposal", "Post-archive continuation", store.get(key).text)
+
+            screenMounted = true
+            compose.waitForIdle()
+            assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Post-archive continuation")).fetchSemanticsNodes().size)
+            assertEquals("recreation must not wipe post-archive input", "Post-archive continuation", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
+
+    @Test
+    fun staleWindowResumingAfterArchiveClearsOwnComposerWithoutWipingNewerDraft(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        val windowBLifecycle = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            override val lifecycle: Lifecycle get() = registry
+        }
+        var showWindowA by mutableStateOf(true)
+        var showWindowB by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (showWindowA) {
+                            ChatScreen(chat, "Window A", onBack = {}, onArchived = {})
+                        }
+                        if (showWindowB) {
+                            CompositionLocalProvider(LocalLifecycleOwner provides windowBLifecycle) {
+                                ChatScreen(chat, "Window B", onBack = {}, onArchived = {})
+                            }
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive A")
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput("Pre-archive B")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive B" }
+
+            compose.runOnUiThread { windowBLifecycle.registry.currentState = Lifecycle.State.CREATED }
+            compose.waitForIdle()
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+
+            assertTrue("central archive callback must clear pre-archive draft", store.get(key).isEmpty)
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Newer draft from A")
+            compose.waitUntil(5_000) { store.get(key).text == "Newer draft from A" }
+
+            compose.runOnUiThread { windowBLifecycle.registry.currentState = Lifecycle.State.RESUMED }
+            compose.waitForIdle()
+
+            assertEquals("Window B must clear its own stale composer text", 1, compose.onAllNodes(hasSetTextAction() and hasText("")).fetchSemanticsNodes().size)
+            assertEquals("Window B resuming must not wipe Window A's newer draft", "Newer draft from A", store.get(key).text)
+
+            showWindowB = false
+            compose.waitForIdle()
+            assertEquals("Window B disposing must not wipe Window A's newer draft", "Newer draft from A", store.get(key).text)
+
+            showWindowA = false
+            compose.waitForIdle()
+            assertEquals("Window A's newer draft must survive disposal", "Newer draft from A", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
+
+    @Test
+    fun attachmentEditFromAnotherWindowDoesNotUnlockStaleEmptyComposerToOverwriteDraftStore(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        var showWindowA by mutableStateOf(true)
+        var showWindowB by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (showWindowA) {
+                            ChatScreen(chat, "Window A", onBack = {}, onArchived = {})
+                        }
+                        if (showWindowB) {
+                            ChatScreen(chat, "Window B", onBack = {}, onArchived = {})
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive A")
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput("Pre-archive B")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive B" }
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+            assertTrue("central archive callback must clear pre-archive draft", store.get(key).isEmpty)
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Newer draft from A")
+            compose.waitUntil(5_000) { store.get(key).text == "Newer draft from A" }
+
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            val attachedId = chat.draft.await { it.pending == 0 && it.items.size == 1 }.items.single().id
+            compose.waitUntil(5_000) {
+                store.get(key).text == "Newer draft from A" && store.get(key).attachments.size == 1
+            }
+
+            chat.removeAttachment(attachedId)
+            chat.draft.await { it.items.isEmpty() }
+            compose.waitForIdle()
+            assertEquals("removing attachment from another window must not unlock Window B", "Newer draft from A", store.get(key).text)
+
+            showWindowB = false
+            compose.waitForIdle()
+            assertEquals("Window B disposing after another window's attachment edit must not wipe Window A's draft", "Newer draft from A", store.get(key).text)
+
+            showWindowA = false
+            compose.waitForIdle()
+            assertEquals("Window A's draft must survive disposal", "Newer draft from A", store.get(key).text)
+        } finally {
+            chats.close(purge = false)
+        }
+    }
+
+    @Test
+    fun failedAttachmentPickInStaleWindowDoesNotUnlockPostArchiveDraftGuard(): Unit = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        val connections = MutableStateFlow<Map<MachineId, ReadyStretch>>(mapOf(MachineId("box") to daemons.connect(daemon)))
+        val store = SessionDraftStore("acct-a")
+        val chats = ChatSessions(
+            scope = scope,
+            connections = connections,
+            credentials = syntheticCredentials,
+            broker = broker,
+            onArchived = { key, _ -> store.clear(key) },
+        )
+        val key = SessionKey(MachineId("box"), SESSION)
+        val chat = chats.open("box", SESSION)
+        val oversized = java.io.File.createTempFile("oversized-draft-", ".txt").apply {
+            java.io.RandomAccessFile(this, "rw").use { it.setLength(MAX_ATTACHMENT_BYTES + 1024L) }
+        }
+        val pickerOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    @Suppress("UNCHECKED_CAST")
+                    dispatchResult(requestCode, listOf(Uri.fromFile(oversized)) as O)
+                }
+            }
+        }
+        var showWindowA by mutableStateOf(true)
+        var showWindowB by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        try {
+            compose.setContent {
+                FactoryTheme {
+                    CompositionLocalProvider(LocalSessionDraftStore provides store) {
+                        if (showWindowA) {
+                            ChatScreen(chat, "Window A", onBack = {}, onArchived = {})
+                        }
+                        if (showWindowB) {
+                            CompositionLocalProvider(LocalActivityResultRegistryOwner provides pickerOwner) {
+                                ChatScreen(chat, "Window B", onBack = {}, onArchived = {})
+                            }
+                        }
+                    }
+                }
+            }
+            chat.status.await { it == ChatStatus.Ready }
+            compose.waitForIdle()
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Pre-archive A")
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput("Pre-archive B")
+            compose.waitUntil(5_000) { store.get(key).text == "Pre-archive B" }
+
+            chats.archiveSession(key)
+            withTimeout(5_000) { chats.archiveEvents.first { events -> events.any { it.key == key } } }
+            compose.waitForIdle()
+            assertTrue("central archive callback must clear pre-archive draft", store.get(key).isEmpty)
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("Newer draft from A")
+            compose.waitUntil(5_000) { store.get(key).text == "Newer draft from A" }
+
+            compose.onAllNodes(hasContentDescription("Attach file"))[1].performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Add files").performClick()
+            chat.draft.await { it.pending == 0 && it.skipped != null }
+            compose.waitForIdle()
+
+            assertTrue("oversized file must not attach", chat.draft.value.items.isEmpty())
+            assertEquals("failed attachment pick in Window B must not wipe Window A's draft", "Newer draft from A", store.get(key).text)
+
+            showWindowB = false
+            compose.waitForIdle()
+            assertEquals("Window B disposing after a failed attachment pick must not wipe Window A's draft", "Newer draft from A", store.get(key).text)
+
+            showWindowA = false
+            compose.waitForIdle()
+            assertEquals("Window A's draft must survive disposal", "Newer draft from A", store.get(key).text)
+        } finally {
+            oversized.delete()
+            chats.close(purge = false)
         }
     }
 }

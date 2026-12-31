@@ -171,6 +171,8 @@ class SessionsTest {
         val merged = mergeSessions(MachineId(BOX), stored, live).associateBy { it.id }
         assertEquals(900L, merged.getValue("a").activityAt)
         assertEquals(700L, merged.getValue("b").activityAt)
+        val groups = groupProjects(merged.values.toList(), emptyMap())
+        assertEquals(listOf("a", "b"), groups.single().sessions.map { it.id })
     }
 
     @Test

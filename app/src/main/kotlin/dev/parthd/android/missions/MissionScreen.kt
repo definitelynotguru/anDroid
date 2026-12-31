@@ -128,9 +128,10 @@ fun MissionScreen(
     onOpenSession: ((Forked) -> Unit)? = null,
     onReconnect: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
+    onArchived: () -> Unit = onBack,
 ) {
     key(controller.machineId, controller.sessionId, controls.machineId) {
-        MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession, onReconnect, onOpenSettings)
+        MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession, onReconnect, onOpenSettings, onArchived)
     }
 }
 
@@ -146,6 +147,7 @@ private fun MissionScreenBody(
     onOpenSession: ((Forked) -> Unit)?,
     onReconnect: (() -> Unit)?,
     onOpenSettings: (() -> Unit)?,
+    onArchived: () -> Unit,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
@@ -207,6 +209,10 @@ private fun MissionScreenBody(
     }
     val leaveHost = LocalLeaveHost.current
     val currentOnBack by rememberUpdatedState(onBack)
+    val currentOnArchived by rememberUpdatedState(onArchived)
+    LaunchedEffect(controller) {
+        controller.archived.collect { currentOnArchived() }
+    }
     if (leaveHost != null) {
         DisposableEffect(leaveHost, files) {
             val unregister = leaveHost.register { files.requestLeave(SessionExit.Leave) }
@@ -224,7 +230,7 @@ private fun MissionScreenBody(
             when (val exit = files.takeLeave()) {
                 SessionExit.Leave -> if (leaveHost?.hasPending == true) leaveHost.proceed() else currentOnBack()
                 is SessionExit.Fork -> controller.fork(exit.title)
-                SessionExit.Archive -> controller.archive()
+                SessionExit.Archive -> controller.archive(taskId)
                 is SessionExit.Rewind -> controller.rewind(exit.message)
                 is SessionExit.RewoundTo, null -> Unit
             }

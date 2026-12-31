@@ -131,11 +131,11 @@ fun groupProjects(sessions: List<SessionSummary>, machineNames: Map<MachineId, S
                 machineName = if (showMachine) machineNames[machineId] ?: machineId.value else null,
                 cwd = cwd,
                 name = cwd?.let(::folderName),
-                sessions = list.sortedWith(compareByDescending<SessionSummary> { it.updatedAt }.thenBy { it.id }),
+                sessions = list.sortedWith(compareByDescending<SessionSummary> { it.activityAt }.thenBy { it.id }),
             )
         }
         .sortedWith(
-            compareByDescending<ProjectGroup> { it.sessions.first().updatedAt }
+            compareByDescending<ProjectGroup> { it.sessions.first().activityAt }
                 .thenBy { it.name?.lowercase() }
                 .thenBy { it.machineId },
         )
@@ -156,7 +156,7 @@ fun relativeAge(nowSeconds: Long, updatedAt: Long): String {
 /** [machineId]'s working directories, most recently used first, for the New session picker. */
 fun recentCwds(sessions: List<SessionSummary>, machineId: MachineId, limit: Int = 8): List<String> = sessions
     .filter { it.machineId == machineId && !it.cwd.isNullOrBlank() }
-    .sortedByDescending { it.updatedAt }
+    .sortedByDescending { it.activityAt }
     .mapNotNull { it.cwd }
     .distinct()
     .take(limit)

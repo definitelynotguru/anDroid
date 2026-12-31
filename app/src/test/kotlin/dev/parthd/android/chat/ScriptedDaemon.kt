@@ -178,6 +178,10 @@ internal class ScriptedDaemon(
         )
     }
 
+    fun notifyEvent(method: String, params: String) {
+        checkNotNull(socket).send("""{"jsonrpc":"2.0","type":"notification","method":"$method","params":$params}""")
+    }
+
     fun request(id: String, method: String, params: String) {
         checkNotNull(socket).send("""{"jsonrpc":"2.0","type":"request","id":"$id","method":"$method","params":$params}""")
     }

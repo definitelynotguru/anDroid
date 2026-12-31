@@ -177,7 +177,7 @@ class UnreadScreenTest {
         sidebar(unread)
         compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.status == SessionStatus.Working } }
 
-        list.value = loaded(*others.toTypedArray(), late.copy(status = SessionStatus.Idle, updatedAt = now))
+        list.value = loaded(*others.toTypedArray(), late.copy(status = SessionStatus.Idle, updatedAt = now, activityAt = now))
         compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.status == SessionStatus.Unread } }
         compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(MachineId("box"), late.id))
         compose.onNode(hasText("Late project task") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")).assertIsDisplayed()
@@ -236,7 +236,7 @@ class UnreadScreenTest {
     }
 
     private fun moveToTheTop(list: MutableStateFlow<SessionsState>, unread: UnreadSessions, late: SessionSummary) {
-        list.value = loaded(*others.toTypedArray(), late.copy(updatedAt = now))
+        list.value = loaded(*others.toTypedArray(), late.copy(updatedAt = now, activityAt = now))
         compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.updatedAt == now } }
         compose.waitForIdle()
     }

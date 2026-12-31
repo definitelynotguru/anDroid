@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -162,6 +163,8 @@ class ChatController internal constructor(
     private val putBackRetry: Duration = PUT_BACK_RETRY,
     private val beforeAttachPublish: (() -> Unit)? = null,
     private val beforeAttachReady: (() -> Unit)? = null,
+    private val renameSequencer: RenameSequencer = RenameSequencer(),
+    private val onArchiveRequest: ((taskId: Int) -> Unit)? = null,
     internal val thinkingClock: () -> Long = ::monotonicMillis,
 ) {
     internal val machineKey = MachineId(machineId)
@@ -236,6 +239,37 @@ class ChatController internal constructor(
     /** One item when the daemon archived this session, for the screen to close. */
     val archived: Flow<Unit> = _archived.receiveAsFlow()
 
+    private val _archiveGeneration = MutableStateFlow(0L)
+
+    /** Incremented whenever this session is archived, so an open composer clears its pre-archive draft once. */
+    val archiveGeneration: StateFlow<Long> = _archiveGeneration.asStateFlow()
+
+    private val visibleLock = Any()
+    private val visibleByTask = mutableMapOf<Int, Int>()
+
+    internal val isVisible: Boolean get() = synchronized(visibleLock) { visibleByTask.isNotEmpty() }
+
+    internal fun isVisibleIn(taskId: Int): Boolean {
+        val task = taskId.coerceAtLeast(0)
+        return synchronized(visibleLock) { (visibleByTask[task] ?: 0) > 0 }
+    }
+
+    internal fun markVisible(taskId: Int = 0): () -> Unit {
+        val task = taskId.coerceAtLeast(0)
+        synchronized(visibleLock) {
+            visibleByTask[task] = (visibleByTask[task] ?: 0) + 1
+        }
+        val released = AtomicBoolean(false)
+        return {
+            if (released.compareAndSet(false, true)) {
+                synchronized(visibleLock) {
+                    val next = (visibleByTask[task] ?: 0) - 1
+                    if (next <= 0) visibleByTask.remove(task) else visibleByTask[task] = next
+                }
+            }
+        }
+    }
+
     private val _rewind = MutableStateFlow<Rewind>(Rewind.Idle)
 
     /** The rewind sheet's progress. */
@@ -285,6 +319,18 @@ class ChatController internal constructor(
         }.controller
     }
 
+    internal fun requestArchiveLeave(taskId: Int): Boolean {
+        val existing = filesByTask[taskId.coerceAtLeast(0)]?.controller ?: return true
+        return existing.requestLeave(SessionExit.Archive)
+    }
+
+    internal fun hasUnsavedFileEdits(excludingTaskId: Int? = null): Boolean {
+        val excluded = excludingTaskId?.coerceAtLeast(0)
+        return filesByTask.any { (task, entry) ->
+            (excluded == null || task != excluded) && entry.controller.hasPendingUnsavedEdit()
+        }
+    }
+
     internal fun releaseFiles(taskId: Int) {
         filesByTask.remove(taskId.coerceAtLeast(0))?.job?.cancel()
     }
@@ -321,7 +367,11 @@ class ChatController internal constructor(
 
     private fun notifyAttachmentEdit() = attachmentEditListeners.forEach { it() }
 
-    private class Pick(val resolve: () -> List<PickedFile>, val hold: Hold)
+    private class Pick(
+        val resolve: () -> List<PickedFile>,
+        val hold: Hold,
+        val onAdded: () -> Unit = {},
+    )
 
     // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
     private val picks = Channel<Pick>(Channel.UNLIMITED) { it.hold.close() }
@@ -335,7 +385,7 @@ class ChatController internal constructor(
                 pick.hold.use {
                     @Suppress("SilentBroadCatch")
                     try {
-                        take(pick.resolve)
+                        take(pick.resolve, pick.onAdded)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -350,17 +400,23 @@ class ChatController internal constructor(
     fun attach(picked: List<PickedFile>) = attachLater { picked }
 
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
-    fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve) {}
+    fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve, {})
 
     /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
-    fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
+    fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) = attachLater(resolve, release) {}
+
+    internal fun attachLater(
+        resolve: () -> List<PickedFile>,
+        release: () -> Unit,
+        onAdded: () -> Unit,
+    ) {
         val hold = Hold.once(release)
         _draft.update { it.copy(pending = it.pending + 1) }
         // A closed channel does not hand a failed trySend to onUndeliveredElement.
-        if (picks.trySend(Pick(resolve, hold)).isFailure) hold.close()
+        if (picks.trySend(Pick(resolve, hold, onAdded)).isFailure) hold.close()
     }
 
-    private fun take(resolve: () -> List<PickedFile>) {
+    private fun take(resolve: () -> List<PickedFile>, onAdded: () -> Unit) {
         val added = mutableListOf<Attachment>()
         val addedPickIndices = mutableListOf<Int>()
         val skips = mutableListOf<IndexedValue<SkippedFile>>()
@@ -415,7 +471,10 @@ class ChatController internal constructor(
                     changed = kept != it.items
                     it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none })
                 }
-                if (changed) notifyAttachmentEdit()
+                if (changed) {
+                    onAdded()
+                    notifyAttachmentEdit()
+                }
             } finally {
                 _draft.update { it.copy(pending = it.pending - 1) }
             }
@@ -429,7 +488,7 @@ class ChatController internal constructor(
         _draft.update { it.copy(items = it.items + attachments, skipped = null) }
     }
 
-    fun removeAttachment(id: String) {
+    fun removeAttachment(id: String): Boolean {
         var removed = false
         _draft.update { draft ->
             val items = draft.items.filterNot { it.id == id }
@@ -437,6 +496,7 @@ class ChatController internal constructor(
             if (!removed) draft else draft.copy(items = items, skipped = null)
         }
         if (removed) notifyAttachmentEdit()
+        return removed
     }
 
     /**
@@ -631,19 +691,43 @@ class ChatController internal constructor(
         return true
     }
 
+    internal fun markRenamed(title: String) {
+        session.update { it.copy(title = title) }
+    }
+
+    internal fun markArchived(notify: Boolean = true) {
+        _archiveGeneration.update { it + 1 }
+        _draft.update { it.copy(items = emptyList(), skipped = null) }
+        synchronized(restoredLock) { _restoredDrafts.value = emptyList() }
+        if (notify) _archived.trySend(Unit)
+    }
+
+    internal fun notifyArchived() {
+        _archived.trySend(Unit)
+    }
+
     /** `daemon.rename_session`. A refusal shows as an error row in the transcript. */
     fun rename(title: String) = rename(title, readyStretch())
 
     private fun rename(title: String, stretch: ReadyStretch?) {
-        scope.launch {
-            failInto("rename/${UUID.randomUUID()}", keep = true) {
-                val active = stretch ?: stretch()
-                val renamed = active.call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
-                if (!renamed) throw IllegalStateException(FAILED_TO_RENAME)
-                session.update { it.copy(title = title) }
-                onRenamed(title)
+        val ticket = renameSequencer.nextTicket(key)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            renameSequencer.run(ticket, Unit) { isCurrent ->
+                try {
+                    val active = stretch ?: stretch()
+                    val renamed = active.call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
+                    if (!renamed) throw IllegalStateException(FAILED_TO_RENAME)
+                    markRenamed(title)
+                    onRenamed(title)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (isCurrent()) recordFailure("rename/${UUID.randomUUID()}", keep = true, e)
+                }
             }
         }
+        job.invokeOnCompletion { renameSequencer.retire(ticket) }
+        if (!job.start()) renameSequencer.retire(ticket)
     }
 
     /**
@@ -717,16 +801,24 @@ class ChatController internal constructor(
      * `daemon.archive_session` without `force`, so the daemon refuses a session whose turn is still
      * running, and the refusal shows in the transcript.
      */
-    fun archive() {
+    fun archive(taskId: Int = 0) {
+        val delegate = onArchiveRequest
+        if (delegate != null) {
+            delegate(taskId.coerceAtLeast(0))
+            return
+        }
         scope.launch {
             failInto("archive/${UUID.randomUUID()}", keep = true) {
                 val result = stretch().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
                 if (!result.success) throw IllegalStateException(FAILED_TO_ARCHIVE)
-                _draft.update { it.copy(items = emptyList(), skipped = null) }
+                markArchived(notify = true)
                 onArchived(result.archivedAt)
-                _archived.send(Unit)
             }
         }
+    }
+
+    internal fun recordArchiveFailure(message: String) {
+        recordFailure("archive/${UUID.randomUUID()}", keep = true, IllegalStateException(message))
     }
 
     /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
@@ -1233,13 +1325,17 @@ class ChatController internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val message = describe(e)
-            debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", message) }, error = e)
-            synchronized(settingsLock) {
-                if (keep) failedSends = failedSends.filterNot { it.key == "error/$id" } + TranscriptItem.Error("error/$id", message)
-                session.update { unsent(it, id, message) }
-            }
+            recordFailure(id, keep, e)
             return false
+        }
+    }
+
+    private fun recordFailure(id: String, keep: Boolean, error: Exception) {
+        val message = describe(error)
+        debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", message) }, error = error)
+        synchronized(settingsLock) {
+            if (keep) failedSends = failedSends.filterNot { it.key == "error/$id" } + TranscriptItem.Error("error/$id", message)
+            session.update { unsent(it, id, message) }
         }
     }
 
@@ -1879,6 +1975,83 @@ data class SessionDefaults(val settings: SessionSettings, val models: List<Model
  * Every open [ChatController], by machine and session, plus New session's first messages. Owned by the app so an Activity
  * recreated by rotation finds its controller again, and so a first message outlives the screen that sent it.
  */
+sealed interface SessionActionError {
+    val id: Long
+
+    data class Offline(override val id: Long) : SessionActionError
+
+    data class UnsavedEdits(override val id: Long) : SessionActionError
+
+    data class Failed(override val id: Long, val message: String) : SessionActionError
+}
+
+/** One completed archive recorded by [ChatSessions], ordered by strictly increasing [id]. */
+data class ArchiveEvent(val id: Long, val key: SessionKey)
+
+internal class RenameSequencer {
+    internal class Entry {
+        val mutex = Mutex()
+        var nextId = 0L
+        var highestStartedId = 0L
+        val activeTickets = mutableListOf<Long>()
+    }
+
+    private val lock = Any()
+    private val entries = mutableMapOf<SessionKey, Entry>()
+
+    fun nextTicket(key: SessionKey): Ticket = synchronized(lock) {
+        val entry = entries.getOrPut(key) { Entry() }
+        val id = ++entry.nextId
+        entry.activeTickets += id
+        Ticket(key, entry, id)
+    }
+
+    fun isCurrent(ticket: Ticket): Boolean = synchronized(lock) {
+        entries[ticket.key] === ticket.entry &&
+            ticket.id >= ticket.entry.highestStartedId &&
+            ticket.entry.activeTickets.lastOrNull() == ticket.id
+    }
+
+    private fun claimStart(ticket: Ticket): Boolean = synchronized(lock) {
+        if (entries[ticket.key] !== ticket.entry ||
+            ticket.id < ticket.entry.highestStartedId ||
+            ticket.entry.activeTickets.lastOrNull() != ticket.id
+        ) {
+            return false
+        }
+        ticket.entry.highestStartedId = ticket.id
+        true
+    }
+
+    fun retire(ticket: Ticket) = synchronized(lock) {
+        ticket.entry.activeTickets.remove(ticket.id)
+        if (ticket.entry.activeTickets.isEmpty() && entries[ticket.key] === ticket.entry) {
+            entries.remove(ticket.key)
+        }
+    }
+
+    suspend fun <T> run(ticket: Ticket, onSuperseded: T, block: suspend (isCurrent: () -> Boolean) -> T): T {
+        return try {
+            ticket.entry.mutex.withLock {
+                if (!claimStart(ticket)) return@withLock onSuperseded
+                block { isCurrent(ticket) }
+            }
+        } finally {
+            retire(ticket)
+        }
+    }
+
+    fun clear() = synchronized(lock) { entries.clear() }
+
+    internal fun trackedKeyCount(): Int = synchronized(lock) { entries.size }
+
+    class Ticket internal constructor(
+        internal val key: SessionKey,
+        internal val entry: Entry,
+        internal val id: Long,
+    )
+}
+
 class ChatSessions(
     private val scope: CoroutineScope,
     private val connections: StateFlow<Map<MachineId, ReadyStretch>>,
@@ -1896,6 +2069,7 @@ class ChatSessions(
     private val accountId: String? = null,
     private val loadTimeout: Duration = ChatController.LOAD_TIMEOUT,
     private val replacementLookupTimeout: Duration = REPLACEMENT_LOOKUP_TIMEOUT,
+    val archiveStreamEpoch: Long = UUID.randomUUID().mostSignificantBits.let { if (it == 0L) 1L else it },
 ) {
     private val open = mutableMapOf<SessionKey, ChatController>()
 
@@ -1928,6 +2102,20 @@ class ChatSessions(
 
     private val _defaults = MutableStateFlow<Map<MachineId, SessionDefaults>>(emptyMap())
     val defaults: StateFlow<Map<MachineId, SessionDefaults>> = _defaults.asStateFlow()
+
+    private val renameSequencer = RenameSequencer()
+    private val archiving = mutableSetOf<SessionKey>()
+    private var nextArchiveEventId = 0L
+    private val _archiveEvents = MutableStateFlow<List<ArchiveEvent>>(emptyList())
+
+    /** Recent completed archives with monotonic ids so each NavRouter reconciles every archive once. */
+    val archiveEvents: StateFlow<List<ArchiveEvent>> = _archiveEvents.asStateFlow()
+
+    private var nextActionErrorId = 0L
+    private val _actionErrors = MutableStateFlow<List<SessionActionError>>(emptyList())
+
+    /** Pending row-level action errors in FIFO order, removed only after the UI acknowledges each id. */
+    val actionErrors: StateFlow<List<SessionActionError>> = _actionErrors.asStateFlow()
 
     val legacy = LegacyOverrides(scope, debug)
 
@@ -2027,6 +2215,10 @@ class ChatSessions(
             background.clear()
             shown.clear()
             holds.clear()
+            renameSequencer.clear()
+            archiving.clear()
+            _archiveEvents.value = emptyList()
+            _actionErrors.value = emptyList()
             _created.value = null
             Triple(open.values.toList().also { open.clear() }, detachedListeners, toSave)
         }
@@ -2267,7 +2459,10 @@ class ChatSessions(
                 onTurnStarted = onTurnStarted,
                 specHandoffs = handoffs,
                 onRenamed = { onRenamed(key, it) },
-                onArchived = { onArchived(key, it) },
+                onArchived = { archivedAt ->
+                    synchronized(open) { refusedDrafts.remove(key) }
+                    onArchived(key, archivedAt)
+                },
                 onForked = { id, title, cwd -> onForked(SessionKey(key.machineId, id), title, cwd) },
                 firstTurns = _turns,
                 onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(key, attempt, text, attachments) },
@@ -2275,6 +2470,8 @@ class ChatSessions(
                 onDiscardFirstTurn = ::discardTurn,
                 onSendReplacement = { text, attachments, skipped, retry -> sendReplacement(key, text, attachments, skipped, retry) },
                 loadTimeout = loadTimeout,
+                renameSequencer = renameSequencer,
+                onArchiveRequest = { taskId -> archiveSession(key, reportFailureInChat = true, initiatingTaskId = taskId) },
             )
         }
 
@@ -2318,6 +2515,160 @@ class ChatSessions(
 
     fun acknowledge(session: SessionKey) {
         _created.compareAndSet(session, null)
+    }
+
+    fun acknowledgeActionError(id: Long): Boolean = synchronized(open) {
+        val current = _actionErrors.value
+        val next = current.filterNot { it.id == id }
+        if (next.size == current.size) {
+            false
+        } else {
+            _actionErrors.value = next
+            true
+        }
+    }
+
+    private fun emitActionError(build: (Long) -> SessionActionError) {
+        synchronized(open) {
+            if (closed) return
+            _actionErrors.value = _actionErrors.value + build(++nextActionErrorId)
+        }
+    }
+
+    /**
+     * Consults an already-loaded session's unsaved-file leave guard for [taskId] without loading the session.
+     * Returns true when archiving may proceed now, or false once the Files leave prompt holds [SessionExit.Archive].
+     */
+    fun requestArchiveLeave(key: SessionKey, taskId: Int = 0): Boolean {
+        val chat = synchronized(open) { if (closed) null else open[key] } ?: return true
+        return chat.requestArchiveLeave(taskId)
+    }
+
+    /** True when any open Files tab for [key] (optionally excluding [excludingTaskId]) has an unsaved edit. */
+    fun hasUnsavedFileEdits(key: SessionKey, excludingTaskId: Int? = null): Boolean {
+        val chat = synchronized(open) { if (closed) null else open[key] } ?: return false
+        return chat.hasUnsavedFileEdits(excludingTaskId)
+    }
+
+    /**
+     * Renames [key] via `daemon.rename_session` without loading the session, serialized per session key,
+     * syncing any open [ChatController] and reporting unsuperseded failures through [actionErrors].
+     */
+    fun renameSession(key: SessionKey, title: String) {
+        val ticket = synchronized(open) {
+            if (closed) return
+            renameSequencer.nextTicket(key)
+        }
+        val job = launchWork {
+            renameSequencer.run(ticket, Unit) { isCurrent ->
+                val stretch = connections.value[key.machineId]
+                if (stretch == null) {
+                    if (isCurrent()) emitActionError { SessionActionError.Offline(it) }
+                    return@run
+                }
+                when (val outcome = stretch.callOutcome(DaemonMethods.RenameSession, RenameSessionParams(key.sessionId, title))) {
+                    is RpcOutcome.Ok -> if (outcome.value.success) {
+                        val chat = synchronized(open) { if (closed) return@run else open[key] }
+                        chat?.markRenamed(title)
+                        onRenamed(key, title)
+                    } else if (isCurrent()) {
+                        emitActionError { SessionActionError.Failed(it, ChatController.FAILED_TO_RENAME) }
+                    }
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                        if (isCurrent()) {
+                            emitActionError { SessionActionError.Failed(it, outcome.describeFailure()) }
+                        }
+                }
+            }
+        }
+        if (job == null) {
+            renameSequencer.retire(ticket)
+        } else {
+            job.invokeOnCompletion { renameSequencer.retire(ticket) }
+        }
+    }
+
+    /**
+     * Archives [key] via `daemon.archive_session` on the account scope without loading the session,
+     * blocking when any open Files tab holds unsaved edits, clearing drafts, appending to [archiveEvents],
+     * and reporting failures through [actionErrors].
+     */
+    fun archiveSession(key: SessionKey, initiatingTaskId: Int? = null): Boolean =
+        archiveSession(key, reportFailureInChat = false, initiatingTaskId = initiatingTaskId)
+
+    private fun archiveSession(
+        key: SessionKey,
+        reportFailureInChat: Boolean,
+        initiatingTaskId: Int?,
+    ): Boolean {
+        val blocked = synchronized(open) {
+            if (closed) return false
+            if (open[key]?.hasUnsavedFileEdits() == true) {
+                true
+            } else {
+                if (!archiving.add(key)) return false
+                false
+            }
+        }
+        if (blocked) {
+            emitActionError { SessionActionError.UnsavedEdits(it) }
+            return false
+        }
+        val job = launchWork {
+            try {
+                val stretch = connections.value[key.machineId]
+                if (stretch == null) {
+                    emitActionError { SessionActionError.Offline(it) }
+                    return@launchWork
+                }
+                when (val outcome = stretch.callOutcome(DaemonMethods.ArchiveSession, ArchiveSessionParams(key.sessionId))) {
+                    is RpcOutcome.Ok -> if (outcome.value.success) {
+                        val chat = synchronized(open) {
+                            if (closed) return@launchWork
+                            refusedDrafts.remove(key)
+                            open[key]
+                        }
+                        chat?.markArchived(notify = false)
+                        onArchived(key, outcome.value.archivedAt)
+                        synchronized(open) {
+                            if (closed) return@launchWork
+                            val event = ArchiveEvent(++nextArchiveEventId, key)
+                            _archiveEvents.value = (_archiveEvents.value + event).takeLast(MAX_ARCHIVE_EVENTS)
+                        }
+                        chat?.notifyArchived()
+                    } else {
+                        reportArchiveFailure(key, ChatController.FAILED_TO_ARCHIVE, reportFailureInChat, initiatingTaskId)
+                    }
+                    is RpcOutcome.NotFound, is RpcOutcome.AuthRejected, is RpcOutcome.Refused, is RpcOutcome.Transient ->
+                        reportArchiveFailure(key, outcome.describeFailure(), reportFailureInChat, initiatingTaskId)
+                }
+            } finally {
+                synchronized(open) { archiving -= key }
+            }
+        }
+        if (job == null) {
+            synchronized(open) { archiving -= key }
+            return false
+        }
+        return true
+    }
+
+    private fun reportArchiveFailure(
+        key: SessionKey,
+        message: String,
+        reportFailureInChat: Boolean,
+        initiatingTaskId: Int?,
+    ) {
+        val chat = synchronized(open) { if (closed) return else open[key] }
+        if (reportFailureInChat && chat != null) {
+            chat.recordArchiveFailure(message)
+            val visibleToInitiator = initiatingTaskId?.let(chat::isVisibleIn) ?: chat.isVisible
+            if (!visibleToInitiator) {
+                emitActionError { SessionActionError.Failed(it, message) }
+            }
+        } else {
+            emitActionError { SessionActionError.Failed(it, message) }
+        }
     }
 
     private fun launchWork(block: suspend CoroutineScope.() -> Unit): Job? =
@@ -2886,6 +3237,7 @@ class ChatSessions(
         const val PERSIST_RETRY_ATTEMPTS = 8
         const val PERSIST_RETRY_INITIAL_MS = 250L
         const val PERSIST_RETRY_MAX_MS = 60_000L
+        const val MAX_ARCHIVE_EVENTS = 64
         const val NOT_SENT = "The app closed before the message went out."
         const val NOT_STARTED = "The app closed before the session started."
         const val START_INTERRUPTED = "The connection was lost before the session started."

@@ -390,20 +390,34 @@ private fun ChatScreenBody(
     var restoredRetry by remember(controller) {
         mutableStateOf(if (initialDraft.text.isNotEmpty() || initialDraft.attachments.isNotEmpty()) initialDraft.retry else null)
     }
+    val archiveGeneration by controller.archiveGeneration.collectAsStateWithLifecycle()
+    var clearedArchiveGeneration by remember(controller) { mutableStateOf(controller.archiveGeneration.value) }
+    var awaitingPostArchiveEdit by remember(controller) { mutableStateOf(false) }
     DisposableEffect(controller) {
         val dispose = controller.onAttachmentEdit { restoredRetry = null }
         onDispose(dispose)
     }
-    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft> {
-        // Read `attached` so snapshotFlow reacts to attachment edits while using the live StateFlow
-        // value so synchronous clears on send or archive cannot write stale attachments on dispose.
+    val clearArchivedDraft: (Long) -> Unit = { generation ->
+        draft.clearText()
+        restoredRetry = null
+        firstTurnInComposer = null
+        awaitingPostArchiveEdit = true
+        clearedArchiveGeneration = generation
+    }
+    val currentDraftToStore by rememberUpdatedState<() -> SessionDraft?> {
+        // Read `attached` and `archiveGeneration` so snapshotFlow reacts while checking live
+        // StateFlow values so a stale window resuming or disposing after an archive never writes over newer drafts.
         attached
+        archiveGeneration
+        if (controller.archiveGeneration.value > clearedArchiveGeneration) return@rememberUpdatedState null
         val current = draft.text.toString()
         val ownedByFirstTurn = firstTurnInComposer != null &&
             firstTurn?.attempt == firstTurnInComposer &&
             firstTurn?.text == current
         if (ownedByFirstTurn) {
             SessionDraft.Empty
+        } else if (awaitingPostArchiveEdit && current.isEmpty()) {
+            null
         } else {
             SessionDraft(current, controller.draft.value.items, restoredRetry)
         }
@@ -411,18 +425,39 @@ private fun ChatScreenBody(
     LaunchedEffect(draftStore, controller.key, draft) {
         if (draftStore == null) return@LaunchedEffect
         snapshotFlow { currentDraftToStore() }.collect { snapshot ->
-            draftStore.put(controller.key, snapshot)
+            if (snapshot != null) {
+                if (!snapshot.isEmpty) awaitingPostArchiveEdit = false
+                draftStore.put(controller.key, snapshot)
+            }
         }
     }
     DisposableEffect(draftStore, controller.key, draft) {
         onDispose {
-            draftStore?.put(controller.key, currentDraftToStore())
+            currentDraftToStore()?.let { draftStore?.put(controller.key, it) }
         }
     }
     val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
         { current ->
+            awaitingPostArchiveEdit = false
             restoredRetry = null
             if (current.isBlank()) firstTurnInComposer = null
+        }
+    }
+    val onAttach: (() -> List<PickedFile>, () -> Unit) -> Unit = remember(controller) {
+        { resolve, release ->
+            val pickGeneration = clearedArchiveGeneration
+            controller.attachLater(resolve, release) {
+                if (controller.archiveGeneration.value == pickGeneration) {
+                    awaitingPostArchiveEdit = false
+                }
+            }
+        }
+    }
+    val onRemoveAttachment: (String) -> Unit = remember(controller) {
+        { id ->
+            if (controller.removeAttachment(id) && controller.archiveGeneration.value == clearedArchiveGeneration) {
+                awaitingPostArchiveEdit = false
+            }
         }
     }
     val pendingRestored by controller.restoredDrafts.collectAsStateWithLifecycle()
@@ -484,7 +519,7 @@ private fun ChatScreenBody(
         when (exit) {
             SessionExit.Leave -> leaveHost?.proceed()
             is SessionExit.Fork -> controller.fork(exit.title)
-            SessionExit.Archive -> controller.archive()
+            SessionExit.Archive -> controller.archive(taskId)
             is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
@@ -498,11 +533,20 @@ private fun ChatScreenBody(
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
-    LaunchedEffect(controller) {
-        controller.archived.collect {
-            draft.clearText()
-            draftStore?.clear(controller.key)
-            onArchived()
+    LaunchedEffect(archiveGeneration) {
+        if (archiveGeneration > clearedArchiveGeneration) {
+            clearArchivedDraft(archiveGeneration)
+        }
+    }
+    if (!embedded) {
+        LaunchedEffect(controller) {
+            controller.archived.collect {
+                val currentGeneration = controller.archiveGeneration.value
+                if (currentGeneration > clearedArchiveGeneration) {
+                    clearArchivedDraft(currentGeneration)
+                }
+                onArchived()
+            }
         }
     }
     val renameField = rememberTextFieldState()
@@ -528,6 +572,11 @@ private fun ChatScreenBody(
 
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
+    val transcriptVisible = !panelCovered
+    LifecycleStartEffect(controller, taskId, transcriptVisible) {
+        val hide = if (transcriptVisible) controller.markVisible(taskId) else null
+        onStopOrDispose { hide?.invoke() }
+    }
     val changesVisible = panel.shown == PanelTab.Changes
     val filesVisible = panel.shown == PanelTab.Files
     if (!embedded) {
@@ -861,7 +910,7 @@ private fun ChatScreenBody(
                 ready = currentReady,
                 showStop = showStop,
                 controls = {
-                    AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = controller::attachLater)
+                    AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = { onAttach(it, {}) })
                     val settings = state.settings
                     if (settings != null) {
                         ModelChip(
@@ -923,12 +972,12 @@ private fun ChatScreenBody(
                 attachments = if (attached.items.isEmpty() && attached.skipped == null) {
                     null
                 } else {
-                    { AttachmentStrip(attached, imagesBlockedModel, pdfsBlockedModel, controller::removeAttachment) }
+                    { AttachmentStrip(attached, imagesBlockedModel, pdfsBlockedModel, onRemoveAttachment) }
                 },
                 noImagesModel = imagesBlockedModel,
                 hasAttachments = attached.items.isNotEmpty(),
                 noPdfsModel = pdfsBlockedModel,
-                onPasteImages = { paste -> controller.attachLater({ paste.images.map { currentContext.picked(it.uri, it.mimeType) } }, paste::release) },
+                onPasteImages = { paste -> onAttach({ paste.images.map { currentContext.picked(it.uri, it.mimeType) } }, paste::release) },
             )
         }
     }
@@ -1082,10 +1131,10 @@ private fun ChatScreenBody(
         }
         }
         val addPhotosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
-            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+            if (uris.isNotEmpty()) onAttach({ uris.map { context.picked(it) } }, {})
         }
         val addFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+            if (uris.isNotEmpty()) onAttach({ uris.map { context.picked(it) } }, {})
         }
         var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
         val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
@@ -1094,7 +1143,7 @@ private fun ChatScreenBody(
             if (path != null) {
                 val file = java.io.File(path)
                 if (captured && file.exists() && file.length() > 0L) {
-                    controller.attachLater({ listOf(cameraPhotoToPickedFile(file)) }, release = { file.delete() })
+                    onAttach({ listOf(cameraPhotoToPickedFile(file)) }, { file.delete() })
                 } else {
                     file.delete()
                 }

@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.ArchiveEvent
 import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -93,6 +94,11 @@ private fun Screen.routeKey(): String = when (this) {
 
 private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
 
+private fun Screen.matchesSession(key: SessionKey): Boolean = when (this) {
+    is Screen.Workstream -> id == key.sessionId && (machineId == null || machineId == key.machineId)
+    else -> chat?.let { it.machineId == key.machineId && it.sessionId == key.sessionId } == true
+}
+
 /**
  * Read-only snapshot of the screens over the New session screen, bottom first. Empty is New session
  * alone. All transitions live inside [NavRouter] so no caller can mutate the stack without
@@ -123,6 +129,11 @@ private fun NavStack.pop(): NavStack = NavStack(screens.dropLast(1))
 private fun NavStack.learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
 
 private fun NavStack.close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
+
+private fun NavStack.removeSession(key: SessionKey): NavStack {
+    val kept = screens.filterNot { it.matchesSession(key) }
+    return if (kept.size == screens.size) this else NavStack(kept)
+}
 
 private fun NavStack.showSession(open: OpenSession): NavStack {
     val top = top
@@ -168,6 +179,7 @@ internal sealed interface PendingMove {
     data object Back : PendingMove
     data class Push(val screen: Screen) : PendingMove
     data class Close(val screen: Screen, val refreshSessions: Boolean = false) : PendingMove
+    data class RemoveSession(val key: SessionKey, val refreshSessions: Boolean = false) : PendingMove
     data class FromHome(val screen: Screen?) : PendingMove
     data class ShowSession(val open: OpenSession) : PendingMove
     data class LandMission(val created: OpenSession, val closeOrigin: Screen? = null) : PendingMove
@@ -182,6 +194,8 @@ internal sealed interface PendingMove {
 internal class NavRouter(
     initial: NavStack = NavStack(),
     pending: PendingMove? = null,
+    initialArchiveEventId: Long = 0L,
+    initialArchiveEventEpoch: Long = 0L,
     private var closeChat: (machineId: MachineId, sessionId: String) -> Unit = { _, _ -> },
     private var clearSearch: () -> Unit = {},
     private var onLogOut: () -> Unit = {},
@@ -192,6 +206,12 @@ internal class NavRouter(
         private set
 
     var pending by mutableStateOf(pending)
+        private set
+
+    var lastReconciledArchiveEpoch: Long = initialArchiveEventEpoch
+        private set
+
+    var lastReconciledArchiveId: Long = initialArchiveEventId.coerceAtLeast(0L)
         private set
 
     val top: Screen? get() = stack.top
@@ -232,6 +252,25 @@ internal class NavRouter(
     fun requestClose(screen: Screen, refreshSessions: Boolean = false): Boolean =
         request(PendingMove.Close(screen, refreshSessions))
 
+    fun requestRemoveSession(key: SessionKey, refreshSessions: Boolean = false): Boolean =
+        request(PendingMove.RemoveSession(key, refreshSessions))
+
+    fun reconcileArchiveEvents(epoch: Long, events: List<ArchiveEvent>) {
+        if (lastReconciledArchiveEpoch != epoch) {
+            lastReconciledArchiveEpoch = epoch
+            lastReconciledArchiveId = 0L
+        }
+        val latest = events.lastOrNull()?.id ?: 0L
+        if (lastReconciledArchiveId > latest) {
+            lastReconciledArchiveId = 0L
+        }
+        for (event in events) {
+            if (event.id <= lastReconciledArchiveId) continue
+            requestRemoveSession(event.key, refreshSessions = false)
+            lastReconciledArchiveId = event.id
+        }
+    }
+
     fun requestShowSession(open: OpenSession): Boolean =
         request(PendingMove.ShowSession(open))
 
@@ -270,10 +309,11 @@ internal class NavRouter(
         val next = targetFor(move)
         if (next == stack && move !is PendingMove.LogOut) {
             if (move is PendingMove.Close && move.refreshSessions) onRefreshSessions()
+            if (move is PendingMove.RemoveSession && move.refreshSessions) onRefreshSessions()
             return true
         }
         val blocking = stack.top?.takeIf { current -> next.top?.sameAs(current) != true }
-        if (pending != null && blocking == null && move !is PendingMove.LogOut) return true
+        if (pending != null && blocking == null && move !is PendingMove.LogOut && move !is PendingMove.RemoveSession) return true
         val guard = blocking?.let { current -> guards.lastOrNull { it.first.sameAs(current) }?.second }
         if (guard != null && !guard.requestLeave()) {
             pending = move
@@ -295,6 +335,10 @@ internal class NavRouter(
                 commit(next)
                 if (move.refreshSessions) onRefreshSessions()
             }
+            is PendingMove.RemoveSession -> {
+                commit(next)
+                if (move.refreshSessions) onRefreshSessions()
+            }
             else -> commit(next)
         }
     }
@@ -303,6 +347,7 @@ internal class NavRouter(
         PendingMove.Back -> stack.pop()
         is PendingMove.Push -> stack.push(move.screen)
         is PendingMove.Close -> stack.close(move.screen)
+        is PendingMove.RemoveSession -> stack.removeSession(move.key)
         is PendingMove.FromHome -> stack.fromHome(move.screen)
         is PendingMove.ShowSession -> stack.showSession(move.open)
         is PendingMove.LandMission -> (if (move.closeOrigin != null) stack.close(move.closeOrigin) else stack).landMission(move.created)
@@ -320,16 +365,25 @@ internal class NavRouter(
             save = { router ->
                 val out = ArrayList<String>()
                 val screenTokens = router.stack.screens.flatMap(::savedScreen)
+                out += router.lastReconciledArchiveEpoch.toString()
+                out += router.lastReconciledArchiveId.toString()
                 out += screenTokens.size.toString()
                 out += screenTokens
                 out += savedMove(router.pending)
                 out
             },
             restore = { saved ->
-                val count = saved.firstOrNull()?.toIntOrNull()?.coerceIn(0, (saved.size - 1).coerceAtLeast(0)) ?: 0
-                val screens = if (count > 0) restoredScreens(saved.subList(1, 1 + count)) else emptyList()
-                val move = if (1 + count < saved.size) restoredMove(saved.subList(1 + count, saved.size)) else null
-                NavRouter(NavStack(screens), move)
+                val lastArchiveEpoch = saved.getOrNull(0)?.toLongOrNull() ?: 0L
+                val lastArchiveId = saved.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val count = saved.getOrNull(2)?.toIntOrNull()?.coerceIn(0, (saved.size - 3).coerceAtLeast(0)) ?: 0
+                val screens = if (count > 0) restoredScreens(saved.subList(3, 3 + count)) else emptyList()
+                val move = if (3 + count < saved.size) restoredMove(saved.subList(3 + count, saved.size)) else null
+                NavRouter(
+                    NavStack(screens),
+                    move,
+                    initialArchiveEventId = lastArchiveId,
+                    initialArchiveEventEpoch = lastArchiveEpoch,
+                )
             },
         )
 
@@ -381,6 +435,12 @@ internal class NavRouter(
             is PendingMove.Push -> listOf(MOVE_PUSH) + savedScreen(move.screen)
             PendingMove.LogOut -> listOf(MOVE_LOG_OUT)
             is PendingMove.Close -> listOf(MOVE_CLOSE, if (move.refreshSessions) "1" else "0") + savedScreen(move.screen)
+            is PendingMove.RemoveSession -> listOf(
+                MOVE_REMOVE_SESSION,
+                if (move.refreshSessions) "1" else "0",
+                move.key.machineId.value,
+                move.key.sessionId,
+            )
             is PendingMove.FromHome -> if (move.screen == null) listOf(MOVE_HOME_EMPTY) else listOf(MOVE_HOME) + savedScreen(move.screen)
             is PendingMove.ShowSession -> listOf(MOVE_SHOW, move.open.machineId.value, move.open.sessionId, move.open.title)
             is PendingMove.LandMission -> listOf(
@@ -398,6 +458,15 @@ internal class NavRouter(
             MOVE_PUSH -> readScreen(saved, 1).first?.let(PendingMove::Push)
             MOVE_LOG_OUT -> PendingMove.LogOut
             MOVE_CLOSE -> readScreen(saved, 2).first?.let { PendingMove.Close(it, refreshSessions = saved[1] == "1") }
+            MOVE_REMOVE_SESSION -> {
+                val machineId = saved.getOrNull(2)?.takeIf(String::isNotBlank)
+                val sessionId = saved.getOrNull(3)?.takeIf(String::isNotBlank)
+                if (machineId != null && sessionId != null) {
+                    PendingMove.RemoveSession(SessionKey(MachineId(machineId), sessionId), refreshSessions = saved.getOrNull(1) == "1")
+                } else {
+                    null
+                }
+            }
             MOVE_HOME_EMPTY -> PendingMove.FromHome(null)
             MOVE_HOME -> readScreen(saved, 1).first?.let(PendingMove::FromHome)
             MOVE_SHOW -> readOpenSession(saved, 1)?.let(PendingMove::ShowSession)
@@ -422,6 +491,7 @@ internal class NavRouter(
         private const val MOVE_PUSH = "move:push"
         private const val MOVE_LOG_OUT = "move:logout"
         private const val MOVE_CLOSE = "move:close"
+        private const val MOVE_REMOVE_SESSION = "move:remove-session"
         private const val MOVE_HOME = "move:home"
         private const val MOVE_HOME_EMPTY = "move:home-empty"
         private const val MOVE_SHOW = "move:show"
@@ -445,6 +515,7 @@ internal sealed interface HomeSheet {
     data object Account : HomeSheet
     data class Machine(val id: MachineId) : HomeSheet
     data object NewMission : HomeSheet
+    data class SessionActions(val session: OpenSession) : HomeSheet
 }
 
 /**
@@ -457,11 +528,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
         private set
 
     val machineId: MachineId? get() = (open as? HomeSheet.Machine)?.id
+    val sessionActions: OpenSession? get() = (open as? HomeSheet.SessionActions)?.session
 
     fun isShown(hasMachine: (MachineId) -> Boolean): Boolean = when (val sheet = open) {
         null -> false
         is HomeSheet.Machine -> hasMachine(sheet.id)
-        HomeSheet.Account, HomeSheet.NewMission -> true
+        HomeSheet.Account, HomeSheet.NewMission, is HomeSheet.SessionActions -> true
     }
 
     /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
@@ -490,6 +562,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
                     HomeSheet.Account -> arrayListOf(ACCOUNT)
                     is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id.value)
                     HomeSheet.NewMission -> arrayListOf(NEW_MISSION)
+                    is HomeSheet.SessionActions -> arrayListOf(SESSION_ACTIONS, sheet.session.machineId.value, sheet.session.sessionId, sheet.session.title)
                 }
             },
             restore = { saved ->
@@ -498,6 +571,15 @@ internal class HomeSheets(open: HomeSheet? = null) {
                         ACCOUNT -> HomeSheet.Account
                         MACHINE -> saved.getOrNull(1)?.takeIf(String::isNotEmpty)?.let { HomeSheet.Machine(MachineId(it)) }
                         NEW_MISSION -> HomeSheet.NewMission
+                        SESSION_ACTIONS -> {
+                            val machineId = saved.getOrNull(1)?.takeIf(String::isNotEmpty)
+                            val sessionId = saved.getOrNull(2)?.takeIf(String::isNotEmpty)
+                            if (machineId != null && sessionId != null) {
+                                HomeSheet.SessionActions(OpenSession(MachineId(machineId), sessionId, saved.getOrNull(3).orEmpty()))
+                            } else {
+                                null
+                            }
+                        }
                         else -> null
                     },
                 )
@@ -507,6 +589,7 @@ internal class HomeSheets(open: HomeSheet? = null) {
         private const val ACCOUNT = "account"
         private const val MACHINE = "machine"
         private const val NEW_MISSION = "new mission"
+        private const val SESSION_ACTIONS = "session actions"
     }
 }
 

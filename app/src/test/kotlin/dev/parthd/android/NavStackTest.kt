@@ -1,6 +1,7 @@
 package dev.parthd.android
 
 import androidx.compose.runtime.saveable.SaverScope
+import dev.parthd.android.chat.ArchiveEvent
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -372,6 +373,7 @@ class NavStackTest {
             PendingMove.Back,
             PendingMove.Push(s2),
             PendingMove.Close(s1, refreshSessions = true),
+            PendingMove.RemoveSession(SessionKey(MachineId("box"), "s1"), refreshSessions = true),
             PendingMove.FromHome(null),
             PendingMove.FromHome(Screen.Settings),
             PendingMove.ShowSession(s2.open),
@@ -381,11 +383,13 @@ class NavStackTest {
         )
         val stack = NavStack(listOf(Screen.Inbox, s1))
         for (move in moves) {
-            val router = NavRouter(stack, move)
+            val router = NavRouter(stack, move, initialArchiveEventId = 7L, initialArchiveEventEpoch = 42L)
             val saved = with(NavRouter.Saver) { SaverScope { true }.save(router) }!!
             val restored = NavRouter.Saver.restore(saved)!!
             assertEquals(stack, restored.stack)
             assertEquals(move, restored.pending)
+            assertEquals(42L, restored.lastReconciledArchiveEpoch)
+            assertEquals(7L, restored.lastReconciledArchiveId)
         }
     }
 
@@ -460,13 +464,17 @@ class NavStackTest {
 
     @Test
     fun theOpenSheetSurvivesSavingAsStrings() {
-        for (sheet in listOf(null, HomeSheet.Account, HomeSheet.Machine(MachineId("box")), HomeSheet.NewMission)) {
+        val actions = HomeSheet.SessionActions(OpenSession(MachineId("box"), "s-1", "Fix CI"))
+        for (sheet in listOf(null, HomeSheet.Account, HomeSheet.Machine(MachineId("box")), HomeSheet.NewMission, actions)) {
             val saved = with(HomeSheets.Saver) { SaverScope { true }.save(HomeSheets(sheet)) }!!
             assertEquals(sheet, HomeSheets.Saver.restore(saved)?.open)
         }
         assertEquals(HomeSheet.Machine(MachineId("box")), HomeSheets.Saver.restore(arrayListOf("machine", "box"))?.open)
         assertNull(HomeSheets.Saver.restore(arrayListOf("machine", ""))?.open)
         assertNull(HomeSheets.Saver.restore(arrayListOf("machine"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "", "s-1", "Fix CI"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "box", "", "Fix CI"))?.open)
+        assertNull(HomeSheets.Saver.restore(arrayListOf("session actions", "box"))?.open)
     }
 
     @Test
@@ -514,5 +522,141 @@ class NavStackTest {
         openConnectionSettings(MachineId("missing"), machines, sheets::show) { router.requestPush(Screen.Settings) }
         assertEquals(HomeSheet.Machine(MachineId("box")), sheets.open)
         assertEquals(NavStack(listOf(s1, Screen.Settings)), router.stack)
+    }
+
+    @Test
+    fun requestRemoveSessionPrunesTopAndBuriedRoutesAcrossSessionAndMissionStacks() {
+        val ended = mutableListOf<String>()
+        var refreshes = 0
+        val router = NavRouter(
+            initial = NavStack(listOf(s1, Screen.Settings)),
+            closeChat = { machine, session -> ended += "chat ${machine.value} $session" },
+            onRefreshSessions = { refreshes++ },
+        )
+
+        assertTrue(router.requestRemoveSession(SessionKey(MachineId("box"), "s1"), refreshSessions = true))
+        assertEquals(NavStack(listOf(Screen.Settings)), router.stack)
+        assertEquals(listOf("chat box s1"), ended)
+        assertEquals(1, refreshes)
+
+        val missionEnded = mutableListOf<String>()
+        val missionRouter = NavRouter(
+            initial = NavStack(listOf(Screen.Missions, mission, s1)),
+            closeChat = { machine, session -> missionEnded += "chat ${machine.value} $session" },
+        )
+        assertTrue(missionRouter.requestRemoveSession(SessionKey(MachineId("box"), "m1")))
+        assertEquals(NavStack(listOf(Screen.Missions, s1)), missionRouter.stack)
+        assertEquals(listOf("chat box m1"), missionEnded)
+
+        val guardedEnded = mutableListOf<String>()
+        val guarded = NavRouter(
+            initial = NavStack(listOf(s1, s2)),
+            closeChat = { machine, session -> guardedEnded += "chat ${machine.value} $session" },
+        )
+        guarded.registerLeaveGuard(s2) { false }
+        assertFalse(guarded.requestBack())
+        assertEquals(PendingMove.Back, guarded.pending)
+        assertTrue(guarded.requestRemoveSession(SessionKey(MachineId("box"), "s1")))
+        assertEquals(NavStack(listOf(s2)), guarded.stack)
+        assertEquals(PendingMove.Back, guarded.pending)
+        assertEquals(listOf("chat box s1"), guardedEnded)
+
+        assertFalse(guarded.requestRemoveSession(SessionKey(MachineId("box"), "s2"), refreshSessions = true))
+        assertEquals(PendingMove.RemoveSession(SessionKey(MachineId("box"), "s2"), refreshSessions = true), guarded.pending)
+        assertTrue(guarded.proceedHeld())
+        assertEquals(NavStack(), guarded.stack)
+        assertEquals(listOf("chat box s1", "chat box s2"), guardedEnded)
+    }
+
+    @Test
+    fun routerSaverDropsRemoveSessionPendingMoveWithBlankIds() {
+        val router = NavRouter(
+            NavStack(listOf(Screen.Inbox)),
+            PendingMove.RemoveSession(SessionKey(MachineId("blank-m"), "s1"), refreshSessions = true),
+        )
+        val blankMachine = ArrayList(
+            with(NavRouter.Saver) { SaverScope { true }.save(router) }!!.map { if (it == "blank-m") "" else it },
+        )
+        assertNull(NavRouter.Saver.restore(blankMachine)!!.pending)
+
+        val blankSession = ArrayList(
+            with(NavRouter.Saver) { SaverScope { true }.save(router) }!!.map { if (it == "s1") "   " else it },
+        )
+        assertNull(NavRouter.Saver.restore(blankSession)!!.pending)
+    }
+
+    @Test
+    fun archivingAnOrchestratorPrunesMatchingWorkstreamRoutesTopBuriedAndAfterLearningMachine() {
+        val ended = mutableListOf<String>()
+        val ws = Screen.Workstream("o1", "Lighthouse", MachineId("box"))
+        val otherWs = Screen.Workstream("o2", "Beacon", MachineId("box"))
+        val agent = Screen.Session(OpenSession(MachineId("box"), "a1", "Lantern agent"))
+        val router = routerWith(listOf(otherWs, ws, agent), ended)
+
+        val event = listOf(ArchiveEvent(1L, SessionKey(MachineId("box"), "o1")))
+        router.reconcileArchiveEvents(10L, event)
+        assertEquals(NavStack(listOf(otherWs, agent)), router.stack)
+        assertEquals(listOf("chat box o1"), ended)
+
+        val unresolvedEnded = mutableListOf<String>()
+        val unresolved = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), unresolvedEnded)
+        unresolved.reconcileArchiveEvents(10L, event)
+        assertEquals(NavStack(), unresolved.stack)
+        assertEquals(emptyList<String>(), unresolvedEnded)
+
+        val otherMachineEnded = mutableListOf<String>()
+        val otherMachine = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", MachineId("other"))), otherMachineEnded)
+        otherMachine.reconcileArchiveEvents(10L, event)
+        assertEquals(1, otherMachine.screens.size)
+        assertEquals(emptyList<String>(), otherMachineEnded)
+    }
+
+    @Test
+    fun archiveEventCursorPrunesAcrossRotationWithoutPruningLaterReopen() {
+        val key = SessionKey(MachineId("box"), "s1")
+        val oldEpoch = 100L
+        val newEpoch = 200L
+        val beforeRotation = NavRouter(
+            NavStack(listOf(Screen.Inbox, s1)),
+            initialArchiveEventId = 0L,
+            initialArchiveEventEpoch = oldEpoch,
+        )
+        val saved = with(NavRouter.Saver) { SaverScope { true }.save(beforeRotation) }!!
+
+        val closed = mutableListOf<String>()
+        val restored = NavRouter.Saver.restore(saved)!!.apply {
+            bind(closeChat = { m, s -> closed += "${m.value}:$s" })
+        }
+        val events = listOf(ArchiveEvent(1L, key))
+        restored.reconcileArchiveEvents(oldEpoch, events)
+        assertEquals(NavStack(listOf(Screen.Inbox)), restored.stack)
+        assertEquals(listOf("box:s1"), closed)
+        assertEquals(oldEpoch, restored.lastReconciledArchiveEpoch)
+        assertEquals(1L, restored.lastReconciledArchiveId)
+
+        restored.requestPush(s1)
+        restored.reconcileArchiveEvents(oldEpoch, events)
+        assertEquals(NavStack(listOf(Screen.Inbox, s1)), restored.stack)
+
+        val freshWindow = NavRouter(
+            NavStack(listOf(s1)),
+            initialArchiveEventId = events.last().id,
+            initialArchiveEventEpoch = oldEpoch,
+        )
+        freshWindow.reconcileArchiveEvents(oldEpoch, events)
+        assertEquals(NavStack(listOf(s1)), freshWindow.stack)
+
+        val savedFromDeadProcess = with(NavRouter.Saver) {
+            SaverScope { true }.save(
+                NavRouter(NavStack(listOf(s1)), initialArchiveEventId = 1L, initialArchiveEventEpoch = oldEpoch),
+            )
+        }!!
+        val afterProcessDeath = NavRouter.Saver.restore(savedFromDeadProcess)!!
+        assertEquals(oldEpoch, afterProcessDeath.lastReconciledArchiveEpoch)
+        assertEquals(1L, afterProcessDeath.lastReconciledArchiveId)
+        afterProcessDeath.reconcileArchiveEvents(newEpoch, events)
+        assertEquals(NavStack(), afterProcessDeath.stack)
+        assertEquals(newEpoch, afterProcessDeath.lastReconciledArchiveEpoch)
+        assertEquals(1L, afterProcessDeath.lastReconciledArchiveId)
     }
 }

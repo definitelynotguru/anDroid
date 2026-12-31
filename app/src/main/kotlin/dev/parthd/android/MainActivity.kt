@@ -43,11 +43,13 @@ import dev.parthd.android.automations.AutomationsScreen
 import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.BindSessionDrafts
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.LocalSessionDraftStore
 import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelDraftSpills
+import dev.parthd.android.chat.SessionActionError
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -58,6 +60,7 @@ import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.ExportRows
 import dev.parthd.android.home.SearchTarget
+import dev.parthd.android.home.SessionRowActionSheet
 import dev.parthd.android.home.Sidebar
 import dev.parthd.android.home.connectionOf
 import dev.parthd.android.inbox.InboxScreen
@@ -164,11 +167,20 @@ class MainActivity : ComponentActivity() {
                     }
                     val sessions by session.unread.state.collectAsStateWithLifecycle()
                     val myTaskId = taskId.coerceAtLeast(0)
-                    val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
+                    val saved = rememberSaveableStateHolder()
+                    val router = rememberSaveable(saver = NavRouter.Saver) {
+                        NavRouter(
+                            initialArchiveEventId = session.chats.archiveEvents.value.lastOrNull()?.id ?: 0L,
+                            initialArchiveEventEpoch = session.chats.archiveStreamEpoch,
+                        )
+                    }
                     SideEffect {
                         router.bind(
                             closeChat = { m, s -> session.chats.close(m.value, s, myTaskId) },
-                            clearSearch = session.search::clear,
+                            clearSearch = {
+                                session.search.clear()
+                                saved.removeState("all sessions")
+                            },
                             onLogOut = app::signOut,
                             onRefreshSessions = session.sessions::refresh,
                             onNavigate = { sheets.clearUnloaded { id -> machines.any { it.machine.id == id } } },
@@ -182,7 +194,6 @@ class MainActivity : ComponentActivity() {
                         router.requestShowSession(target)
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
-                    val saved = rememberSaveableStateHolder()
                     val turns by session.chats.turns.collectAsStateWithLifecycle()
                     val startedSession by session.chats.created.collectAsStateWithLifecycle()
                     val newSessionDefaults by session.chats.defaults.collectAsStateWithLifecycle()
@@ -235,6 +246,22 @@ class MainActivity : ComponentActivity() {
                             router.requestLandNewSession(made, onListed = session.sessions::refresh)
                         }
                     }
+                    val archiveEvents by session.chats.archiveEvents.collectAsStateWithLifecycle()
+                    LaunchedEffect(archiveEvents, router, session.chats.archiveStreamEpoch) {
+                        router.reconcileArchiveEvents(session.chats.archiveStreamEpoch, archiveEvents)
+                    }
+                    val actionErrors by session.chats.actionErrors.collectAsStateWithLifecycle()
+                    LaunchedEffect(actionErrors) {
+                        for (error in actionErrors) {
+                            if (!session.chats.acknowledgeActionError(error.id)) continue
+                            val message = when (error) {
+                                is SessionActionError.Offline -> getString(R.string.session_action_offline)
+                                is SessionActionError.UnsavedEdits -> getString(R.string.session_archive_unsaved_edits)
+                                is SessionActionError.Failed -> error.message
+                            }
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                        }
+                    }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)
                     ReportOnScreen(session.unread, router.session?.let { SessionKey(it.machineId, it.sessionId) })
@@ -272,6 +299,7 @@ class MainActivity : ComponentActivity() {
                                 selectedWorkstream = (router.top as? Screen.Workstream)?.id,
                                 onAutomations = { fromHome(Screen.Automations) },
                                 selectedAutomations = router.top == Screen.Automations,
+                                onSessionLongPress = { showSheet(HomeSheet.SessionActions(OpenSession(it.machineId, it.id, it.title))) },
                             )
                         },
                         home = {
@@ -318,7 +346,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onOpenSession = { forked -> router.requestShowSession(current.onSameMachine(forked)) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
-                                            onArchived = { router.requestClose(screen, refreshSessions = true) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(current.machineId, current.sessionId)) },
                                             onSpecHandoff = { handoff -> router.requestShowSession(current.onSameMachine(handoff.sessionId)) },
                                             onRewound = { rewound ->
                                                 session.chats.rewound(current.machineId.value, current.sessionId, rewound, myTaskId)
@@ -354,6 +382,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenSession = { router.requestPush(Screen.Session(mission.onSameMachine(it))) },
                                             onReconnect = { session.machines.reconnect(mission.machineId) },
                                             onOpenSettings = { openConnectionSettings(mission.machineId) },
+                                            onArchived = { router.requestRemoveSession(SessionKey(mission.machineId, mission.sessionId)) },
                                         )
                                     }
                                 }
@@ -399,6 +428,9 @@ class MainActivity : ComponentActivity() {
                                                 SearchTarget.SettingsAppearance -> router.requestPush(Screen.SettingsAppearance)
                                                 SearchTarget.SettingsNotifications -> showNotificationSettings()
                                             }
+                                        },
+                                        onSessionLongPress = { machineId, sessionId, title ->
+                                            showSheet(HomeSheet.SessionActions(OpenSession(machineId, sessionId, title)))
                                         },
                                     )
                                 }
@@ -549,6 +581,24 @@ class MainActivity : ComponentActivity() {
                                 initialFolder = missionFrom?.cwd,
                                 onCheckFolders = checkFolders,
                             )
+                            val sessionActionTarget = sheets.sessionActions
+                            SessionRowActionSheet(
+                                session = sessionActionTarget,
+                                online = sessionActionTarget?.machineId?.let { it in ready } == true,
+                                onRename = { machineId, sessionId, newTitle ->
+                                    session.chats.renameSession(SessionKey(machineId, sessionId), newTitle)
+                                },
+                                onArchive = { machineId, sessionId ->
+                                    requestSessionRowArchive(
+                                        key = SessionKey(machineId, sessionId),
+                                        activeSession = router.session,
+                                        chats = session.chats,
+                                        taskId = myTaskId,
+                                        sidebar = sidebar,
+                                    )
+                                },
+                                onDismiss = { sessionActionTarget?.let { sheets.close(HomeSheet.SessionActions(it)) } },
+                            )
                         },
                     )
                     }
@@ -696,6 +746,25 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+internal fun requestSessionRowArchive(
+    key: SessionKey,
+    activeSession: OpenSession?,
+    chats: ChatSessions,
+    taskId: Int,
+    sidebar: SidebarState? = null,
+): Boolean {
+    val isOnScreen = activeSession != null &&
+        activeSession.machineId == key.machineId &&
+        activeSession.sessionId == key.sessionId
+    if (isOnScreen && !chats.hasUnsavedFileEdits(key, excludingTaskId = taskId)) {
+        if (!chats.requestArchiveLeave(key, taskId)) {
+            sidebar?.closeDrawer()
+            return false
+        }
+    }
+    return chats.archiveSession(key, initiatingTaskId = taskId)
 }
 
 internal fun openConnectionSettings(
